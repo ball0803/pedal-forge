@@ -1,0 +1,264 @@
+# Pedal Forge
+
+A native desktop application for designing guitar pedals and baking DSP-style
+asset bundles (faceplate, animated knob filmstrips, on/off sprites, labels,
+layout JSON and a ZIP).
+
+The interface is a **Tauri 2 + React 19 + TypeScript** workspace; the core is
+**Rust**. The browser is never needed at runtime, and neither is Electron.
+
+## Architecture
+
+| Layer | Purpose | Tech |
+| --- | --- | --- |
+| **Interface** | Menus, toolbar, add-part palette, layers panel, inspector, stage, export dialog, status bar | React 19 + TypeScript + Zustand, bundled by Vite (`src/`) |
+| **Core** | Project model, action reducer, picking, settings, preview metadata | Rust library (`src-tauri/src/`) |
+| **Preview** | Instant feedback while editing: angled 3D preview by default (front-elevated reference angle, orbitable, Blender-style axis gizmo that snaps to top/bottom/left/right/front/back views), and a **Fast · Edit** client-side SVG layout that skips the CPU rasterizer while editing with an on-demand 3D preview button; drag-to-move parts in both, live label overlay | Built-in CPU triangle rasterizer (`raster.rs`): z-buffer, smooth normals, analytic studio shader, PBR-ish metals, ~20–30 ms per frame at 512×375; Fast · Edit uses cheap SVG primitives and calls the rasterizer only for its manual preview |
+| **Export** | Final faceplate, knob filmstrips (101 frames), toggle/LED/footswitch off/on sprites, hero render | **Blender Cycles** (GPU path tracing, OptiX/CUDA, fallback CPU), driven automatically and headless by the app (`blender/bake_pedal.py`, `cycles.rs`) |
+
+The preview is deliberately low cost and never path traced. Path tracing runs
+only when you start an export.
+
+The Rust core owns every mutation: the interface sends typed actions
+(`addPart`, `movePart`, `updatePart`, `updateLabel`, `setEnclosure`, …) to the
+`apply_action` command and renders the returned project. Clamping, add-part
+defaults, preset geometry and validation therefore live in one place
+(`src-tauri/src/actions.rs`). The interface only maps pointer positions to
+normalized preview coordinates and draws read-only overlays (selection ring,
+labels).
+
+The preview is transferred as a single binary payload —
+`[u32 LE meta length][meta JSON][RGBA pixels]` — over Tauri IPC, so no pixel
+buffers pass through JSON. Previews are rendered at 512×375 while editing and
+upgraded to 1024×750 when the project is idle, always in the 1024:750 logical
+frame.
+
+## Requirements
+
+- Rust toolchain (`cargo`), Node 20+ and `pnpm`.
+- Linux desktop libraries for Tauri (webkit2gtk-4.1, gtk+-3.0).
+- **Blender 4.5+** (for the Cycles engine used on export). The app finds it at
+  the path set in **File → Preferences**, `PEDAL_FORGE_BLENDER`,
+  `~/.local/opt/blender-4.5.9-linux-x64/blender`,
+  `/usr/bin/blender`, `/usr/local/bin/blender`, or on `PATH`.
+  Blender is launched with `--background --factory-startup`; you never interact
+  with its UI. A GPU is used when available.
+
+## Run
+
+```bash
+pnpm install
+pnpm run                                         # desktop application (Tauri dev)
+pnpm build                                       # type-check + bundle the interface
+pnpm check                                       # Rust build + tests, TS typecheck + tests + build
+pnpm browser                                     # browser preview through the Rust dev bridge (not the product)
+```
+
+Headless core entry points (desktop binary):
+
+```bash
+cargo run --manifest-path src-tauri/Cargo.toml -- --top                  # start in the top-down 3D view (default: angled 3D view)
+cargo run --manifest-path src-tauri/Cargo.toml -- --spec-out spec.json    # dump the Cycles scene spec
+cargo run --manifest-path src-tauri/Cargo.toml -- --blender-bake OUTDIR   # headless export of the default pedal
+cargo run --manifest-path src-tauri/Cargo.toml -- --raster-test out.png [--3d]  # raster preview of the default pedal
+```
+
+Add `--demo-components` to `--spec-out`, `--blender-bake` or `--raster-test`
+to swap the default pedal to all five CAD components for testing.
+
+`pnpm browser` serves the interface on `http://localhost:1430` and talks to the
+Rust dev bridge (`src-tauri/src/bin/devserver.rs`) on port 1433 through Vite's
+`/api` proxy. Layout, preview and every edit behave as they do in the desktop
+application; the Cycles export, preferences and native file dialogs are
+desktop-only and say so in the interface.
+
+## Interface
+
+- **Menu bar** — File (new, open, save, export, open exports folder, preferences), Edit (undo/redo, duplicate, delete, deselect), View (fast/3D, projection, zoom, fit, snap), Help (shortcuts, about).
+- **Toolbar** — project name, enclosure summary, view switch, undo/redo, save, and the primary **Export with Cycles** action.
+- **Build panel** — add-part palette (Knob, Toggle, LED, Footswitch, 1/4" jack, Label, Asset, **Light**) and an art-app-style **Layers** dock. Layers are organized in a collapsible tree with groups (the default Parts, Labels and Scene lights groups, plus any folders you create), drag-and-drop reordering and nesting, inline rename (double-click or F2), per-layer and per-group visibility (eye), lock, colour tags, duplicate, delete/ungroup and a context menu on right-click. New parts, labels and lights land at the top of the matching group; duplicating inserts a copy above its source. Hidden layers are skipped by the previews, picking, and Cycles exports; locked layers stay selectable in the panel but cannot be picked, moved, edited or deleted until unlocked (the inspector shows an unlock banner). Label stacking follows the layer order (top row renders in front). The enclosure stays pinned at the bottom as the base layer. A **Light** is a scene object, not part of the pedal: it illuminates the pedal in the preview and in Cycles exports.
+- **Preview stage** — CPU raster preview with live label overlay and selection ring. The app opens in the **angled 3D view** (elevation 72°, looking from the footswitch side) so knob, switch and cap heights read in 3D. Drag a part to move it on the top face, or drag the background to orbit (yaw and elevation, −90°–90°); **Reset view** returns to the default angled view. A Blender-style **axis gizmo** sits in the top-right corner of the stage: click **Z+** for the top view (the old separate Top · Layout view was removed because the 3D preview covers it), **Z−** for the bottom, **X±** / **Y±** for the side and back/front views. The active axis is highlighted and clicking it again flips to the opposite view. The **Ortho** button in the 3D controls (or **View → Orthographic preview**) toggles the angled view between perspective and orthographic projection; picking, dragging, labels, light gizmos and the selection ring all follow the active projection. **Fast · Edit** is a cheap client-side SVG layout with optimistic local dragging: it does not call the CPU rasterizer while editing, commits one move on pointer up, and offers a **Preview 3D** button that renders a single 3D frame on demand. Drag-to-move works in both modes; labels are reprojected and occlusion-tested for every orbit angle. **Smart snapping** runs in every stage while dragging a part: its centre and edges snap to other parts' centres and edges (and to the enclosure centre line), equal gaps snap between neighbours or match a gap already used by two parts in the same row/column, and diagonal drags lock onto 45° rays from another part. Magenta guides show the aligned line, the equal-spacing dimensions in millimetres and the snapped angle. Hold **Shift** to lock the drag to the horizontal or vertical axis, hold **Alt** to bypass snapping, or press **S** / click **Snap** to toggle smart snapping.
+- **Wrap dock** — the right column's dedicated dock (above the inspector) for enclosure artwork: import any PNG, preview it on a transparency checkerboard, replace or remove it, and choose fit (Cover, Contain, Stretch), rotation (0°/90°/180°/270° clockwise) and whether edge pixels wrap down the side walls.
+- **Scene lights (Blender-style)** — add a light from the palette, then edit it in the inspector like a Blender light object: **Type** (Point, Sun, Spot, Area), on/off, colour, **Power** in W (or **Strength** for Sun), **Radius** / **Size**, **Spot angle** and **Spot blend** for spots, and world **Position** (X, Y, Z in mm) plus **Yaw / Pitch** aiming. Light gizmos draw on the stage in 3D and Fast views (dashed point ring, sun rays, spot cone, area square, direction ray and aim handle): drag the gizmo to move the light over the floor plane, or drag its aim handle to rotate yaw/pitch. Scene lights are additive to the studio rig, affect the live CPU preview, and become real Blender lights in every Cycles export.
+- **Inspector** — context-sensitive editor for the selected part, label, scene light or enclosure: precise number fields (commit on Enter/blur, arrows step, Escape reverts), sliders, colour pickers, switches.
+- **Status bar** — contextual shortcut hints, status message, preview time, part/label counts, Blender status, export folder shortcut.
+- **Export dialog** — Blender preflight, destination path, **render projection** switch (Perspective / Orthographic, persisted in Preferences), live progress log, cancel, result file list with sizes, copy log on failure.
+
+Keyboard: arrows nudge the selection (Shift = 2 mm), `Delete` removes, `Esc`
+deselects, `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo, `Ctrl+D` duplicates a part,
+`2` / `3` / `V` switch/cycle view (`3` = Fast · Edit), `S` toggles
+smart snapping, `0` fits, `Ctrl+=` / `Ctrl+-` zoom, `Ctrl+N` /
+`Ctrl+O` / `Ctrl+S` / `Ctrl+E` file actions, `Ctrl+/` shows shortcuts. While
+dragging a part, Shift locks to the horizontal/vertical axis and Alt bypasses
+snapping. Text and number fields keep their own editing keys while focused.
+
+User data lives under `~/PedalForge/`: `settings.json` (Blender path, export
+folder, render projection) and `exports/<project-slug>/`.
+
+## Assets exported
+
+Given a project named `velvet-drive`, the bundle under
+`~/PedalForge/exports/velvet-drive/` (or the folder chosen in Preferences)
+contains:
+
+All exported renders use the same angled front-elevated camera as the app
+preview (yaw 0°, pitch 72°) in the projection selected under **Render
+projection** in the Export dialog or Preferences: **Perspective** (default,
+vertical FOV 30°) or **Orthographic** (matching the preview's orthographic 3D
+framing). The faceplate, every knob filmstrip frame and every state sprite use
+the same camera and projection, so sprites composite seamlessly onto the angled
+faceplate.
+
+- `faceplate.png` — 2048×1500 transparent RGBA faceplate in the angled view
+  with labels, enclosure, jacks, assets and knob scale marks; dynamic parts
+  hidden (they are drawn on top as sprites).
+- `sprites/<knob>.png` — vertical 101-frame filmstrip of the knob (0°–270°
+  sweep), rendered from the same angled camera and windowed around the knob's
+  projected position.
+- `sprites/<part>-off.png` / `-on.png` — toggle, LED and footswitch states,
+  same angled camera windowed around each part.
+- `pedal-hero.png` — 1200×900 full render from the same angled camera. Both
+  renders include the wrapped enclosure artwork when present.
+- `pedal.json` — layout with projected canvas coordinates (1024×750 logical),
+  frame sizes, defaults and the `projection` used; sprite `x`/`y` is the
+  projected part centre and `frame` is the logical square window size.
+- `velvet-drive-assets.zip` — everything above, zipped.
+
+The export is staged in a temporary folder and swapped into place only when it
+finishes, so a cancelled or failed bake never replaces the previous bundle.
+
+## Hardware and dimensions
+
+- **Enclosure presets** (Hammond, mm): 1590B `60.5 × 112 × 31`, 125B
+  `66 × 121 × 36`, 1590A `38.5 × 92.5 × 31`, 1590BB `94 × 119 × 34`,
+  1590B landscape `112 × 60.5 × 31`.
+- **1/4" panel jack**: flush-mounted style — panel washer (Ø12.4 mm), hex nut
+  (Ø11.4 mm), short chamfered bezel collar (protrudes 3.35 mm, Ø9.2 mm) with a
+  deep recessed dark bore (Ø6.5 mm, opening outward) on the left/right side
+  walls. No long threaded barrel protrudes from the enclosure.
+- **Footswitch cap colour**: the cap body uses the hardware finish; only the
+  circular insert on top of the cap takes the part's cap colour.
+- **Mini toggle** (Taiway/NKK class): washer, hex nut, cylindrical collar and
+  ball-tip lever tilting ±19.5° (Asato style); Henson style adds a slim brass
+  trim ring. No floating dress ring.
+- **3PDT footswitch**: trim ring (Ø27.8 mm), hex nut, collar, lip and a metal
+  Ø14.5 mm cap with 1 mm press travel; only the circular insert on top of the
+  cap takes the cap colour. **Colour cap top** can be switched off in the
+  inspector for a pure hardware-finish cap. Footswitch scale is adjustable
+  (50–200%).
+- **Knob indicators**: component knobs (and all knobs for scale marks) have an
+  **Indicator** selector — None, **Henson** dot, **Asato** bar or **Forge**
+  arrow — drawn on the knob top, rotating with the value in the filmstrip and
+  scaling with the knob. **Tick marks** (with adjustable **Steps**, 2–20) and
+  **MIN / MAX labels** can be toggled independently; they scale with the knob
+  radius and use the indicator colour (aux material).
+- **Asset part**: clicking the **Asset** tile opens **Choose a symbol** — a
+  popup with the built-in symbol library (16 clean symbols: **+** / **−**,
+  **IN** / **OUT**, arrows, input/output jack icons, power, 9V, ground,
+  battery, diode, waveform) grouped by category, plus an **Import SVG / PNG
+  from file…** button for custom icons (native file picker on desktop, upload
+  through the dev bridge in the browser). Images are rasterized (SVG via
+  resvg) to an embedded PNG data URL, placed on the faceplate with position,
+  **Height** (2–40 mm, width follows the image aspect) and **Rotation**
+  controls, appear live in the preview overlay and are baked into the faceplate
+  and hero renders. Exports include `assets/<id>.png` and an `asset` entry in
+  `pedal.json` (x, y, width, height, rotation, image).
+- **Knobs**: Ø10–28 mm with fluted (22-flute), diamond-knurl or smooth bodies,
+  two-tone cap and pointer bar. The pointer bar sits on a slightly lifted cap
+  (no intersection with the body) and has a **Pointer size** control
+  (30–250%).
+- **Surfaces**: body, pointer, cap-top and ring colours are PBR materials with
+  **Metallic** and **Roughness** sliders and presets: Gold, Brass, Nickel,
+  Chrome, Copper, Satin aluminium, Black oxide, Black plastic, Ivory paint,
+  Enamel teal and Anodized red.
+- **Component sizing**: CAD components (and the footswitch) have a 50–200%
+  **Scale** control and per-part **Reset size** / **Reset all sizes** buttons
+  that restore the model defaults.
+- **LED**: bezel ring + domed lens, emissive when lit.
+- **Finishes**: aged brass, nickel/chrome, black oxide. Enclosure materials:
+  powder coat, brushed aluminium, raw dark steel, cream, gloss enamel, rubber.
+- **Enclosure artwork (UV wrap)**: the enclosure body and lid carry a planar
+  UV map over the top face, shared by the CPU preview and Cycles. An imported
+  PNG is fitted to the face (Cover crops to fill, Contain shows the whole
+  image, Stretch distorts to the face), rotated in 90° steps, blended over the
+  enclosure material by its alpha, and — when **Wrap sides** is on — its edge
+  pixels bleed down the side walls so the art wraps around the box. Imported
+  files are validated, copied to `~/PedalForge/artwork/` with a
+  content-addressed name and referenced by the project JSON.
+- **Standard component models** (real CAD, converted STEP → `.pfb` meshes in
+  `assets/components/`, selectable per part in the inspector under
+  **Hardware model**):
+  - `grayhill-947705-017` — Grayhill 947705-017 knob for 94H rotary DIP switch (Ø9.4 × 5.3 mm, pointer wing grip) — Knob.
+  - `nkk-mrk112-a` — NKK MRK112-A rotary switch (body, bushing, hex nut, D-shaft) with the NKK MRK knob — Knob / rotary selector; the knob rotates with the part value.
+  - `nkk-mrk206-a` — NKK MRK206-A rotary switch with the NKK MRK knob — Knob / rotary selector.
+  - `mts-102-a2` — MTS-102-A2 mini toggle switch (bushing, hex nut, washer, lever) — Toggle; the lever (straightened from the CAD pose) tilts ±19.5° for off/on while the hex nut and bushing stay fixed.
+  - `3pdt-led-footswitch` — 3PDT LED footswitch (body, threaded bushing, LED ring, metal plunger cap with an optional coloured top insert) — Footswitch; the cap presses 1.2 mm and the ring lights when on.
+  Every component has a **mounting plane** at local Z = 0 (the model's panel
+  contact plane: washer/nut seat for the toggle, hex nut seat for the rotary
+  switches, LED ring base for the footswitch, knob base for the Grayhill).
+  Hidden body parts extend below the panel inside the enclosure. Each part has
+  an **Embed depth** property in millimetres (editable in the inspector,
+  default 0, range −20…40): positive values sink the model deeper below the
+  panel surface, negative values raise it. Use it to match a real panel
+  thickness or expose more/less of the bushing.
+- **Scene lights**: stored in `project.lights` in the id space shared with parts
+  and labels, so they survive save/load, undo/redo, duplicate (`Ctrl+D`) and
+  delete. Each light has a Blender-style kind (`Point`, `Sun`, `Spot`, `Area`),
+  world position in mm (x across, y up from the pedal base, z toward the
+  footswitch), yaw/pitch in degrees (yaw 0° looks along −Z, pitch 90° points
+  straight down), sRGB colour, power (W for Point/Spot/Area, Strength for Sun),
+  emitter size in mm, spot angle/blend and an enabled flag. The preview shader
+  evaluates them analytically (inverse-square falloff, spot cone + blend,
+  one-sided area emission, parallel sun); the Cycles bake adds matching Blender
+  light objects and writes `lights` into the scene spec and `pedal.json`.
+- **Studio HDRI**: Poly Haven `studio_small_08_1k.hdr` (CC0), bundled in
+  `assets/env/`.
+- **Fonts**: Barlow Condensed SemiBold and Barlow Medium (SIL OFL), bundled in
+  `assets/fonts/` and shared by the preview overlay and the Cycles label text.
+
+Default project: 1590B cream pedal with three teal knobs, brass hardware,
+status LED, mode toggle, footswitch, side input/output jacks and printed labels
+(`VELVET DRIVE`, `DRIVE`, `TONE`, `LEVEL`, `STATUS`, `MODE`).
+
+## Layout
+
+```
+package.json, vite.config.ts, tsconfig.json, index.html
+public/fonts/         Barlow Condensed SemiBold + Barlow Medium for the overlay
+src/
+  main.tsx, App.tsx   interface entry and shell
+  components/         menu bar, toolbar, build panel, wrap dock, inspector, stage, dialogs, status bar, UI primitives, icons
+  state/store.ts      zustand store: project, selection, history, preview trigger, export job
+  hooks/useKeyboard.ts
+  lib/types.ts        contract with the Rust core
+  lib/ipc.ts          Tauri commands + browser bridge transport
+  lib/format.ts       colour, number and overlay helpers
+  lib/commands.ts     command table shared by menu, toolbar, shortcuts and keyboard
+  styles/             design tokens, global primitives, application styles
+scripts/              check.sh, run.sh, browser.sh
+src-tauri/
+  Cargo.toml, tauri.conf.json, build.rs
+  capabilities/default.json
+  icons/              generated application icons
+  src/
+    main.rs           CLI flags + desktop entry
+    lib.rs            Tauri commands, state, bake orchestration
+    model.rs          project/part/enclosure/label data model + default pedal
+    art.rs            imported PNG store/decode + shared UV placement transform
+    components.rs     standard CAD component registry + `.pfb` mesh loader
+    asset.rs          SVG/PNG asset import (resvg PNG decode, embedded data URLs)
+    symbols.rs        built-in symbol library (SVG) for the Asset picker
+    actions.rs        pure reducer (add/duplicate/delete/move/update/setComponent/preset) + pick
+    preview.rs        raster preview + label metadata binary payload
+    raster.rs         CPU z-buffer rasterizer for the low-cost preview
+    cycles.rs         Cycles job runner, preflight, filmstrip assembly, JSON + ZIP export
+    settings.rs       persisted preferences (~/PedalForge/settings.json)
+    bin/devserver.rs  HTTP dev bridge for the browser preview
+  tests/fixtures/default_project.json
+blender/
+  bake_pedal.py       Blender scene builder: hardware meshes, materials, cameras, renders
+assets/
+  fonts/              embedded label fonts
+  env/                studio HDRI
+  components/         standard CAD component meshes (.pfb: per-corner position + smooth normal)
+```
