@@ -1,0 +1,448 @@
+import type {
+  ArtFit,
+  EnclosureMaterial,
+  Finish,
+  LightKind,
+  PartKind,
+  Selection,
+  ViewMode,
+} from "./types";
+
+/* Product identity ------------------------------------------------------- */
+
+export const APP_NAME = "Pedal Forge";
+export const APP_WORDMARK = "PEDAL FORGE";
+export const APP_VERSION = "0.2.0";
+export const APP_VERSION_SHORT = "v0.2";
+export const APP_TAGLINE = "Pedal design studio";
+export const BOOT_MESSAGE = "Starting Pedal Forge…";
+export const BOOT_ERROR_TITLE = "Pedal Forge could not start";
+
+export const ABOUT_DESCRIPTION =
+  "Design guitar pedals and bake DSP-style asset bundles: faceplate, knob filmstrips, switch sprites, hero render, layout JSON and ZIP.";
+export const ABOUT_STACK = "Rust core · Tauri 2 · React 19";
+export const ABOUT_PREVIEW = "CPU rasterizer · Cycles path-traced export";
+
+/* Part kinds ------------------------------------------------------------- */
+
+export const PART_KINDS: readonly PartKind[] = [
+  "Knob",
+  "Toggle",
+  "Led",
+  "Footswitch",
+  "Jack",
+  "Asset",
+];
+
+export const KIND_LABELS: Record<PartKind, string> = {
+  Knob: "Knob",
+  Toggle: "Toggle",
+  Led: "LED",
+  Footswitch: "Footswitch",
+  Jack: "Jack",
+  Asset: "Asset",
+};
+
+export interface AddPartTile {
+  key: PartKind | "Label" | "Light";
+  label: string;
+  hint: string;
+}
+
+export const ADD_PART_TILES: readonly AddPartTile[] = [
+  { key: "Knob", label: "Knob", hint: "Add a knob to the top face" },
+  { key: "Toggle", label: "Toggle", hint: "Add a toggle switch to the top face" },
+  { key: "Led", label: "LED", hint: "Add an LED to the top face" },
+  { key: "Footswitch", label: "Footswitch", hint: "Add a footswitch to the top face" },
+  { key: "Jack", label: "Jack", hint: "Add a side-mounted 1/4\" jack" },
+  { key: "Label", label: "Label", hint: "Add a text label to the faceplate" },
+  { key: "Asset", label: "Asset", hint: "Import an SVG or transparent PNG symbol or icon" },
+  { key: "Light", label: "Light", hint: "Add a scene light object (not part of the pedal)" },
+];
+
+/* Scene lights ----------------------------------------------------------- */
+
+export const LIGHT_KINDS: readonly LightKind[] = ["Point", "Sun", "Spot", "Area"];
+
+export const LIGHT_KIND_LABELS: Record<LightKind, string> = {
+  Point: "Point",
+  Sun: "Sun",
+  Spot: "Spot",
+  Area: "Area",
+};
+
+export const LIGHT_KIND_OPTIONS: readonly { value: LightKind; label: string }[] =
+  LIGHT_KINDS.map((kind) => ({ value: kind, label: LIGHT_KIND_LABELS[kind] }));
+
+export const LIGHT_KIND_HINTS: Record<LightKind, string> = {
+  Point: "Omnidirectional light with inverse-square falloff",
+  Sun: "Parallel directional light (strength, no falloff)",
+  Spot: "Cone-shaped beam aimed along yaw / pitch",
+  Area: "One-sided square panel emitting along yaw / pitch",
+};
+
+export const INDICATOR_STYLE_OPTIONS: readonly {
+  value: number;
+  label: string;
+}[] = [
+  { value: 0, label: "None" },
+  { value: 1, label: "Henson · dot" },
+  { value: 2, label: "Asato · bar" },
+  { value: 3, label: "Forge · arrow" },
+];
+
+/* Hardware options ------------------------------------------------------- */
+
+export const FINISH_ORDER: readonly Finish[] = ["Brass", "Nickel", "BlackOxide"];
+
+export const FINISH_LABELS: Record<Finish, string> = {
+  Brass: "Brass (aged gold)",
+  Nickel: "Nickel (chrome)",
+  BlackOxide: "Black oxide",
+};
+
+export const FINISH_OPTIONS: readonly { value: Finish; label: string }[] =
+  FINISH_ORDER.map((finish) => ({ value: finish, label: FINISH_LABELS[finish] }));
+
+export const ENCLOSURE_MATERIALS: readonly EnclosureMaterial[] = [
+  "Powder",
+  "Brushed",
+  "DarkSteel",
+  "Cream",
+  "Gloss",
+  "Rubber",
+];
+
+export const MATERIAL_LABELS: Record<EnclosureMaterial, string> = {
+  Powder: "Powder coat (painted)",
+  Brushed: "Brushed aluminium",
+  DarkSteel: "Raw dark steel",
+  Cream: "Cream · ivory",
+  Gloss: "Gloss enamel",
+  Rubber: "Textured rubber · tolex",
+};
+
+export const MATERIAL_OPTIONS: readonly { value: EnclosureMaterial; label: string }[] =
+  ENCLOSURE_MATERIALS.map((material) => ({
+    value: material,
+    label: MATERIAL_LABELS[material],
+  }));
+
+/** Only these enclosure materials carry a paintable colour in the core. */
+export const MATERIAL_USES_COLOR: Record<EnclosureMaterial, boolean> = {
+  Powder: true,
+  Brushed: false,
+  DarkSteel: false,
+  Cream: true,
+  Gloss: true,
+  Rubber: true,
+};
+
+export const MATERIAL_FIXED_COLOR_HINT = "This material has a fixed colour";
+
+export interface NumberOption {
+  value: number;
+  label: string;
+}
+
+export const KNOB_STYLE_OPTIONS: readonly NumberOption[] = [
+  { value: 0, label: "Fluted · 26 flutes" },
+  { value: 1, label: "Diamond knurl" },
+  { value: 2, label: "Smooth" },
+];
+
+export const TOGGLE_STYLE_OPTIONS: readonly NumberOption[] = [
+  { value: 0, label: "Asato · knurled ring, ball tip" },
+  { value: 1, label: "Henson · brass bat" },
+];
+
+export const COMPONENT_BUILTIN_LABEL = "Built-in procedural";
+
+export const COMPONENT_MODEL_LABEL = "Hardware model";
+export const COMPONENT_MODEL_HINT =
+  "Swap between the built-in procedural hardware and a standard CAD component.";
+export const COMPONENT_EMBED_LABEL = "Embed depth";
+export const COMPONENT_EMBED_HINT =
+  "How far the component sinks below the panel surface. 0 = the model's mounting plane sits on the panel.";
+export const COMPONENT_EMBED_UNIT = "mm";
+
+export const JACK_SIDE_OPTIONS: readonly NumberOption[] = [
+  { value: -1, label: "Left · Input" },
+  { value: 1, label: "Right · Output" },
+];
+
+export const FONT_OPTIONS: readonly NumberOption[] = [
+  { value: 0, label: "Barlow Condensed SemiBold" },
+  { value: 1, label: "Barlow Medium" },
+];
+
+export const FONT_FAMILIES: Record<number, string> = {
+  0: '"Barlow Condensed", sans-serif',
+  1: '"Barlow", sans-serif',
+};
+
+export const FONT_WEIGHTS: Record<number, number> = {
+  0: 600,
+  1: 500,
+};
+
+/* Inspector text --------------------------------------------------------- */
+
+export const SECTION_PLACEMENT = "Placement";
+export const SECTION_GEOMETRY = "Geometry";
+export const SECTION_APPEARANCE = "Appearance";
+export const SECTION_TYPE = "Type";
+export const SECTION_ENCLOSURE = "Enclosure";
+export const SECTION_PROJECT = "Project";
+
+export const INSPECTOR_PART_HINT =
+  "Select a part on the canvas or in the outline to edit its hardware.";
+export const INSPECTOR_PRESET_CUSTOM = "Custom";
+export const INSPECTOR_EXPORT_LABEL = "Exports";
+export const INSPECTOR_EXPORT_DESKTOP_ONLY =
+  "Exports are available in the desktop application.";
+
+/* Wrap dock -------------------------------------------------------------- */
+
+export const WRAP_TITLE = "Wrap";
+export const WRAP_EMPTY_META = "No artwork";
+export const WRAP_EMPTY_TEXT =
+  "Import any PNG to wrap it onto the UV-mapped enclosure.";
+export const WRAP_IMPORT = "Import PNG…";
+export const WRAP_IMPORTING = "Importing…";
+export const WRAP_REPLACE = "Replace";
+export const WRAP_REMOVE = "Remove";
+export const WRAP_HINT =
+  "The image is fitted to the lid and edge pixels bleed down the walls. Preview and Cycles export share the same UVs.";
+export const WRAP_MISSING = "Artwork file missing";
+export const WRAP_FIT_LABEL = "Fit";
+export const WRAP_ROTATION_LABEL = "Rotation";
+export const WRAP_SIDES_LABEL = "Wrap sides";
+export const WRAP_SIDES_HINT =
+  "Bleed the pixel colour at the edge of the face down the enclosure walls.";
+export const WRAP_ACTIVE_HINT =
+  "Any PNG works — transparent pixels let the enclosure material show through.";
+export const WRAP_FIT_OPTIONS: readonly { value: ArtFit; label: string }[] = [
+  { value: "Cover", label: "Cover · fill face, crop" },
+  { value: "Contain", label: "Contain · show whole image" },
+  { value: "Stretch", label: "Stretch · fill face" },
+];
+export const WRAP_ROTATION_OPTIONS: readonly { value: number; label: string }[] = [
+  { value: 0, label: "0°" },
+  { value: 90, label: "90° clockwise" },
+  { value: 180, label: "180°" },
+  { value: 270, label: "270° clockwise" },
+];
+
+/* Canvas hints ----------------------------------------------------------- */
+
+export const CANVAS_HINT_3D =
+  "Drag a part · drag background to orbit · click axes to snap";
+export const STAGE_RESET_VIEW = "Reset view";
+export const STAGE_RESET_VIEW_HINT = "Return the 3D preview to the default angled view";
+export const STAGE_ORTHO = "Ortho";
+export const STAGE_ORTHO_HINT = "Toggle orthographic projection in the 3D preview";
+export const CANVAS_RENDERING = "Rendering preview…";
+export const CANVAS_HINT_FAST_IDLE = "Drag a part to move · instant, no prerender";
+export const CANVAS_HINT_FAST_SELECTED =
+  "Drag to move · Arrows nudge · Del remove · Esc deselect";
+export const CANVAS_FAST_LABEL = "Pedal fast layout — drag parts to move";
+export const STAGE_FAST_LIVE = "Live";
+export const STAGE_FAST_LIVE_HINT = "Fast SVG layout — no rasterizer prerender";
+export const STAGE_PREVIEW = "Preview 3D";
+export const STAGE_PREVIEW_LOADING = "Rendering preview…";
+export const STAGE_PREVIEW_CLOSE = "Close preview";
+export const STAGE_PREVIEW_HINT = "Render a 3D preview once on demand (not live)";
+export const STAGE_PREVIEW_TITLE = "3D preview";
+export const STAGE_SNAP = "Snap";
+export const STAGE_SNAP_HINT =
+  "Smart snapping: align, angle and equal spacing (S) — hold Alt to bypass, Shift to lock an axis";
+
+/** The contextual shortcut hints shown at the left of the status bar. */
+export function statusHintsFor(selection: Selection, viewMode: ViewMode): string {
+  if (selection.kind === "part" || selection.kind === "label" || selection.kind === "light") {
+    return "(Del) remove | (Arrows) nudge | (Esc) deselect | (V) view";
+  }
+  switch (viewMode) {
+    case "fast":
+      return "(2) 3D preview | (V) cycle view | (Ctrl+E) export";
+    case "3d":
+      return "(3) fast edit | (V) cycle view | (Ctrl+E) export";
+  }
+}
+
+/* Status bar ------------------------------------------------------------- */
+
+export const STATUS_BAKE_FALLBACK = "Baking with Cycles…";
+export const STATUS_PREVIEW_PREFIX = "Preview";
+export const BLENDER_READY = "Blender ready";
+export const BLENDER_MISSING = "Blender not found";
+export const OPEN_EXPORT_FOLDER = "Open export folder";
+
+/* Export dialog ---------------------------------------------------------- */
+
+export const DESKTOP_ONLY_EXPORT =
+  "Path-traced export runs in the desktop application.";
+export const EXPORT_TITLE = "Export bundle with Cycles";
+export const EXPORT_SUBTITLE = "Headless Blender Cycles render";
+export const EXPORT_INTRO =
+  "Path-traces the final faceplate, knob filmstrips, switch sprites, hero render and layout JSON in Blender (headless, GPU when available).";
+export const EXPORT_BROWSER_NOTICE =
+  "Path-traced export runs in the desktop application. It is not available in the browser preview.";
+export const EXPORT_FOLDER_LABEL = "Export folder";
+export const EXPORT_FOLDER_NOTE =
+  "The folder is replaced with the new bundle when the export finishes.";
+export const EXPORT_RUNNING_NOTE =
+  "You can close this dialog — the export keeps running.";
+export const EXPORT_STARTING = "Starting Blender…";
+export const EXPORT_WAITING = "Waiting for Blender to report progress…";
+export const EXPORT_CHECKING = "Checking Blender…";
+export const EXPORT_COMPLETE_TITLE = "Export complete";
+export const EXPORT_FAILED_TITLE = "Export failed";
+export const EXPORT_CANCELLED_TITLE = "Export cancelled.";
+export const EXPORT_EMPTY_LOG = "The export failed without an error message.";
+export const EXPORT_NO_FILES = "No files were reported.";
+export const EXPORT_ELAPSED_LABEL = "Elapsed";
+export const EXPORT_OPEN_PREFERENCES = "Open Preferences";
+export const EXPORT_BLENDER_HINT =
+  "Install Blender 4.5 or later and set its path in Preferences.";
+export const EXPORT_START = "Start export";
+export const EXPORT_CANCEL = "Cancel export";
+export const EXPORT_CANCELLING = "Cancelling…";
+export const EXPORT_RETRY = "Retry";
+export const EXPORT_COPY_LOG = "Copy log";
+export const EXPORT_COPIED = "Copied";
+export const EXPORT_CLOSE = "Close";
+export const EXPORT_FILES_SUMMARY = "Files";
+
+/* Preferences dialog ----------------------------------------------------- */
+
+export const SETTINGS_TITLE = "Preferences";
+export const SETTINGS_BLENDER_LABEL = "Blender executable";
+export const SETTINGS_BLENDER_PLACEHOLDER = "Auto-discover Blender 4.5+";
+export const SETTINGS_BLENDER_HINT = "Leave empty to auto-discover Blender 4.5+.";
+export const SETTINGS_BLENDER_FOUND = "Blender found";
+export const SETTINGS_BLENDER_MISSING_HINT =
+  "Install Blender 4.5 or later, or set its path above.";
+export const SETTINGS_EXPORT_LABEL = "Export folder";
+export const SETTINGS_EXPORT_PLACEHOLDER = "~/PedalForge/exports";
+export const SETTINGS_EXPORT_HINT = "Leave empty to use the default.";
+export const SETTINGS_CURRENT_EXPORT = "Current export folder";
+export const SETTINGS_PROJECTION_LABEL = "Render projection";
+export const SETTINGS_PROJECTION_HINT =
+  "Camera projection used by the Cycles faceplate, sprites and hero render.";
+export const SETTINGS_PROJECTION_PERSPECTIVE = "Perspective";
+export const SETTINGS_PROJECTION_ORTHOGRAPHIC = "Orthographic";
+export const EXPORT_PROJECTION_LABEL = "Render projection";
+export const EXPORT_PROJECTION_NOTE =
+  "Applies to the Cycles faceplate, sprites and hero render.";
+export const SETTINGS_SAVED = "Preferences saved";
+export const SETTINGS_CANCEL = "Cancel";
+export const SETTINGS_SAVE = "Save";
+
+/* Shortcuts dialog ------------------------------------------------------- */
+
+export interface ShortcutEntry {
+  keys: readonly string[];
+  label: string;
+}
+
+export interface ShortcutGroup {
+  title: string;
+  entries: readonly ShortcutEntry[];
+}
+
+export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
+  {
+    title: "Editing",
+    entries: [
+      { keys: ["Arrows"], label: "Nudge selection 0.5 mm (Shift: 2 mm)" },
+      { keys: ["Del"], label: "Remove selected part or label" },
+      { keys: ["Esc"], label: "Deselect (return to enclosure)" },
+      { keys: ["Ctrl", "Z"], label: "Undo" },
+      { keys: ["Ctrl", "Shift", "Z"], label: "Redo" },
+      { keys: ["Ctrl", "D"], label: "Duplicate selected part" },
+      { keys: ["Shift", "drag"], label: "Lock drag to horizontal or vertical axis" },
+      { keys: ["Alt", "drag"], label: "Temporarily bypass snapping" },
+    ],
+  },
+  {
+    title: "View",
+    entries: [
+      { keys: ["2"], label: "3D Preview" },
+      { keys: ["3"], label: "Fast · Edit" },
+      { keys: ["V"], label: "Cycle view" },
+      { keys: ["S"], label: "Toggle smart snapping" },
+      { keys: ["0"], label: "Fit preview to view" },
+      { keys: ["Ctrl", "+"], label: "Zoom in" },
+      { keys: ["Ctrl", "-"], label: "Zoom out" },
+      { keys: ["Ctrl", "/"], label: "Keyboard shortcuts" },
+    ],
+  },
+  {
+    title: "File",
+    entries: [
+      { keys: ["Ctrl", "N"], label: "New project" },
+      { keys: ["Ctrl", "O"], label: "Open project…" },
+      { keys: ["Ctrl", "S"], label: "Save project…" },
+      { keys: ["Ctrl", "E"], label: "Export bundle with Cycles…" },
+    ],
+  },
+];
+
+export const SHORTCUTS_TITLE = "Keyboard shortcuts";
+export const SHORTCUTS_HINT = "Press Ctrl+/ or ? at any time to reopen this list.";
+
+/* About dialog ----------------------------------------------------------- */
+
+export const ABOUT_TITLE = "About Pedal Forge";
+export const ABOUT_VERSION_LABEL = "Version";
+export const ABOUT_EXPORT_LABEL = "Export folder";
+export const ABOUT_BLENDER_LABEL = "Blender";
+export const ABOUT_PREVIEW_LABEL = "Preview";
+export const ABOUT_NOT_CONFIGURED = "Not configured";
+
+/* Misc ------------------------------------------------------------------- */
+
+export const ADD_PART_TITLE = "Add part";
+export const OUTLINE_TITLE = "Outline";
+export const INSPECTOR_TITLE = "Inspector";
+export const PREVIEW_TITLE = "Preview";
+export const OUTLINE_EMPTY_PARTS = "No parts yet — add one above.";
+export const OUTLINE_EMPTY_LABELS = "No labels yet.";
+export const OUTLINE_LIGHTS = "Scene lights";
+export const OUTLINE_EMPTY_LIGHTS = "No lights yet — add a light to illuminate the pedal.";
+export const SECTION_LIGHT = "Light";
+export const SECTION_TRANSFORM = "Transform";
+export const OUTLINE_EMPTY_LABEL_TEXT = "Empty label";
+export const OUTLINE_ENCLOSURE = "Enclosure";
+export const UNSAVED_LABEL = "Unsaved";
+
+/* Layers panel ----------------------------------------------------------- */
+
+export const LAYERS_TITLE = "Layers";
+export const LAYERS_NEW_GROUP = "New group";
+export const LAYERS_NEW_GROUP_INSIDE = "New group inside";
+export const LAYERS_GROUP_IN_NEW = "Group in new folder";
+export const LAYERS_MOVE_TOP_LEVEL = "Move to top level";
+export const LAYERS_UNGROUP = "Ungroup";
+export const LAYERS_RENAME = "Rename";
+export const LAYERS_DUPLICATE = "Duplicate";
+export const LAYERS_DELETE = "Delete";
+export const LAYERS_DELETE_GROUP = "Delete group and contents";
+export const LAYERS_COLOR_TAG = "Color tag";
+export const LAYERS_ROOT_DROP = "Drop to move to top level";
+export const LAYERS_EMPTY = "No layers yet — add a part above.";
+export const LAYERS_HIDE = "Hide";
+export const LAYERS_SHOW = "Show";
+export const LAYERS_LOCK = "Lock";
+export const LAYERS_UNLOCK = "Unlock";
+export const LAYERS_HIDDEN_BY_GROUP = "Hidden by a group";
+export const LAYERS_LOCKED_BANNER_TITLE = "Layer locked";
+export const LAYERS_LOCKED_BANNER_DETAIL =
+  "Unlock this layer in the Layers panel to edit it.";
+export const LAYERS_LOCKED_GROUP_TITLE = "Locked by a group";
+export const LAYERS_LOCKED_GROUP_DETAIL =
+  "Unlock the parent group in the Layers panel to edit this layer.";
+export const LAYERS_UNLOCK_ACTION = "Unlock";
+export const LAYERS_UNLOCK_GROUP_ACTION = "Unlock group";
