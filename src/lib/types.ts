@@ -1,0 +1,493 @@
+/**
+ * The contract between the React interface and the Rust core.
+ *
+ * Every type in this file mirrors a serde-serialized structure in
+ * `src-tauri/src/model.rs`, `actions.rs`, `commands.rs` or `preview.rs`.
+ * Field names stay in snake_case to match the Rust structs verbatim; action
+ * variant names are camelCase because the Rust enum is tagged with
+ * `rename_all = "camelCase"`.
+ */
+
+export type ViewMode = "fast" | "3d";
+
+/** Camera projection for the 3D preview and the Cycles export renders. */
+export type Projection = "perspective" | "orthographic";
+
+export type PartKind = "Knob" | "Toggle" | "Led" | "Footswitch" | "Jack" | "Asset";
+export type Finish = "Brass" | "Nickel" | "BlackOxide";
+export type EnclosureMaterial =
+  | "Powder"
+  | "Brushed"
+  | "DarkSteel"
+  | "Cream"
+  | "Gloss"
+  | "Rubber";
+
+export type ArtFit = "Cover" | "Contain" | "Stretch";
+
+/**
+ * Enclosure artwork: an imported PNG wrapped onto the UV-mapped enclosure.
+ * `file` names a managed file in the core's artwork folder; the core resolves
+ * it for preview and Cycles export.
+ */
+export interface EnclosureArt {
+  file: string;
+  name: string;
+  width: number;
+  height: number;
+  fit: ArtFit;
+  /** Clockwise rotation on the face: 0, 90, 180 or 270. */
+  rotation: number;
+  /** Bleed the edge pixels of the art down the enclosure walls. */
+  wrap_sides: boolean;
+}
+
+/** An sRGB colour, each channel in 0..1. */
+export type Rgb = [number, number, number];
+
+export interface Part {
+  /** Stable identity, unique within a project. */
+  id: number;
+  kind: PartKind;
+  name: string;
+  /** Position across the top face, millimetres; jacks ignore it. */
+  x: number;
+  /** Position down the top face, millimetres. */
+  z: number;
+  /** Knob diameter, LED size, or 0 where the part has a fixed size. */
+  size: number;
+  /** Knob body style, toggle style, or 0. */
+  style: number;
+  finish: Finish;
+  color: Rgb;
+  aux_color: Rgb;
+  /** Toggle right, LED lit, footswitch pressed. */
+  on: boolean;
+  /** Jack side: -1 left (input), 1 right (output), 0 for top-face parts. */
+  side: number;
+  /** Knob rotation, 0..1. */
+  value: number;
+  /** Standard component model id, or "" for the built-in procedural style. */
+  component: string;
+  /** How far the component sinks below the panel surface, millimetres. */
+  embed: number;
+  /** Visual scale of standard components / footswitch (1 = model default). */
+  scale: number;
+  /** Size multiplier for the built-in knob pointer bar (1 = default). */
+  pointer_scale: number;
+  /** Footswitch: colour only the circular top insert (false = pure hardware finish). */
+  cap_top_color: boolean;
+  /** Surface response for `color`. */
+  color_metallic: number;
+  color_roughness: number;
+  /** Surface response for `aux_color`. */
+  aux_metallic: number;
+  aux_roughness: number;
+  /** Rotation in degrees (Asset symbols). */
+  rotation: number;
+  /** Embedded PNG data URL for Asset symbols/icons. */
+  asset_data: string;
+  /** Natural aspect ratio (width / height) of the embedded image. */
+  asset_aspect: number;
+  /** Knob indicator mark: 0 none, 1 Henson dot, 2 Asato bar, 3 Forge arrow. */
+  indicator_style: number;
+  /** Knob indicator: draw tick steps around the sweep. */
+  indicator_ticks: boolean;
+  /** Knob indicator: draw MIN / MAX labels at the sweep ends. */
+  indicator_minmax: boolean;
+  /** Knob indicator: number of steps in the tick ring. */
+  indicator_steps: number;
+  /** Layer visibility; hidden layers are skipped by previews, picking and exports. */
+  visible: boolean;
+  /** Locked layers stay selectable in the Layers panel but cannot be edited. */
+  locked: boolean;
+  /** Layers panel colour tag: 0 = none, 1..=8 = palette slot. */
+  color_tag: number;
+}
+
+export interface Enclosure {
+  preset: string;
+  /** Width across, depth down and height, millimetres. */
+  w: number;
+  d: number;
+  h: number;
+  corner: number;
+  material: EnclosureMaterial;
+  color: Rgb;
+  screws: boolean;
+  art?: EnclosureArt | null;
+}
+
+export interface Label {
+  id: number;
+  text: string;
+  x: number;
+  z: number;
+  /** Glyph height, millimetres. */
+  size: number;
+  color: Rgb;
+  /** Degrees. */
+  rotation: number;
+  /** 0 = Barlow Condensed SemiBold, 1 = Barlow Medium. */
+  font: number;
+  /** Layer visibility; hidden layers are skipped by previews and exports. */
+  visible: boolean;
+  /** Locked layers stay selectable in the Layers panel but cannot be edited. */
+  locked: boolean;
+  /** Layers panel colour tag: 0 = none, 1..=8 = palette slot. */
+  color_tag: number;
+}
+
+/** Blender-style light types. Lights are scene objects, not parts of the pedal. */
+export type LightKind = "Point" | "Sun" | "Spot" | "Area";
+
+/**
+ * A light object illuminating the pedal. Coordinates are world millimetres
+ * (x across, y up from the pedal base, z toward the footswitch). `yaw` rotates
+ * around the vertical axis (0° looks along −Z toward the back of the pedal) and
+ * `pitch` tilts the beam down from horizontal (90° points straight down).
+ */
+export interface Light {
+  id: number;
+  name: string;
+  kind: LightKind;
+  x: number;
+  y: number;
+  z: number;
+  /** Azimuth in degrees around the vertical axis. */
+  yaw: number;
+  /** Downward tilt in degrees from horizontal. */
+  pitch: number;
+  color: Rgb;
+  /** Watts for Point/Spot/Area, Strength for Sun. */
+  power: number;
+  /** Emitter size in millimetres (point/spot radius, area square side). */
+  size: number;
+  /** Spot cone opening angle in degrees (Spot only). */
+  spot_angle: number;
+  /** Spot edge softness, 0 (hard) .. 1 (soft). */
+  spot_blend: number;
+  enabled: boolean;
+  /** Layer visibility; hidden lights are skipped by previews and exports. */
+  visible: boolean;
+  /** Locked layers stay selectable in the Layers panel but cannot be edited. */
+  locked: boolean;
+  /** Layers panel colour tag: 0 = none, 1..=8 = palette slot. */
+  color_tag: number;
+}
+
+/** Identifies any layer node in the layer tree. */
+export type LayerRef =
+  | { kind: "part"; id: number }
+  | { kind: "label"; id: number }
+  | { kind: "light"; id: number }
+  | { kind: "group"; id: number };
+
+export interface LayerGroup {
+  id: number;
+  name: string;
+  collapsed: boolean;
+  /** When false, every child is hidden on canvas and in exports. */
+  visible: boolean;
+  /** When true, every child is locked for editing. */
+  locked: boolean;
+  /** Colour tag: 0 = none, 1..=8 = palette slot. */
+  color_tag: number;
+  children: LayerNode[];
+}
+
+/** One node in the Layers panel tree, ordered front-to-back. */
+export type LayerNode =
+  | { kind: "group"; group: LayerGroup }
+  | { kind: "part"; id: number }
+  | { kind: "label"; id: number }
+  | { kind: "light"; id: number };
+
+export interface LayerPatch {
+  visible?: boolean;
+  locked?: boolean;
+  color_tag?: number;
+}
+
+export interface LayerGroupPatch {
+  name?: string;
+  collapsed?: boolean;
+  visible?: boolean;
+  locked?: boolean;
+  color_tag?: number;
+}
+
+export interface Project {
+  schema_version: number;
+  next_id: number;
+  name: string;
+  enclosure: Enclosure;
+  parts: Part[];
+  labels: Label[];
+  /** Scene lights (not part of the pedal geometry). */
+  lights: Light[];
+  /** Layers panel organization tree. */
+  layers: LayerNode[];
+}
+
+export interface PresetInfo {
+  name: string;
+  w: number;
+  d: number;
+  h: number;
+  corner: number;
+}
+
+export interface Settings {
+  blender_path: string | null;
+  export_dir: string | null;
+  /** Projection used by the Cycles export cameras. */
+  render_projection: Projection;
+}
+
+export interface BlenderInfo {
+  found: boolean;
+  path: string | null;
+  error: string | null;
+}
+
+export interface Bootstrap {
+  project: Project;
+  presets: PresetInfo[];
+  settings: Settings;
+  blender: BlenderInfo;
+  export_root: string;
+  /** False when the app was started with the legacy `--top` flag. */
+  view3d: boolean;
+  /** False in the browser preview. */
+  is_desktop: boolean;
+}
+
+export interface Preflight {
+  ok: boolean;
+  blender: BlenderInfo;
+  export_root: string;
+  error: string | null;
+}
+
+export type Selection =
+  | { kind: "part"; id: number }
+  | { kind: "label"; id: number }
+  | { kind: "light"; id: number }
+  | { kind: "enclosure" };
+
+export interface PartPatch {
+  name?: string;
+  x?: number;
+  z?: number;
+  size?: number;
+  style?: number;
+  finish?: Finish;
+  color?: Rgb;
+  aux_color?: Rgb;
+  on?: boolean;
+  side?: number;
+  value?: number;
+  embed?: number;
+  scale?: number;
+  pointer_scale?: number;
+  cap_top_color?: boolean;
+  color_metallic?: number;
+  color_roughness?: number;
+  aux_metallic?: number;
+  aux_roughness?: number;
+  rotation?: number;
+  indicator_style?: number;
+  indicator_ticks?: boolean;
+  indicator_minmax?: boolean;
+  indicator_steps?: number;
+}
+
+export interface LabelPatch {
+  text?: string;
+  x?: number;
+  z?: number;
+  size?: number;
+  color?: Rgb;
+  rotation?: number;
+  font?: number;
+}
+
+export interface LightPatch {
+  name?: string;
+  kind?: LightKind;
+  x?: number;
+  y?: number;
+  z?: number;
+  yaw?: number;
+  pitch?: number;
+  color?: Rgb;
+  power?: number;
+  size?: number;
+  spot_angle?: number;
+  spot_blend?: number;
+  enabled?: boolean;
+}
+
+export interface EnclosurePatch {
+  preset?: string;
+  w?: number;
+  d?: number;
+  h?: number;
+  corner?: number;
+  material?: EnclosureMaterial;
+  color?: Rgb;
+  screws?: boolean;
+}
+
+export interface EnclosureArtPatch {
+  fit?: ArtFit;
+  rotation?: number;
+  wrap_sides?: boolean;
+}
+
+export type Action =
+  | { type: "setProjectName"; name: string }
+  | { type: "applyPreset"; preset: string }
+  | { type: "setEnclosure"; patch: EnclosurePatch }
+  | { type: "setEnclosureArt"; art: EnclosureArt }
+  | { type: "updateEnclosureArt"; patch: EnclosureArtPatch }
+  | { type: "clearEnclosureArt" }
+  | { type: "addPart"; kind: PartKind }
+  | { type: "addLabel" }
+  | { type: "duplicatePart"; id: number }
+  | { type: "deletePart"; id: number }
+  | { type: "movePart"; id: number; x: number; z: number }
+  | { type: "updatePart"; id: number; patch: PartPatch }
+  | { type: "setComponent"; id: number; component: string }
+  | { type: "resetPartSize"; id: number }
+  | { type: "resetAllSizes" }
+  | { type: "addAsset"; path: string }
+  | { type: "replaceAsset"; id: number; path: string }
+  | { type: "addSymbol"; id: string }
+  | { type: "deleteLabel"; id: number }
+  | { type: "updateLabel"; id: number; patch: LabelPatch }
+  | { type: "addLight"; kind: LightKind }
+  | { type: "duplicateLight"; id: number }
+  | { type: "deleteLight"; id: number }
+  | { type: "updateLight"; id: number; patch: LightPatch }
+  | { type: "duplicateLabel"; id: number }
+  | { type: "addLayerGroup"; parent: number | null }
+  | { type: "groupLayer"; node: LayerRef }
+  | { type: "updateLayerGroup"; id: number; patch: LayerGroupPatch }
+  | { type: "ungroupLayer"; id: number }
+  | { type: "deleteLayerGroup"; id: number }
+  | { type: "moveLayer"; node: LayerRef; parent: number | null; index: number }
+  | { type: "updateLayer"; node: LayerRef; patch: LayerPatch };
+
+export interface RenderRequest {
+  project: Project;
+  view3d: boolean;
+  width: number;
+  height: number;
+  /** Horizontal orbit angle in degrees for the 3D preview (omitted = default 3/4 view). */
+  yaw?: number;
+  /** Camera elevation in degrees for the 3D preview (clamped to -90..90 by the core). */
+  pitch?: number;
+  /** Use an orthographic projection for the 3D preview. */
+  orthographic?: boolean;
+}
+
+export interface LabelMeta {
+  id: number;
+  text: string;
+  /** Normalized position on the preview image, 0..1, y down. */
+  u: number;
+  v: number;
+  /** Font size as a fraction of the preview width. */
+  font_rel: number;
+  /** Degrees. */
+  rotation: number;
+  /** 0 = Condensed SemiBold, 1 = Barlow Medium. */
+  font: number;
+  color: Rgb;
+  visible: boolean;
+}
+
+/** Camera of the 3D preview (world millimetres, y up, z toward the footswitch). */
+export interface CameraMeta {
+  origin: [number, number, number];
+  right: [number, number, number];
+  up: [number, number, number];
+  fwd: [number, number, number];
+  tan_w: number;
+  tan_h: number;
+  /** True when the 3D preview uses the orthographic projection. */
+  orthographic?: boolean;
+  /** Half extents of the orthographic view at the target plane, in mm. */
+  ortho_half_w?: number;
+  ortho_half_h?: number;
+}
+
+/** A built-in symbol available in the Asset picker. */
+export interface SymbolInfo {
+  id: string;
+  name: string;
+  category: string;
+  /** Complete SVG document markup for a thumbnail. */
+  svg: string;
+}
+
+/** A symbol/icon image projected for the interface overlay. */
+export interface AssetMeta {
+  id: number;
+  u: number;
+  v: number;
+  /** Width and height as a fraction of the preview frame width. */
+  w_rel: number;
+  h_rel: number;
+  rotation: number;
+  data_url: string;
+  visible: boolean;
+}
+
+export interface PreviewMeta {
+  width: number;
+  height: number;
+  /** Rasterizer time in milliseconds. */
+  render_ms: number;
+  /** Pixels per millimetre in the top view's 1024 × 750 logical frame. */
+  top_ppm: number;
+  labels: LabelMeta[];
+  assets?: AssetMeta[];
+  /** Present for the 3D preview only. */
+  camera?: CameraMeta | null;
+}
+
+export interface PreviewFrame {
+  meta: PreviewMeta;
+  /** RGBA8 pixels, width * height * 4. */
+  pixels: Uint8ClampedArray;
+}
+
+export interface BakeFile {
+  path: string;
+  bytes: number;
+}
+
+export type BakeEvent =
+  | { type: "progress"; message: string }
+  | {
+      type: "done";
+      ok: boolean;
+      out_dir: string | null;
+      summary: string | null;
+      zip_path: string | null;
+      files: BakeFile[];
+      error: string | null;
+      cancelled: boolean;
+    };
+
+/** Logical preview frame: every rendered preview keeps this aspect ratio. */
+export const PREVIEW_ASPECT = 1024 / 750;
+/** Logical canvas dimensions, in the core's coordinate system. */
+export const LOGICAL_WIDTH = 1024;
+export const LOGICAL_HEIGHT = 750;
+/** Preview render sizes. Both are exact halves/quarters of the logical frame. */
+export const DRAFT_SIZE = { width: 512, height: 375 } as const;
+export const FULL_SIZE = { width: 1024, height: 750 } as const;

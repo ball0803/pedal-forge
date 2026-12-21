@@ -1,0 +1,102 @@
+/* Design tokens for Pedal Forge.
+   A quiet, dark studio tool: a neutral grey ladder for surfaces and hairlines,
+   and a single brass accent. The accent is reserved for primary actions,
+   focus, selection and small indicators — never for body text. */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --background: #0d0f14;
+  --surface: #151922;
+  --surface-raised: #1c212c;
+  --surface-hover: #262d3a;
+  --panel-header: #191e28;
+
+  /* Hairline borders */
+  --border-hairline: #232936;
+  --border: #313a4a;
+  --border-strong: #47536a;
+
+  /* Text levels */
+  --text-primary: #eef1f6;
+  --text-secondary: #a9b2c3;
+  /* Slightly lifted from #6f7a8d so muted copy stays ≥ 4.5:1 on --surface. */
+  --text-muted: #788396;
+
+  /* One accent: brass pedal hardware */
+  --accent: #e3a640;
+  --accent-hover: #f2ba57;
+  --accent-press: #c68d2c;
+  --accent-soft: rgba(227, 166, 64, 0.13);
+  --accent-border: rgba(227, 166, 64, 0.5);
+  --accent-contrast: #1b1305;
+
+  /* Semantic status colours */
+  --danger: #ef5f63;
+  --danger-soft: rgba(239, 95, 99, 0.14);
+  --success: #46c48a;
+  --success-soft: rgba(70, 196, 138, 0.13);
+  --info: #6ea8ff;
+  --info-soft: rgba(110, 168, 255, 0.13);
+  --warning: #e3a640;
+  --warning-soft: rgba(227, 166, 64, 0.13);
+
+  /* Interaction states */
+  --selected-bg: rgba(227, 166, 64, 0.12);
+  --selected-border: rgba(227, 166, 64, 0.5);
+  --focus-ring: 0 0 0 2px rgba(227, 166, 64, 0.45);
+  --scrim: rgba(5, 7, 10, 0.6);
+
+  /* Typography */
+  --font-sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  --font-display: "Barlow Condensed", var(--font-sans);
+
+  --text-xs: 10px;
+  --text-sm: 11px;
+  --text-base: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 19px;
+
+  /* Spacing scale */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 24px;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+
+  /* Control heights */
+  --control-height-sm: 24px;
+  --control-height: 28px;
+  --control-height-lg: 32px;
+
+  /* Shell rows */
+  --menubar-height: 32px;
+  --toolbar-height: 52px;
+  --statusbar-height: 26px;
+  --dock-header-height: 34px;
+
+  /* Workspace columns */
+  --left-column-width: 264px;
+  --right-column-width: 296px;
+  --workspace-padding: 8px;
+  --workspace-gap: 8px;
+
+  /* Depth */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 20px 56px rgba(0, 0, 0, 0.58);
+
+  --motion-fast: 110ms cubic-bezier(0.4, 0, 0.2, 1);
+}
