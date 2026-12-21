@@ -320,6 +320,11 @@ pub fn clamp_part(enc: &Enclosure, part: &mut Part) {
             part.x = segment_clamp(part.x, -ew * 0.5 + m, ew * 0.5 - m);
             part.z = segment_clamp(part.z, -ed * 0.5 + m, ed * 0.5 - m);
         }
+        PartKind::Slider => {
+            let (hw, hl) = components::slider_footprint(part).unwrap_or((8.0, 36.0));
+            part.x = segment_clamp(part.x, -ew * 0.5 + hw + 1.0, ew * 0.5 - hw - 1.0);
+            part.z = segment_clamp(part.z, -ed * 0.5 + hl + 1.0, ed * 0.5 - hl - 1.0);
+        }
     }
 }
 
@@ -580,6 +585,40 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             locked: false,
             color_tag: 0,
         },
+        PartKind::Slider => Part {
+            id: 0,
+            kind,
+            name: format!("Slider {}", count + 1),
+            x: 0.0,
+            z: 0.0,
+            size: 0.0,
+            style: 0,
+            finish: Finish::Nickel,
+            color: hex(0x24262a),
+            aux_color: hex(0xd8d0bd),
+            on: false,
+            side: 0,
+            value: 0.5,
+            component: components::DEFAULT_SLIDER_COMPONENT.to_string(),
+            embed: 2.0,
+            scale: 1.0,
+            pointer_scale: 1.0,
+            cap_top_color: true,
+            color_metallic: 0.0,
+            color_roughness: 0.42,
+            aux_metallic: 0.0,
+            aux_roughness: 0.4,
+            rotation: 0.0,
+            asset_data: String::new(),
+            asset_aspect: 1.0,
+            indicator_style: 0,
+            indicator_ticks: false,
+            indicator_minmax: false,
+            indicator_steps: 10,
+            visible: true,
+            locked: false,
+            color_tag: 0,
+        },
     };
     part.id = alloc_id(project);
     clamp_part(&project.enclosure, &mut part);
@@ -777,7 +816,7 @@ fn reset_part_size(part: &mut Part) {
             part.size = 8.0;
             part.rotation = 0.0;
         }
-        PartKind::Jack => {}
+        PartKind::Slider | PartKind::Jack => {}
     }
 }
 
@@ -790,6 +829,15 @@ fn set_component(project: &mut Project, id: u64, component_id: &str) -> Result<(
         .find(|p| p.id == id)
         .ok_or_else(|| "Part not found".to_string())?;
     if component_id.is_empty() {
+        if part.kind == PartKind::Slider {
+            // Sliders have no procedural fallback: an empty selection resets to the default model.
+            let def = components::component_def(components::DEFAULT_SLIDER_COMPONENT)
+                .ok_or_else(|| "No slider component model available".to_string())?;
+            part.component = def.id.to_string();
+            part.embed = def.default_embed;
+            clamp_part(&enc, part);
+            return Ok(());
+        }
         part.component.clear();
         part.embed = 0.0;
         clamp_part(&enc, part);
@@ -1520,22 +1568,38 @@ pub fn pick(project: &Project, u: f32, v: f32) -> Option<Selection> {
             }
             _ => part.x,
         };
-        let s = part.scale.clamp(0.5, 2.0);
-        let r = match part.kind {
-            PartKind::Knob => components::part_size(part) * 0.5,
-            PartKind::Footswitch => 14.0 * s,
-            PartKind::Jack => 12.0,
-            PartKind::Toggle => 8.0 * s,
-            PartKind::Led => 8.0,
-            PartKind::Asset => part.size * part.asset_aspect.max(1.0) * 0.5 + 2.0,
-        };
         let dx = wx - px;
         let dz = wz - part.z;
-        let d = (dx * dx + dz * dz).sqrt();
-        if d <= r.max(6.0) {
-            if best.map(|(_, bd)| d < bd).unwrap_or(true) {
-                best = Some((part.id, d));
+        let score = match part.kind {
+            PartKind::Slider => {
+                let (hw, hl) = components::slider_footprint(part).unwrap_or((8.0, 36.0));
+                let half_w = hw + 2.0;
+                let half_l = hl + 2.0;
+                if dx.abs() > half_w || dz.abs() > half_l {
+                    continue;
+                }
+                (dx.abs() / half_w).max(dz.abs() / half_l)
             }
+            _ => {
+                let s = part.scale.clamp(0.5, 2.0);
+                let r = match part.kind {
+                    PartKind::Knob => components::part_size(part) * 0.5,
+                    PartKind::Footswitch => 14.0 * s,
+                    PartKind::Jack => 12.0,
+                    PartKind::Toggle => 8.0 * s,
+                    PartKind::Led => 8.0,
+                    PartKind::Asset => part.size * part.asset_aspect.max(1.0) * 0.5 + 2.0,
+                    PartKind::Slider => 0.0,
+                };
+                let d = (dx * dx + dz * dz).sqrt();
+                if d > r.max(6.0) {
+                    continue;
+                }
+                d / r.max(6.0)
+            }
+        };
+        if best.map(|(_, bs)| score < bs).unwrap_or(true) {
+            best = Some((part.id, score));
         }
     }
     // Scene lights float above the pedal; their top-view gizmo projects at (x, z).
@@ -2089,7 +2153,7 @@ mod tests {
     #[test]
     fn set_component_swaps_models_and_validates_kind() {
         let p = default_project();
-        // Knob id 1 -> NKK MRK112-A rotary switch
+        // Knob id 1 -> NKK MRK knob (no rotary switch body, sits flat on the panel)
         let p2 = apply_ok(&p, Action::SetComponent { id: 1, component: "nkk-mrk112-a".into() });
         let knob = p2.parts.iter().find(|x| x.id == 1).unwrap();
         assert_eq!(knob.component, "nkk-mrk112-a");
@@ -2101,16 +2165,19 @@ mod tests {
         assert_eq!(sp["component"], "nkk-mrk112-a");
         assert_eq!(sp["component_kind"], "knob");
         assert_eq!(sp["size"], 19.0);
-        assert_eq!(sp["component_meshes"].as_array().unwrap().len(), 2);
-        assert_eq!(sp["component_meshes"][1]["file"], "knob_mrk.pfb");
-        assert_eq!(sp["component_meshes"][1]["rotates"], true);
+        assert_eq!(sp["component_meshes"].as_array().unwrap().len(), 1);
+        assert_eq!(sp["component_meshes"][0]["file"], "knob_mrk.pfb");
+        assert_eq!(sp["component_meshes"][0]["z"], 0.0);
+        assert_eq!(sp["component_meshes"][0]["rotates"], true);
 
         // Toggle id 5 -> MTS-102-A2
         let p3 = apply_ok(&p, Action::SetComponent { id: 5, component: "mts-102-a2".into() });
         assert_eq!(p3.parts.iter().find(|x| x.id == 5).unwrap().component, "mts-102-a2");
-        // Footswitch id 6 -> 3PDT LED footswitch
-        let p4 = apply_ok(&p, Action::SetComponent { id: 6, component: "3pdt-led-footswitch".into() });
-        assert_eq!(p4.parts.iter().find(|x| x.id == 6).unwrap().component, "3pdt-led-footswitch");
+        // Footswitch id 6 -> 3PDT LED footswitch, standard 3PDT, hex-nut 3PDT and momentary
+        for component in ["3pdt-led-footswitch", "3pdt-footswitch", "3pdt-nut-footswitch", "momentary-footswitch"] {
+            let p4 = apply_ok(&p, Action::SetComponent { id: 6, component: component.into() });
+            assert_eq!(p4.parts.iter().find(|x| x.id == 6).unwrap().component, component);
+        }
 
         // Wrong kind, unknown id and non-componentable kinds are rejected.
         assert!(apply(&p, &Action::SetComponent { id: 1, component: "mts-102-a2".into() }).is_err());
@@ -2807,6 +2874,63 @@ mod tests {
                 _ => assert!(matches!(action, Action::DuplicateLabel { id: 7 })),
             }
         }
+    }
+
+    #[test]
+    fn slider_part_sinks_in_groove_and_uses_integral_cap() {
+        let p = default_project();
+        let mut next = apply_ok(&p, Action::AddPart { kind: PartKind::Slider });
+        next.parts.retain(|x| x.kind == PartKind::Slider);
+        assert_eq!(next.parts.len(), 1);
+        let part = &next.parts[0];
+        assert_eq!(part.component, components::DEFAULT_SLIDER_COMPONENT);
+        assert_eq!(part.embed, 2.0);
+        assert_eq!(part.scale, 1.0);
+        let (hw, hl) = components::slider_footprint(part).unwrap();
+        let enc = &next.enclosure;
+        assert!(part.x.abs() + hw + 1.0 <= enc.w * 0.5 + 1e-4);
+        assert!(part.z.abs() + hl + 1.0 <= enc.d * 0.5 + 1e-4);
+
+        // The whole groove footprint picks the slider, and points outside do not.
+        let ppm = px_per_mm(enc.w, enc.d);
+        let u = 0.5 + (part.x * ppm) / 1024.0;
+        let v_inside = 0.5 + ((part.z + hl * 0.8) * ppm) / 750.0;
+        assert_eq!(pick(&next, u, v_inside), Some(Selection::Part { id: part.id }));
+        let u_out = 0.5 + ((part.x + hw + 3.0) * ppm) / 1024.0;
+        assert_eq!(pick(&next, u_out, v_inside), None);
+
+        // Every cap variant is a full slider assembly and resets to the default model.
+        for id in [
+            "slidepot-60mm-alps",
+            "slidepot-60mm-akai",
+            "slidepot-60mm-grove",
+            "slidepot-60mm-bouton",
+        ] {
+            let nx = apply_ok(&next, Action::SetComponent { id: part.id, component: id.into() });
+            let sp = &nx.parts[0];
+            assert_eq!(sp.component, id);
+            assert_eq!(sp.embed, 2.0);
+            assert!(components::slider_spec(id).is_some());
+        }
+        let cleared = apply_ok(&next, Action::SetComponent { id: part.id, component: String::new() });
+        assert_eq!(cleared.parts[0].component, components::DEFAULT_SLIDER_COMPONENT);
+
+        // Scene spec exposes the slider metadata and meshes; the preview renders it.
+        let spec = crate::cycles::spec_json(&next);
+        let sp = &spec["parts"][0];
+        assert_eq!(sp["kind"], "Slider");
+        assert_eq!(sp["component_kind"], "slider");
+        assert_eq!(sp["slide_travel"], 46.0);
+        assert!((sp["groove_half_w"].as_f64().unwrap() - 7.25).abs() < 1e-4);
+        assert!((sp["groove_half_l"].as_f64().unwrap() - 36.1).abs() < 1e-4);
+        assert!(sp["component_meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["slides"] == true));
+        let (rgba, _cam, _depth) =
+            crate::raster::render_ex_orbit(&next, 128, 94, true, 0.0, 72.0, true);
+        assert_eq!(rgba.len(), 128 * 94 * 4);
     }
 
     #[test]

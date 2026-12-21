@@ -41,6 +41,7 @@ pub fn part_ids(project: &Project) -> Vec<String> {
             PartKind::Footswitch => "footswitch",
             PartKind::Jack => "jack",
             PartKind::Asset => "asset",
+            PartKind::Slider => "slider",
         };
         let mut base = if p.kind == PartKind::Jack {
             if p.side < 0 { "jack-in".to_string() } else { "jack-out".to_string() }
@@ -85,9 +86,9 @@ pub fn lights_json(project: &Project) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The canonical angled export camera (front-elevated, yaw 0 / pitch 72 deg), perspective.
+/// The canonical angled export camera (front-elevated, yaw 0 / pitch 72 deg), orthographic by default.
 pub fn asset_camera(project: &Project) -> crate::raster::PreviewCam {
-    asset_camera_projection(project, crate::settings::RenderProjection::Perspective)
+    asset_camera_projection(project, crate::settings::RenderProjection::Orthographic)
 }
 
 /// The canonical angled export camera with the requested projection.
@@ -115,6 +116,40 @@ pub fn sprite_metrics(
     let enc = &project.enclosure;
     let scale = crate::components::part_scale(part);
     let comp = crate::components::component_def(&part.component);
+    if part.kind == PartKind::Slider {
+        let (hw, hl) = crate::components::slider_footprint(part).unwrap_or((8.0, 36.0));
+        let top_z = crate::components::slider_spec(&part.component)
+            .map(|spec| spec.top_z)
+            .unwrap_or(15.0)
+            * scale;
+        let y0 = enc.h - part.embed;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (dx, dz) in [(-hw, -hl), (-hw, hl), (hw, hl), (hw, -hl)] {
+            for y in [y0, y0 + top_z.max(1.0)] {
+                if let Some((u, v, _)) = cam.project([part.x + dx, y, part.z + dz]) {
+                    let lx = u * 1024.0;
+                    let ly = v * 750.0;
+                    min_x = min_x.min(lx);
+                    max_x = max_x.max(lx);
+                    min_y = min_y.min(ly);
+                    max_y = max_y.max(ly);
+                }
+            }
+        }
+        if !min_x.is_finite() {
+            return None;
+        }
+        let bw = max_x - min_x;
+        let bh = max_y - min_y;
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        let extent = bw.max(bh) * 1.08;
+        let frame = ((extent / 2.0).ceil() * 2.0).clamp(24.0, 420.0);
+        return Some((cx, cy, frame, bw));
+    }
     let (wx, wz, radius, height) = match part.kind {
         PartKind::Knob => {
             if let Some(def) = comp {
@@ -142,6 +177,7 @@ pub fn sprite_metrics(
             (part.x, part.z, 14.2 * scale, top)
         }
         PartKind::Led => (part.x, part.z, part.size * 0.66, part.size * 1.45),
+        PartKind::Slider => return None,
         _ => return None,
     };
     let mut min_x = f32::INFINITY;
@@ -182,7 +218,7 @@ pub fn sprite_metrics(
 }
 
 pub fn spec_json(project: &Project) -> serde_json::Value {
-    spec_json_with_projection(project, crate::settings::RenderProjection::Perspective)
+    spec_json_with_projection(project, crate::settings::RenderProjection::Orthographic)
 }
 
 pub fn spec_json_with_projection(
@@ -205,6 +241,7 @@ pub fn spec_json_with_projection(
                 PartKind::Footswitch => "Footswitch",
                 PartKind::Jack => "Jack",
                 PartKind::Asset => "Asset",
+                PartKind::Slider => "Slider",
             };
             let finish = match p.finish {
                 crate::model::Finish::Brass => "Brass",
@@ -217,9 +254,11 @@ pub fn spec_json_with_projection(
                     PartKind::Knob => "knob",
                     PartKind::Toggle => "toggle",
                     PartKind::Footswitch => "footswitch",
+                    PartKind::Slider => "slider",
                     _ => "",
                 })
                 .unwrap_or("");
+            let slider = crate::components::slider_spec(&p.component);
             let cap_plain = p.kind == PartKind::Footswitch && !p.cap_top_color;
             let meshes: Vec<serde_json::Value> = comp
                 .map(|d| {
@@ -234,7 +273,7 @@ pub fn spec_json_with_projection(
                             serde_json::json!({
                                 "file": m.file, "role": role,
                                 "z": m.z_offset, "rotates": m.rotates, "press": m.press,
-                                "tilt": m.tilt, "pivot": m.pivot,
+                                "tilt": m.tilt, "pivot": m.pivot, "slides": m.slides,
                             })
                         })
                         .collect()
@@ -257,6 +296,12 @@ pub fn spec_json_with_projection(
                 "indicator_minmax": p.indicator_minmax, "indicator_steps": p.indicator_steps,
                 "knob_top_z": comp.map(|d| d.indicator_top_z).unwrap_or(0.0),
                 "knob_top_radius": comp.map(|d| d.indicator_top_radius).unwrap_or(0.0),
+                "slide_travel": slider.map(|s| s.slide_travel).unwrap_or(0.0),
+                "groove_half_w": slider.map(|s| s.groove_half_w).unwrap_or(0.0),
+                "groove_half_l": slider.map(|s| s.groove_half_l).unwrap_or(0.0),
+                "cap_half_w": slider.map(|s| s.cap_half_w).unwrap_or(0.0),
+                "cap_half_l": slider.map(|s| s.cap_half_l).unwrap_or(0.0),
+                "slider_top_z": slider.map(|s| s.top_z).unwrap_or(0.0),
             });
             if let Some((cx, cy, frame, bw)) = sprite_metrics(p, project, &cam) {
                 obj["sprite_x"] = serde_json::json!(cx);
@@ -637,6 +682,26 @@ pub fn bake_cycles_with(
                     "component": part.component,
                 }));
             }
+            PartKind::Slider => {
+                let frames_dir = out_dir.join("frames").join(id);
+                let strip_path = out_dir.join("sprites").join(format!("{}.png", id));
+                (hooks.progress)(format!("Assembling filmstrip {} (101 frames)…", part.name));
+                assemble_knob_strip(&frames_dir, &strip_path)?;
+                let _ = fs::remove_dir_all(&frames_dir);
+                files.push(format!("sprites/{}.png", id));
+                let cam = asset_camera_projection(project, projection);
+                let (cx, cy, frame_f, bw) = sprite_metrics(part, project, &cam)
+                    .unwrap_or((part.x * ppm + 512.0, part.z * ppm + 375.0, 96.0, 12.0 * ppm));
+                let frame_logical = frame_f as usize;
+                json_parts.push(serde_json::json!({
+                    "id": id, "type": "slider", "name": part.name,
+                    "x": cx, "y": cy,
+                    "width": bw, "frame": frame_logical,
+                    "filmstrip": format!("sprites/{}.png", id), "frames": 101,
+                    "defaultValue": part.value,
+                    "component": part.component,
+                }));
+            }
             PartKind::Toggle | PartKind::Led | PartKind::Footswitch => {
                 let cam = asset_camera_projection(project, projection);
                 let (cx, cy, frame_f, _) = sprite_metrics(part, project, &cam)
@@ -736,7 +801,7 @@ pub fn bake_cycles(
     bake_cycles_with_projection(
         project,
         out_root,
-        crate::settings::RenderProjection::Perspective,
+        crate::settings::RenderProjection::Orthographic,
         progress,
     )
 }
@@ -822,9 +887,10 @@ mod tests {
             assert!(part["sprite_x"].as_f64().unwrap().is_finite());
             assert!(part["sprite_y"].as_f64().unwrap().is_finite());
         }
-        // Camera used for the assets matches the preview camera orientation.
+        // Camera used for the assets matches the preview camera orientation (ortho default).
         let cam = asset_camera(&p);
         assert!(!cam.top);
+        assert!(cam.ortho);
         assert!((cam.fwd[1] + 72.0_f32.to_radians().sin()).abs() < 0.2);
     }
 
@@ -832,10 +898,10 @@ mod tests {
     fn orthographic_spec_uses_the_ortho_camera_and_sprite_windows() {
         use crate::settings::RenderProjection;
         let p = default_project();
-        let persp = spec_json(&p);
-        assert_eq!(persp["projection"], "perspective");
-        let ortho = spec_json_with_projection(&p, RenderProjection::Orthographic);
+        let ortho = spec_json(&p);
         assert_eq!(ortho["projection"], "orthographic");
+        let persp = spec_json_with_projection(&p, RenderProjection::Perspective);
+        assert_eq!(persp["projection"], "perspective");
 
         let cam = asset_camera_projection(&p, RenderProjection::Orthographic);
         assert!(cam.ortho);

@@ -22,6 +22,7 @@ import {
   partCenterX,
   partScale,
 } from "@/lib/partGeometry";
+import { componentDef, sliderHalfExtents } from "@/lib/components";
 import { snapPartMove, snapThresholdMm, type SnapGuide } from "@/lib/snapping";
 import {
   effectiveLayerFlags,
@@ -125,6 +126,21 @@ function pickFast(
     }
     const px = partCenterX(part, enc);
     const s = partScale(part);
+    const dx = wx - px;
+    const dz = wz - part.z;
+    if (part.kind === "Slider") {
+      const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+      const halfW = ext.hx + 2;
+      const halfL = ext.hz + 2;
+      if (Math.abs(dx) > halfW || Math.abs(dz) > halfL) {
+        continue;
+      }
+      const score = Math.max(Math.abs(dx) / halfW, Math.abs(dz) / halfL);
+      if (!best || score < best.distance) {
+        best = { id: part.id, distance: score };
+      }
+      continue;
+    }
     let radius: number;
     switch (part.kind) {
       case "Knob":
@@ -146,9 +162,10 @@ function pickFast(
         radius = Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5 + 2;
         break;
     }
-    const distance = Math.hypot(wx - px, wz - part.z);
-    if (distance <= Math.max(radius, 6) && (!best || distance < best.distance)) {
-      best = { id: part.id, distance };
+    const r = Math.max(radius, 6);
+    const distance = Math.hypot(dx, dz);
+    if (distance <= r && (!best || distance / r < best.distance)) {
+      best = { id: part.id, distance: distance / r };
     }
   }
   return best ? best.id : null;
@@ -1072,13 +1089,12 @@ export function FastStage() {
             </g>
           );
         }
-        if (part.component === "nkk-mrk112-a" || part.component === "nkk-mrk206-a") {
+        if (part.component === "nkk-mrk112-a") {
           const s = partScale(part);
           const r = 9.5 * s * ppm;
-          const isMrk206 = part.component === "nkk-mrk206-a";
           const skirt = rgbCss(mixWithWhite(part.color, 0.4));
           const bevel = rgbCss(mixWithWhite(part.color, 0.18));
-          const bossR = (isMrk206 ? 1.6 : 1.3) * s * ppm;
+          const bossR = 1.3 * s * ppm;
           return (
             <g
               key={part.id}
@@ -1584,6 +1600,104 @@ export function FastStage() {
           </g>
         );
       }
+      case "Slider": {
+        const s = partScale(part);
+        const def = componentDef(part.component);
+        const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+        const grooveW = ext.hx * 2 * ppm;
+        const grooveL = ext.hz * 2 * ppm;
+        const capW = (def?.capHalfW ?? 6.5) * 2 * s * ppm;
+        const capL = (def?.capHalfL ?? 12.3) * 2 * s * ppm;
+        const travel = (def?.slideTravel ?? 46) * s * ppm;
+        const capY = py - travel * ((part.value ?? 0.5) - 0.5);
+        const plateW = 7.75 * s * ppm;
+        const plateL = 58.5 * s * ppm;
+        return (
+          <g
+            key={part.id}
+            data-part-id={part.id}
+            data-part-kind={part.kind}
+            data-component-model={part.component}
+          >
+            {/* routed faceplate groove */}
+            <rect
+              x={px - grooveW / 2}
+              y={py - grooveL / 2}
+              width={grooveW}
+              height={grooveL}
+              rx={Math.min(1.8 * ppm, grooveW * 0.25)}
+              fill="rgba(8,10,12,0.44)"
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={Math.max(0.75, ppm * 0.14)}
+            />
+            <rect
+              x={px - grooveW / 2 + 0.8 * ppm}
+              y={py - grooveL / 2 + 0.8 * ppm}
+              width={Math.max(0, grooveW - 1.6 * ppm)}
+              height={Math.max(0, grooveL - 1.6 * ppm)}
+              rx={Math.min(1.4 * ppm, grooveW * 0.2)}
+              fill="none"
+              stroke="rgba(255,255,255,0.12)"
+              strokeWidth={Math.max(0.5, ppm * 0.06)}
+            />
+            {/* slide-pot top plate at the groove floor */}
+            <rect
+              x={px - plateW / 2}
+              y={py - plateL / 2}
+              width={plateW}
+              height={plateL}
+              rx={0.5 * ppm}
+              fill={shadeHex(finish, 0.78)}
+              stroke="rgba(0,0,0,0.45)"
+              strokeWidth={Math.max(0.5, ppm * 0.08)}
+            />
+            <line
+              x1={px}
+              y1={py - plateL / 2 + 2 * ppm}
+              x2={px}
+              y2={py + plateL / 2 - 2 * ppm}
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={Math.max(0.6, ppm * 0.14)}
+            />
+            {/* integral fader cap, travelling with the part value */}
+            <rect
+              x={px - capW / 2 + 1.5}
+              y={capY - capL / 2 + 2.5}
+              width={capW}
+              height={capL}
+              rx={Math.min(1.8 * s * ppm, capW * 0.24)}
+              fill="rgba(0,0,0,0.35)"
+            />
+            <rect
+              data-slider-cap="true"
+              x={px - capW / 2}
+              y={capY - capL / 2}
+              width={capW}
+              height={capL}
+              rx={Math.min(1.8 * s * ppm, capW * 0.24)}
+              fill={color}
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={Math.max(0.75, ppm * 0.11)}
+            />
+            <rect
+              x={px - capW * 0.34}
+              y={capY - capL / 2 + 2.2 * s * ppm}
+              width={capW * 0.3}
+              height={Math.max(0, capL - 4.4 * s * ppm)}
+              rx={Math.min(1.2 * s * ppm, capW * 0.15)}
+              fill="rgba(255,255,255,0.14)"
+            />
+            <line
+              x1={px - capW / 2}
+              y1={capY}
+              x2={px + capW / 2}
+              y2={capY}
+              stroke="rgba(0,0,0,0.35)"
+              strokeWidth={Math.max(0.6, ppm * 0.1)}
+            />
+          </g>
+        );
+      }
       case "Asset": {
         if (!part.asset_data) {
           return null;
@@ -1613,13 +1727,34 @@ export function FastStage() {
     }
   });
 
-  const rings: { id: number; cx: number; cy: number; r: number }[] = [];
+  const rings: {
+    id: number;
+    cx: number;
+    cy: number;
+    r: number;
+    rect?: { x: number; y: number; width: number; height: number; rx: number };
+  }[] = [];
   for (const id of selectionPartIds(selection)) {
     const part = project.parts.find((candidate) => candidate.id === id);
     if (!part || layerFlags.hiddenParts.has(part.id)) {
       continue;
     }
     const pos = positionOf(part);
+    if (part.kind === "Slider") {
+      const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+      const cx = FACE_CX + pos.x * ppm;
+      const cy = FACE_CY + pos.z * ppm;
+      const w = ext.hx * 2 * ppm;
+      const h = ext.hz * 2 * ppm;
+      rings.push({
+        id: part.id,
+        cx,
+        cy,
+        r: 0,
+        rect: { x: cx - w / 2, y: cy - h / 2, width: w, height: h, rx: Math.min(1.8 * ppm, w * 0.25) },
+      });
+      continue;
+    }
     const overlay = partOverlay({ ...part, x: pos.x, z: pos.z }, enc, ppm);
     rings.push({
       id: part.id,
@@ -1774,26 +1909,51 @@ export function FastStage() {
 
             {partNodes}
 
-            {rings.map((ring) => (
-              <g key={ring.id}>
-                <circle
-                  cx={ring.cx}
-                  cy={ring.cy}
-                  r={ring.r}
-                  fill="none"
-                  stroke="#0b0e13"
-                  strokeWidth={4}
-                />
-                <circle
-                  cx={ring.cx}
-                  cy={ring.cy}
-                  r={ring.r}
-                  fill="none"
-                  stroke="#f4f7fb"
-                  strokeWidth={1.75}
-                />
-              </g>
-            ))}
+            {rings.map((ring) =>
+              ring.rect ? (
+                <g key={ring.id}>
+                  <rect
+                    x={ring.rect.x}
+                    y={ring.rect.y}
+                    width={ring.rect.width}
+                    height={ring.rect.height}
+                    rx={ring.rect.rx}
+                    fill="none"
+                    stroke="#0b0e13"
+                    strokeWidth={4}
+                  />
+                  <rect
+                    x={ring.rect.x}
+                    y={ring.rect.y}
+                    width={ring.rect.width}
+                    height={ring.rect.height}
+                    rx={ring.rect.rx}
+                    fill="none"
+                    stroke="#f4f7fb"
+                    strokeWidth={1.75}
+                  />
+                </g>
+              ) : (
+                <g key={ring.id}>
+                  <circle
+                    cx={ring.cx}
+                    cy={ring.cy}
+                    r={ring.r}
+                    fill="none"
+                    stroke="#0b0e13"
+                    strokeWidth={4}
+                  />
+                  <circle
+                    cx={ring.cx}
+                    cy={ring.cy}
+                    r={ring.r}
+                    fill="none"
+                    stroke="#f4f7fb"
+                    strokeWidth={1.75}
+                  />
+                </g>
+              ),
+            )}
 
             {fastLights.map((light: Light) => (
               <LightGizmo

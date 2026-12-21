@@ -9,6 +9,7 @@ import {
   IconLabel,
   IconLed,
   IconLight,
+  IconSlider,
   IconToggle,
 } from "./icons";
 import { LayersPanel } from "./LayersPanel";
@@ -25,6 +26,8 @@ function AddTileIcon({ tile }: { tile: AddPartTile }) {
       return <IconLed size={22} />;
     case "Footswitch":
       return <IconFootswitch size={22} />;
+    case "Slider":
+      return <IconSlider size={22} />;
     case "Jack":
       return <IconJack size={22} />;
     case "Asset":

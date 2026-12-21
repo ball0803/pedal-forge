@@ -223,10 +223,9 @@ describe("FastStage", () => {
         value: 0.75,
       }),
       makeKnob(3, {
-        component: "nkk-mrk206-a",
+        component: "rotary-switch-knob",
         x: -15,
         z: 10,
-        indicator_style: 2,
         value: 0.25,
       }),
       makeKnob(4, {
@@ -255,7 +254,7 @@ describe("FastStage", () => {
     const models = [
       "grayhill-947705-017",
       "nkk-mrk112-a",
-      "nkk-mrk206-a",
+      "rotary-switch-knob",
       "mts-102-a2",
       "3pdt-led-footswitch",
     ];
@@ -269,14 +268,45 @@ describe("FastStage", () => {
     const nkk112 = view.container.querySelector('[data-component-model="nkk-mrk112-a"]');
     expect(nkk112?.querySelector(".fast-knob-indicator")).not.toBeNull();
     expect(nkk112?.querySelectorAll(".fast-knob-tick").length).toBeGreaterThan(0);
-    const nkk206 = view.container.querySelector('[data-component-model="nkk-mrk206-a"]');
-    expect(nkk206?.querySelector(".fast-knob-indicator")).not.toBeNull();
     const mts = view.container.querySelector('[data-component-model="mts-102-a2"]');
     expect(mts?.querySelector(".fast-toggle-lever")).not.toBeNull();
     const threePdt = view.container.querySelector(
       '[data-component-model="3pdt-led-footswitch"]',
     );
     expect(threePdt?.querySelector(".fast-footswitch-ring")).not.toBeNull();
+  });
+
+  it("renders a slider assembly with its groove and a cap that travels with value", () => {
+    const sliderProject = (value: number) => {
+      const project = makeProject();
+      project.parts = [
+        makeKnob(1, {
+          kind: "Slider",
+          name: "Fader",
+          size: 0,
+          component: "slidepot-60mm-alps",
+          embed: 2,
+          value,
+        }),
+      ];
+      project.labels = [];
+      return project;
+    };
+
+    useAppStore.setState({ project: sliderProject(0) });
+    const low = render(<FastStage />);
+    const node = low.container.querySelector('[data-part-kind="Slider"]');
+    expect(node).not.toBeNull();
+    expect(node?.querySelectorAll("rect").length).toBeGreaterThanOrEqual(4);
+    const lowY = Number(node?.querySelector("[data-slider-cap]")?.getAttribute("y"));
+    expect(Number.isFinite(lowY)).toBe(true);
+    cleanup();
+
+    useAppStore.setState({ project: sliderProject(1) });
+    const high = render(<FastStage />);
+    const highNode = high.container.querySelector('[data-part-kind="Slider"]');
+    const highY = Number(highNode?.querySelector("[data-slider-cap]")?.getAttribute("y"));
+    expect(highY).toBeLessThan(lowY);
   });
 
   it("renders a one-shot 3D preview on demand when clicking Preview 3D", async () => {
@@ -295,7 +325,7 @@ describe("FastStage", () => {
       view3d: true,
       width: 1024,
       height: 750,
-      orthographic: false,
+      orthographic: true,
     });
     expect(screen.getByText("3D preview")).toBeTruthy();
     expect(view.container.querySelector(".fast-preview")).toBeTruthy();

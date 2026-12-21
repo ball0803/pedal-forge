@@ -66,7 +66,7 @@ export function createInitialData() {
     settings: {
       blender_path: null,
       export_dir: null,
-      render_projection: "perspective",
+      render_projection: "orthographic",
     } as Settings,
     blender: { found: false, path: null, error: null } as BlenderInfo,
     exportRoot: "",
@@ -75,7 +75,7 @@ export function createInitialData() {
     selection: { kind: "enclosure" } as Selection,
     viewMode: "3d" as ViewMode,
     /** Projection of the live 3D preview. */
-    projection: "perspective" as Projection,
+    projection: "orthographic" as Projection,
     zoom: 1,
     snapEnabled: true,
     orbit: { ...DEFAULT_ORBIT } as Orbit,
@@ -341,9 +341,8 @@ export const useAppStore = create<AppState>()((set, get) => {
           bootError: null,
           selection: { kind: "enclosure" },
           viewMode: "3d",
-          // `--top` used to open the flat layout; the 3D preview now provides it
-          // by snapping to the top axis in an orthographic projection.
-          projection: res.view3d ? "perspective" : "orthographic",
+          // Orthographic projection is the default render mode for both preview and export.
+          projection: "orthographic",
           zoom: 1,
           orbit: res.view3d ? { ...DEFAULT_ORBIT } : { yaw: 0, pitch: 90 },
           status: { kind: "info", message: "Ready" },

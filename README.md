@@ -64,7 +64,9 @@ cargo run --manifest-path src-tauri/Cargo.toml -- --raster-test out.png [--3d]  
 ```
 
 Add `--demo-components` to `--spec-out`, `--blender-bake` or `--raster-test`
-to swap the default pedal to all five CAD components for testing.
+to swap the default pedal to CAD components for testing. Exported
+renders default to orthographic projection; pass `--perspective` to the
+headless CLI to render them in perspective instead.
 
 `pnpm browser` serves the interface on `http://localhost:1430` and talks to the
 Rust dev bridge (`src-tauri/src/bin/devserver.rs`) on port 1433 through Vite's
@@ -76,7 +78,7 @@ desktop-only and say so in the interface.
 
 - **Menu bar** — File (new, open, save, export, open exports folder, preferences), Edit (undo/redo, duplicate, delete, deselect), View (fast/3D, projection, zoom, fit, snap), Help (shortcuts, about).
 - **Toolbar** — project name, enclosure summary, view switch, undo/redo, save, and the primary **Export with Cycles** action.
-- **Build panel** — add-part palette (Knob, Toggle, LED, Footswitch, 1/4" jack, Label, Asset, **Light**) and an art-app-style **Layers** dock. Layers are organized in a collapsible tree with groups (the default Parts, Labels and Scene lights groups, plus any folders you create), drag-and-drop reordering and nesting, inline rename (double-click or F2), per-layer and per-group visibility (eye), lock, colour tags, duplicate, delete/ungroup and a context menu on right-click. New parts, labels and lights land at the top of the matching group; duplicating inserts a copy above its source. Hidden layers are skipped by the previews, picking, and Cycles exports; locked layers stay selectable in the panel but cannot be picked, moved, edited or deleted until unlocked (the inspector shows an unlock banner). Label stacking follows the layer order (top row renders in front). The enclosure stays pinned at the bottom as the base layer. A **Light** is a scene object, not part of the pedal: it illuminates the pedal in the preview and in Cycles exports.
+- **Build panel** — add-part palette (Knob, Toggle, LED, Footswitch, Slider, 1/4" jack, Label, Asset, **Light**) and an art-app-style **Layers** dock. Layers are organized in a collapsible tree with groups (the default Parts, Labels and Scene lights groups, plus any folders you create), drag-and-drop reordering and nesting, inline rename (double-click or F2), per-layer and per-group visibility (eye), lock, colour tags, duplicate, delete/ungroup and a context menu on right-click. New parts, labels and lights land at the top of the matching group; duplicating inserts a copy above its source. Hidden layers are skipped by the previews, picking, and Cycles exports; locked layers stay selectable in the panel but cannot be picked, moved, edited or deleted until unlocked (the inspector shows an unlock banner). Label stacking follows the layer order (top row renders in front). The enclosure stays pinned at the bottom as the base layer. A **Light** is a scene object, not part of the pedal: it illuminates the pedal in the preview and in Cycles exports.
 - **Preview stage** — CPU raster preview with live label overlay and selection ring. The app opens in the **angled 3D view** (elevation 72°, looking from the footswitch side) so knob, switch and cap heights read in 3D. Drag a part to move it on the top face, or drag the background to orbit (yaw and elevation, −90°–90°); **Reset view** returns to the default angled view. A Blender-style **axis gizmo** sits in the top-right corner of the stage: click **Z+** for the top view (the old separate Top · Layout view was removed because the 3D preview covers it), **Z−** for the bottom, **X±** / **Y±** for the side and back/front views. The active axis is highlighted and clicking it again flips to the opposite view. The **Ortho** button in the 3D controls (or **View → Orthographic preview**) toggles the angled view between perspective and orthographic projection; picking, dragging, labels, light gizmos and the selection ring all follow the active projection. **Fast · Edit** is a cheap client-side SVG layout with optimistic local dragging: it does not call the CPU rasterizer while editing, commits one move on pointer up, and offers a **Preview 3D** button that renders a single 3D frame on demand. Drag-to-move works in both modes; labels are reprojected and occlusion-tested for every orbit angle. **Smart snapping** runs in every stage while dragging a part: its centre and edges snap to other parts' centres and edges (and to the enclosure centre line), equal gaps snap between neighbours or match a gap already used by two parts in the same row/column, and diagonal drags lock onto 45° rays from another part. Magenta guides show the aligned line, the equal-spacing dimensions in millimetres and the snapped angle. Hold **Shift** to lock the drag to the horizontal or vertical axis, hold **Alt** to bypass snapping, or press **S** / click **Snap** to toggle smart snapping.
 - **Wrap dock** — the right column's dedicated dock (above the inspector) for enclosure artwork: import any PNG, preview it on a transparency checkerboard, replace or remove it, and choose fit (Cover, Contain, Stretch), rotation (0°/90°/180°/270° clockwise) and whether edge pixels wrap down the side walls.
 - **Scene lights (Blender-style)** — add a light from the palette, then edit it in the inspector like a Blender light object: **Type** (Point, Sun, Spot, Area), on/off, colour, **Power** in W (or **Strength** for Sun), **Radius** / **Size**, **Spot angle** and **Spot blend** for spots, and world **Position** (X, Y, Z in mm) plus **Yaw / Pitch** aiming. Light gizmos draw on the stage in 3D and Fast views (dashed point ring, sun rays, spot cone, area square, direction ray and aim handle): drag the gizmo to move the light over the floor plane, or drag its aim handle to rotate yaw/pitch. Scene lights are additive to the studio rig, affect the live CPU preview, and become real Blender lights in every Cycles export.
@@ -103,11 +105,12 @@ contains:
 
 All exported renders use the same angled front-elevated camera as the app
 preview (yaw 0°, pitch 72°) in the projection selected under **Render
-projection** in the Export dialog or Preferences: **Perspective** (default,
-vertical FOV 30°) or **Orthographic** (matching the preview's orthographic 3D
-framing). The faceplate, every knob filmstrip frame and every state sprite use
-the same camera and projection, so sprites composite seamlessly onto the angled
-faceplate.
+projection** in the Export dialog or Preferences: **Orthographic** (default,
+parallel projection) or **Perspective** (vertical FOV 30°). The live 3D preview
+also defaults to orthographic; toggle it with the **Ortho** button or
+**View → Orthographic preview**. The faceplate, every knob filmstrip frame and
+every state sprite use the same camera and projection, so sprites composite
+seamlessly onto the angled faceplate.
 
 - `faceplate.png` — 2048×1500 transparent RGBA faceplate in the angled view
   with labels, enclosure, jacks, assets and knob scale marks; dynamic parts
@@ -117,6 +120,8 @@ faceplate.
   projected position.
 - `sprites/<part>-off.png` / `-on.png` — toggle, LED and footswitch states,
   same angled camera windowed around each part.
+- `sprites/<slider>.png` — vertical 101-frame filmstrip of a slider's cap
+  travelling along its faceplate groove (0–100% value), same angled camera.
 - `pedal-hero.png` — 1200×900 full render from the same angled camera. Both
   renders include the wrapped enclosure artwork when present.
 - `pedal.json` — layout with projected canvas coordinates (1024×750 logical),
@@ -187,15 +192,22 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   content-addressed name and referenced by the project JSON.
 - **Standard component models** (real CAD, converted STEP → `.pfb` meshes in
   `assets/components/`, selectable per part in the inspector under
-  **Hardware model**):
+  **Hardware model** as a grid of blueprint line-art thumbnails — each model
+  drawn in its best reading angle, with its name underneath; the line art is
+  generated from the meshes by `pnpm art` / `scripts/gen-hardware-art.mjs`):
   - `grayhill-947705-017` — Grayhill 947705-017 knob for 94H rotary DIP switch (Ø9.4 × 5.3 mm, pointer wing grip) — Knob.
-  - `nkk-mrk112-a` — NKK MRK112-A rotary switch (body, bushing, hex nut, D-shaft) with the NKK MRK knob — Knob / rotary selector; the knob rotates with the part value.
-  - `nkk-mrk206-a` — NKK MRK206-A rotary switch with the NKK MRK knob — Knob / rotary selector.
+  - `nkk-mrk112-a` — NKK MRK knob (Ø19 × 13 mm knurled knob only, no rotary switch body) — Knob; the knob rotates with the part value.
+  - `rotary-switch-knob` — Rotary switch wing knob (Ø27 × 23.5 mm base, pointer wing and top set-screw boss) — Knob; the knob rotates with the part value.
   - `mts-102-a2` — MTS-102-A2 mini toggle switch (bushing, hex nut, washer, lever) — Toggle; the lever (straightened from the CAD pose) tilts ±19.5° for off/on while the hex nut and bushing stay fixed.
   - `3pdt-led-footswitch` — 3PDT LED footswitch (body, threaded bushing, LED ring, metal plunger cap with an optional coloured top insert) — Footswitch; the cap presses 1.2 mm and the ring lights when on.
+  - `3pdt-footswitch` — 3PDT footswitch (conical collar, threaded bushing, plunger shaft and knurled coloured cap) — Footswitch; the cap presses 1.2 mm.
+  - `3pdt-nut-footswitch` — 3PDT footswitch with a hex mounting nut and smooth plunger cap — Footswitch; the cap presses 1.2 mm.
+  - `momentary-footswitch` — Momentary footswitch with an M12x1 hex nut, threaded bushing and smooth coloured plunger cap — Footswitch; the plunger presses 1.2 mm.
+  - `slidepot-60mm-*` — 60 mm B103 linear slide potentiometer with an **integral fader cap** (one Slider part, never a separate cap): `slidepot-60mm-alps` (ALPS fader knob, default), `slidepot-60mm-akai` (Akai APC40 cap), `slidepot-60mm-grove` (Grove fader cap) and `slidepot-60mm-bouton` (Bouton fader cap) — Slider. The cap and lever travel 46 mm along the part value with the pot body fixed in a routed faceplate groove (default embed 2 mm; groove depth follows **Embed depth** and its footprint scales with **Scale**). The 3D preview cuts the groove into the enclosure top, the Fast · Edit SVG draws the groove, pot plate and travelling cap, and Cycles boolean-cuts the groove into the lid and exports the cap as a 101-frame filmstrip.
   Every component has a **mounting plane** at local Z = 0 (the model's panel
-  contact plane: washer/nut seat for the toggle, hex nut seat for the rotary
-  switches, LED ring base for the footswitch, knob base for the Grayhill).
+  contact plane: washer/nut seat for the toggle, knob base for the knobs, LED
+  ring base for the LED footswitch, hex nut seat / body top for the other
+  footswitches).
   Hidden body parts extend below the panel inside the enclosure. Each part has
   an **Embed depth** property in millimetres (editable in the inspector,
   default 0, range −20…40): positive values sink the model deeper below the
@@ -234,8 +246,9 @@ src/
   lib/ipc.ts          Tauri commands + browser bridge transport
   lib/format.ts       colour, number and overlay helpers
   lib/commands.ts     command table shared by menu, toolbar, shortcuts and keyboard
+  lib/hardwareArt.ts  generated blueprint line art for the hardware model picker
   styles/             design tokens, global primitives, application styles
-scripts/              check.sh, run.sh, browser.sh
+scripts/              check.sh, run.sh, browser.sh, gen-hardware-art.mjs
 src-tauri/
   Cargo.toml, tauri.conf.json, build.rs
   capabilities/default.json

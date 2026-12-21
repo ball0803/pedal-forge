@@ -13,7 +13,7 @@ export type ViewMode = "fast" | "3d";
 /** Camera projection for the 3D preview and the Cycles export renders. */
 export type Projection = "perspective" | "orthographic";
 
-export type PartKind = "Knob" | "Toggle" | "Led" | "Footswitch" | "Jack" | "Asset";
+export type PartKind = "Knob" | "Toggle" | "Led" | "Footswitch" | "Jack" | "Asset" | "Slider";
 export type Finish = "Brass" | "Nickel" | "BlackOxide";
 export type EnclosureMaterial =
   | "Powder"

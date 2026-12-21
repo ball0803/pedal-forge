@@ -32,6 +32,7 @@ export const PART_KINDS: readonly PartKind[] = [
   "Footswitch",
   "Jack",
   "Asset",
+  "Slider",
 ];
 
 export const KIND_LABELS: Record<PartKind, string> = {
@@ -41,6 +42,7 @@ export const KIND_LABELS: Record<PartKind, string> = {
   Footswitch: "Footswitch",
   Jack: "Jack",
   Asset: "Asset",
+  Slider: "Slider",
 };
 
 export interface AddPartTile {
@@ -54,6 +56,7 @@ export const ADD_PART_TILES: readonly AddPartTile[] = [
   { key: "Toggle", label: "Toggle", hint: "Add a toggle switch to the top face" },
   { key: "Led", label: "LED", hint: "Add an LED to the top face" },
   { key: "Footswitch", label: "Footswitch", hint: "Add a footswitch to the top face" },
+  { key: "Slider", label: "Slider", hint: "Add a 60 mm slide potentiometer with its cap, sunk in a faceplate groove" },
   { key: "Jack", label: "Jack", hint: "Add a side-mounted 1/4\" jack" },
   { key: "Label", label: "Label", hint: "Add a text label to the faceplate" },
   { key: "Asset", label: "Asset", hint: "Import an SVG or transparent PNG symbol or icon" },

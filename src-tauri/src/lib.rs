@@ -523,6 +523,13 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
                 part.embed = 0.0;
             }
         }
+        // Sliders have no procedural fallback: restore the default slide-pot model.
+        if part.kind == crate::model::PartKind::Slider && part.component.is_empty() {
+            if let Some(def) = crate::components::component_def(crate::components::DEFAULT_SLIDER_COMPONENT) {
+                part.component = def.id.to_string();
+                part.embed = def.default_embed;
+            }
+        }
     }
     for (i, label) in project.labels.iter().enumerate() {
         let what = format!("labels[{i}]");

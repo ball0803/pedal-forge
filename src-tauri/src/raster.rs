@@ -366,10 +366,177 @@ fn rounded_rect(hw: f32, hd: f32, r: f32, seg: usize) -> Vec<(f32, f32)> {
     pts
 }
 
+/// Axis-aligned faceplate groove (recess) cut into the enclosure top face.
+#[derive(Clone, Copy)]
+struct GrooveRect {
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    depth: f32,
+}
+
+/// Vertical extent of a convex 2D polygon (x, z) at a given x.
+fn polygon_z_range(pts: &[(f32, f32)], x: f32) -> Option<(f32, f32)> {
+    let n = pts.len();
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    let mut found = false;
+    for i in 0..n {
+        let (x1, z1) = pts[i];
+        let (x2, z2) = pts[(i + 1) % n];
+        let (lo_x, hi_x) = if x1 <= x2 { (x1, x2) } else { (x2, x1) };
+        if x < lo_x - 1e-5 || x > hi_x + 1e-5 {
+            continue;
+        }
+        let z = if (x2 - x1).abs() < 1e-9 {
+            // Vertical edge: both endpoints belong to the boundary at this x.
+            lo = lo.min(z1.min(z2));
+            hi = hi.max(z1.max(z2));
+            found = true;
+            continue;
+        } else {
+            let t = (x - x1) / (x2 - x1);
+            z1 + (z2 - z1) * t.clamp(0.0, 1.0)
+        };
+        lo = lo.min(z);
+        hi = hi.max(z);
+        found = true;
+    }
+    if found {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_top_piece(
+    scene: &mut Scene,
+    xa: f32,
+    xb: f32,
+    lo_a: f32,
+    lo_b: f32,
+    hi_a: f32,
+    hi_b: f32,
+    lower: Option<f32>,
+    upper: Option<f32>,
+    y: f32,
+    mat: u16,
+    uv_face: Option<(f32, f32)>,
+) {
+    let z_lo_a = lower.unwrap_or(lo_a);
+    let z_lo_b = lower.unwrap_or(lo_b);
+    let z_hi_a = upper.unwrap_or(hi_a);
+    let z_hi_b = upper.unwrap_or(hi_b);
+    let area = (xb - xa) * ((z_hi_a - z_lo_a).max(0.0) + (z_hi_b - z_lo_b).max(0.0)) * 0.5;
+    if area < 1e-6 {
+        return;
+    }
+    let a0 = [xa, y, z_lo_a];
+    let a1 = [xa, y, z_hi_a];
+    let b1 = [xb, y, z_hi_b];
+    let b0 = [xb, y, z_lo_b];
+    if let Some((fw, fd)) = uv_face {
+        let ua0 = [xa / fw + 0.5, z_lo_a / fd + 0.5];
+        let ua1 = [xa / fw + 0.5, z_hi_a / fd + 0.5];
+        let ub1 = [xb / fw + 0.5, z_hi_b / fd + 0.5];
+        let ub0 = [xb / fw + 0.5, z_lo_b / fd + 0.5];
+        scene.tri_flat_uv(a0, a1, b1, ua0, ua1, ub1, mat);
+        scene.tri_flat_uv(a0, b1, b0, ua0, ub1, ub0, mat);
+    } else {
+        scene.tri_flat(a0, a1, b1, mat);
+        scene.tri_flat(a0, b1, b0, mat);
+    }
+}
+
+/// Triangulates the enclosure's convex top face minus axis-aligned rectangular
+/// groove openings using vertical slab decomposition. With no grooves this is
+/// the original centre fan.
+#[allow(clippy::too_many_arguments)]
+fn emit_top_face(
+    scene: &mut Scene,
+    pts: &[(f32, f32)],
+    y: f32,
+    mat: u16,
+    uv_face: Option<(f32, f32)>,
+    holes: &[GrooveRect],
+) {
+    if holes.is_empty() {
+        let n = pts.len();
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            if let Some((fw, fd)) = uv_face {
+                let uc = [0.5, 0.5];
+                let ua = [a.0 / fw + 0.5, a.1 / fd + 0.5];
+                let ub = [b.0 / fw + 0.5, b.1 / fd + 0.5];
+                scene.tri_flat_uv([0.0, y, 0.0], [a.0, y, a.1], [b.0, y, b.1], uc, ua, ub, mat);
+            } else {
+                scene.tri_flat([0.0, y, 0.0], [a.0, y, a.1], [b.0, y, b.1], mat);
+            }
+        }
+        return;
+    }
+    let mut xs: Vec<f32> = pts.iter().map(|p| p.0).collect();
+    for h in holes {
+        xs.push(h.x0);
+        xs.push(h.x1);
+    }
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut breaks: Vec<f32> = Vec::with_capacity(xs.len());
+    for x in xs {
+        if breaks.last().map(|&prev| (x - prev).abs() > 1e-4).unwrap_or(true) {
+            breaks.push(x);
+        }
+    }
+    for pair in breaks.windows(2) {
+        let (xa, xb) = (pair[0], pair[1]);
+        if xb - xa < 1e-4 {
+            continue;
+        }
+        let (Some((loa, hia)), Some((lob, hib))) = (polygon_z_range(pts, xa), polygon_z_range(pts, xb)) else {
+            continue;
+        };
+        let xm = (xa + xb) * 0.5;
+        let mut spans: Vec<(f32, f32)> = holes
+            .iter()
+            .filter(|h| h.x0 <= xm && xm <= h.x1)
+            .map(|h| (h.z0, h.z1))
+            .collect();
+        spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut merged: Vec<(f32, f32)> = Vec::new();
+        for (s0, s1) in spans {
+            if let Some(last) = merged.last_mut() {
+                if s0 <= last.1 + 1e-4 {
+                    last.1 = last.1.max(s1);
+                    continue;
+                }
+            }
+            merged.push((s0, s1));
+        }
+        let lo_mid = (loa + lob) * 0.5;
+        let hi_mid = (hia + hib) * 0.5;
+        let mut lower: Option<f32> = None;
+        for (h0, h1) in merged {
+            let z0 = h0.max(lo_mid);
+            let z1 = h1.min(hi_mid);
+            if z1 <= z0 + 1e-5 {
+                continue;
+            }
+            emit_top_piece(scene, xa, xb, loa, lob, hia, hib, lower, Some(z0), y, mat, uv_face);
+            lower = Some(z1);
+        }
+        emit_top_piece(scene, xa, xb, loa, lob, hia, hib, lower, None, y, mat, uv_face);
+    }
+}
+
 /// Rounded prism with an optional planar UV projection over `uv_face`
 /// (full enclosure width × depth, in mm). Top, bottom and side faces can use
 /// different materials so the artwork covers the face (and sides when wrapped)
-/// while the underside keeps the plain enclosure material.
+/// while the underside keeps the plain enclosure material. `top_holes` cuts
+/// rectangular recesses out of the top face (slider grooves).
+#[allow(clippy::too_many_arguments)]
 fn rounded_prism(
     scene: &mut Scene,
     w: f32,
@@ -381,11 +548,13 @@ fn rounded_prism(
     bottom_mat: u16,
     side_mat: u16,
     uv_face: Option<(f32, f32)>,
+    top_holes: &[GrooveRect],
 ) {
     let pts = rounded_rect(w * 0.5, d * 0.5, corner, 5);
     let n = pts.len();
     let top = z0 + thickness;
-    // top and bottom faces: triangle fans from the centre (convex)
+    emit_top_face(scene, &pts, top, top_mat, uv_face, top_holes);
+    // bottom face: triangle fan from the centre (convex)
     for i in 0..n {
         let a = pts[i];
         let b = pts[(i + 1) % n];
@@ -393,10 +562,8 @@ fn rounded_prism(
             let uc = [0.5, 0.5];
             let ua = [a.0 / fw + 0.5, a.1 / fd + 0.5];
             let ub = [b.0 / fw + 0.5, b.1 / fd + 0.5];
-            scene.tri_flat_uv([0.0, top, 0.0], [a.0, top, a.1], [b.0, top, b.1], uc, ua, ub, top_mat);
             scene.tri_flat_uv([0.0, z0, 0.0], [b.0, z0, b.1], [a.0, z0, a.1], uc, ub, ua, bottom_mat);
         } else {
-            scene.tri_flat([0.0, top, 0.0], [a.0, top, a.1], [b.0, top, b.1], top_mat);
             scene.tri_flat([0.0, z0, 0.0], [b.0, z0, b.1], [a.0, z0, a.1], bottom_mat);
         }
     }
@@ -559,6 +726,28 @@ fn build_enclosure(scene: &mut Scene, project: &Project) {
     });
     let seam_y = h * 0.70;
     let gap = 0.9;
+    let lid_thickness = h - seam_y - gap;
+    // Slider grooves: routed recesses in the lid top matching each visible slider's footprint.
+    let flags = crate::layers::effective_flags(project);
+    let mut grooves: Vec<GrooveRect> = Vec::new();
+    for p in &project.parts {
+        if p.kind != PartKind::Slider || flags.hidden_parts.contains(&p.id) {
+            continue;
+        }
+        let Some((hw, hl)) = components::slider_footprint(p) else {
+            continue;
+        };
+        let depth = p.embed.clamp(0.0, (lid_thickness - 0.5).max(0.0));
+        if depth > 0.05 {
+            grooves.push(GrooveRect {
+                x0: p.x - hw,
+                x1: p.x + hw,
+                z0: p.z - hl,
+                z1: p.z + hl,
+                depth,
+            });
+        }
+    }
     rounded_prism(
         scene,
         w,
@@ -570,18 +759,20 @@ fn build_enclosure(scene: &mut Scene, project: &Project) {
         base_mat,
         side_mat,
         uv_face,
+        &[],
     );
     rounded_prism(
         scene,
         w,
         d,
-        h - seam_y - gap,
+        lid_thickness,
         corner,
         seam_y + gap,
         top_mat,
         base_mat,
         side_mat,
         uv_face,
+        &grooves,
     );
     rounded_prism(
         scene,
@@ -594,7 +785,56 @@ fn build_enclosure(scene: &mut Scene, project: &Project) {
         seam_mat,
         seam_mat,
         None,
+        &[],
     );
+    if !grooves.is_empty() {
+        let mut gm = enc_material(enc.material, enc.color);
+        gm.base = [gm.base[0] * 0.16, gm.base[1] * 0.16, gm.base[2] * 0.16];
+        let groove_mat = scene.mat(gm);
+        for g in &grooves {
+            let floor = h - g.depth;
+            // floor (normal +Y)
+            scene.quad_flat(
+                [g.x0, floor, g.z0],
+                [g.x0, floor, g.z1],
+                [g.x1, floor, g.z1],
+                [g.x1, floor, g.z0],
+                groove_mat,
+            );
+            // inner walls from the top surface down to the floor
+            let mut wall = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+                scene.quad_flat(a, b, c, d, groove_mat);
+            };
+            // -X wall (faces +X)
+            wall(
+                [g.x0, floor, g.z1],
+                [g.x0, floor, g.z0],
+                [g.x0, h, g.z0],
+                [g.x0, h, g.z1],
+            );
+            // +X wall (faces -X)
+            wall(
+                [g.x1, floor, g.z0],
+                [g.x1, floor, g.z1],
+                [g.x1, h, g.z1],
+                [g.x1, h, g.z0],
+            );
+            // -Z wall (faces +Z)
+            wall(
+                [g.x0, floor, g.z0],
+                [g.x1, floor, g.z0],
+                [g.x1, h, g.z0],
+                [g.x0, h, g.z0],
+            );
+            // +Z wall (faces -Z)
+            wall(
+                [g.x1, floor, g.z1],
+                [g.x0, floor, g.z1],
+                [g.x0, h, g.z1],
+                [g.x1, h, g.z1],
+            );
+        }
+    }
     if enc.screws {
         let ix = (w * 0.5 - (corner + 2.6)).max(2.0);
         let iz = (d * 0.5 - (corner + 2.6)).max(2.0);
@@ -996,6 +1236,8 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
     let s = components::part_scale(p);
     let knob_theta = (135.0 - 270.0 * p.value.clamp(0.0, 1.0)).to_radians();
     let tilt_angle: f32 = if p.on { -0.34 } else { 0.34 };
+    let slide_travel = components::slider_spec(&p.component).map(|spec| spec.slide_travel).unwrap_or(0.0);
+    let slide_offset = slide_travel * (p.value.clamp(0.0, 1.0) - 0.5);
     for m in def.meshes {
         let mat = match (m.role, cap_plain) {
             (CompRole::Metal, _) => metal,
@@ -1009,6 +1251,9 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
             // scaled canonical local: x right, y up-screen, z up (from the panel plane,
             // or from the tilt pivot for meshes flagged `tilt`)
             let (mut x, mut y, mut z) = (v[0] * s, v[1] * s, v[2] * s);
+            if m.slides && !is_normal {
+                y += slide_offset * s;
+            }
             if m.rotates {
                 let (sn, cs) = knob_theta.sin_cos();
                 let nx = cs * x - sn * y;
@@ -1141,8 +1386,9 @@ pub fn build_scene(project: &Project) -> Scene {
             PartKind::Footswitch => build_footswitch(&mut scene, p, top),
             PartKind::Jack => build_jack(&mut scene, p, project),
             // Asset symbols are drawn by the interface overlay in the preview and
-            // baked into the plates by Cycles.
-            PartKind::Asset => {}
+            // baked into the plates by Cycles. Slider components always take the
+            // CAD component path above.
+            PartKind::Asset | PartKind::Slider => {}
         }
         if p.kind == PartKind::Knob {
             build_knob_ticks(&mut scene, p, top);
@@ -1244,7 +1490,8 @@ pub fn sanitize_orbit(yaw: f32, pitch: f32) -> (f32, f32) {
 }
 pub fn make_cam(project: &Project, view_3d: bool) -> PreviewCam {
     let (yaw, pitch) = default_orbit();
-    make_cam_orbit(project, view_3d, yaw, pitch)
+    // Orthographic projection is the default for the 3D view.
+    make_cam_orbit_ex(project, view_3d, yaw, pitch, true)
 }
 /// Builds the preview camera. In the 3D view `yaw_deg` turns around the
 /// enclosure and `pitch_deg` raises the camera above the panel; the top view

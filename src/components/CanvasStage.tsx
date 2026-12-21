@@ -43,7 +43,7 @@ import {
   type PreviewMeta,
   type Project,
 } from "@/lib/types";
-import { componentDef } from "@/lib/components";
+import { componentDef, sliderHalfExtents } from "@/lib/components";
 import { useAppStore } from "@/state/store";
 import { IconButton } from "./ui";
 import { IconMinus, IconPlus, IconSpinner } from "./icons";
@@ -258,6 +258,9 @@ function partAnchorWorld(part: Part, enc: Enclosure): { center: Vec3; radius: nu
     radius = 8;
   } else if (part.kind === "Asset") {
     radius = (Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5) + 2;
+  } else if (part.kind === "Slider") {
+    const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+    radius = Math.max(8, ext.hx);
   }
   return { center: [part.x, enc.h, part.z], radius };
 }
@@ -278,8 +281,27 @@ function pick3d(
 ): Pick3dHit | null {
   const flags = effectiveLayerFlags(project);
   let best: (Pick3dHit & { score: number }) | null = null;
+  const worldTop = unprojectToTopPlane(cam, u, v, project.enclosure.h);
   for (const part of project.parts) {
     if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
+      continue;
+    }
+    if (part.kind === "Slider") {
+      if (!worldTop) {
+        continue;
+      }
+      const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+      const halfW = ext.hx + 2;
+      const halfL = ext.hz + 2;
+      const dx = worldTop.x - part.x;
+      const dz = worldTop.z - part.z;
+      if (Math.abs(dx) > halfW || Math.abs(dz) > halfL) {
+        continue;
+      }
+      const score = Math.max(Math.abs(dx) / halfW, Math.abs(dz) / halfL);
+      if (!best || score < best.score) {
+        best = { id: part.id, x: worldTop.x, z: worldTop.z, score };
+      }
       continue;
     }
     const { center, radius } = partAnchorWorld(part, project.enclosure);
@@ -306,9 +328,8 @@ function pick3d(
     if (best && score >= best.score) {
       continue;
     }
-    const world = unprojectToTopPlane(cam, u, v, project.enclosure.h);
-    if (world) {
-      best = { id: part.id, x: world.x, z: world.z, score };
+    if (worldTop) {
+      best = { id: part.id, x: worldTop.x, z: worldTop.z, score };
     }
   }
   if (!best) {
@@ -997,13 +1018,40 @@ function RasterStage() {
 
   const layerFlags = effectiveLayerFlags(project);
   /* Selection rings project the selected part anchors in the 3D view. */
-  const rings: { id: number; cx: number; cy: number; r: number }[] = [];
+  const rings: { id: number; cx: number; cy: number; r: number; points?: string }[] = [];
   const selectedPartIds = selectionPartIds(selection);
   if (selectedPartIds.length > 0 && meta?.camera) {
     const cam = meta.camera;
     for (const id of selectedPartIds) {
       const part = project.parts.find((candidate) => candidate.id === id);
       if (!part || layerFlags.hiddenParts.has(part.id)) {
+        continue;
+      }
+      if (part.kind === "Slider") {
+        const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+        const top = project.enclosure.h;
+        const corners: [number, number][] = [
+          [part.x - ext.hx, part.z - ext.hz],
+          [part.x + ext.hx, part.z - ext.hz],
+          [part.x + ext.hx, part.z + ext.hz],
+          [part.x - ext.hx, part.z + ext.hz],
+        ];
+        const projected = corners.map(([x, z]) =>
+          projectCamera(cam, [x, top, z]),
+        );
+        if (projected.every((p) => p !== null)) {
+          const cx = (projected[0]!.u + projected[2]!.u) * 0.5 * LOGICAL_WIDTH;
+          const cy = (projected[0]!.v + projected[2]!.v) * 0.5 * LOGICAL_HEIGHT;
+          rings.push({
+            id: part.id,
+            cx,
+            cy,
+            r: 0,
+            points: projected
+              .map((p) => `${(p!.u * LOGICAL_WIDTH).toFixed(1)},${(p!.v * LOGICAL_HEIGHT).toFixed(1)}`)
+              .join(" "),
+          });
+        }
         continue;
       }
       const { center, radius } = partAnchorWorld(part, project.enclosure);
@@ -1102,28 +1150,47 @@ function RasterStage() {
               preserveAspectRatio="none"
               aria-hidden="true"
             >
-              {rings.map((ring) => (
-                <g key={ring.id}>
-                  <circle
-                    className="stage-ring-halo"
-                    cx={ring.cx}
-                    cy={ring.cy}
-                    r={ring.r}
-                    fill="none"
-                    stroke="#0b0e13"
-                    strokeWidth={4}
-                  />
-                  <circle
-                    className="stage-ring-line"
-                    cx={ring.cx}
-                    cy={ring.cy}
-                    r={ring.r}
-                    fill="none"
-                    stroke="#f4f7fb"
-                    strokeWidth={1.75}
-                  />
-                </g>
-              ))}
+              {rings.map((ring) =>
+                ring.points ? (
+                  <g key={ring.id}>
+                    <polygon
+                      className="stage-ring-halo"
+                      points={ring.points}
+                      fill="none"
+                      stroke="#0b0e13"
+                      strokeWidth={4}
+                    />
+                    <polygon
+                      className="stage-ring-line"
+                      points={ring.points}
+                      fill="none"
+                      stroke="#f4f7fb"
+                      strokeWidth={1.75}
+                    />
+                  </g>
+                ) : (
+                  <g key={ring.id}>
+                    <circle
+                      className="stage-ring-halo"
+                      cx={ring.cx}
+                      cy={ring.cy}
+                      r={ring.r}
+                      fill="none"
+                      stroke="#0b0e13"
+                      strokeWidth={4}
+                    />
+                    <circle
+                      className="stage-ring-line"
+                      cx={ring.cx}
+                      cy={ring.cy}
+                      r={ring.r}
+                      fill="none"
+                      stroke="#f4f7fb"
+                      strokeWidth={1.75}
+                    />
+                  </g>
+                ),
+              )}
             </svg>
           )}
 

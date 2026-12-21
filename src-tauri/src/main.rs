@@ -20,7 +20,7 @@ fn demo_project(args: &[String]) -> Project {
         let swaps: [(u64, &str); 5] = [
             (1, "grayhill-947705-017"),
             (2, "nkk-mrk112-a"),
-            (3, "nkk-mrk206-a"),
+            (3, "rotary-switch-knob"),
             (5, "mts-102-a2"),
             (6, "3pdt-led-footswitch"),
         ];
@@ -32,8 +32,8 @@ fn demo_project(args: &[String]) -> Project {
                 project = next;
             }
         }
-        // Indicator demos: Henson dot on the Grayhill knob; Asato bar on the MRK knobs
-        // (set by SetComponent); ticks + MIN/MAX scale on all three.
+        // Indicator demos: Henson dot on the Grayhill knob; Asato bar on the MRK knob
+        // (set by SetComponent); ticks + MIN/MAX scale on all three knobs.
         project = patch(
             project,
             1,
@@ -91,10 +91,11 @@ fn demo_project(args: &[String]) -> Project {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let projection = if args.iter().any(|a| a == "--ortho") {
-        pedal_forge_lib::settings::RenderProjection::Orthographic
-    } else {
+    // Orthographic is the default render mode; `--perspective` opts into perspective.
+    let projection = if args.iter().any(|a| a == "--perspective") {
         pedal_forge_lib::settings::RenderProjection::Perspective
+    } else {
+        pedal_forge_lib::settings::RenderProjection::Orthographic
     };
     if let Some(spec_out) = arg_val(&args, "--spec-out") {
         let project = demo_project(&args);

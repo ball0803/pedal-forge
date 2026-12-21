@@ -245,6 +245,11 @@ export function partOverlay(
     case "Asset":
       radiusMm = Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.55;
       break;
+    case "Slider": {
+      const def = part.component ? componentDef(part.component) : undefined;
+      radiusMm = Math.max(6, def?.grooveHalfW ?? 8);
+      break;
+    }
   }
   return {
     u: 0.5 + (center.x * ppm) / LOGICAL_WIDTH,

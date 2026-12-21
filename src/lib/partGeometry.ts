@@ -1,4 +1,4 @@
-import { componentDef } from "./components";
+import { componentDef, sliderHalfExtents } from "./components";
 import { clamp } from "./format";
 import type { Enclosure, Part } from "./types";
 
@@ -86,6 +86,13 @@ export function clampPartPosition(
         z: segmentClamp(z, -ed * 0.5 + m, ed * 0.5 - m),
       };
     }
+    case "Slider": {
+      const { hx, hz } = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+      return {
+        x: segmentClamp(x, -ew * 0.5 + hx + 1, ew * 0.5 - hx - 1),
+        z: segmentClamp(z, -ed * 0.5 + hz + 1, ed * 0.5 - hz - 1),
+      };
+    }
   }
 }
 
@@ -125,6 +132,10 @@ export function partHalfExtents(part: Part): { hx: number; hz: number } {
       const cos = Math.abs(Math.cos(radians));
       const sin = Math.abs(Math.sin(radians));
       return { hx: (w * cos + h * sin) / 2, hz: (w * sin + h * cos) / 2 };
+    }
+    case "Slider": {
+      const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+      return ext;
     }
   }
 }

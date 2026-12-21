@@ -38,7 +38,7 @@ export function SettingsDialog() {
   const [blenderPath, setBlenderPath] = useState(settings.blender_path ?? "");
   const [exportDir, setExportDir] = useState(settings.export_dir ?? "");
   const [projection, setProjection] = useState<Projection>(
-    settings.render_projection ?? "perspective",
+    settings.render_projection ?? "orthographic",
   );
   const [saving, setSaving] = useState(false);
 

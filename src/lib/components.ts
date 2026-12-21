@@ -1,4 +1,4 @@
-import type { PartKind } from "./types";
+import type { Part, PartKind } from "./types";
 
 /**
  * Standard hardware components backed by real CAD models in `assets/components/`.
@@ -12,6 +12,34 @@ export interface ComponentOption {
   diameter: number;
   /** Default sink depth below the panel surface in mm. */
   defaultEmbed: number;
+  /** Slider models: cap travel along the panel (mm, unscaled). */
+  slideTravel?: number;
+  /** Slider models: half width / half length of the routed faceplate groove (mm). */
+  grooveHalfW?: number;
+  grooveHalfL?: number;
+  /** Slider models: cap footprint half extents (mm). */
+  capHalfW?: number;
+  capHalfL?: number;
+}
+
+/** Slider footprint helper: scaled groove half extents for a part. */
+export function sliderHalfExtents(
+  part: Pick<Part, "component" | "scale">,
+): { hx: number; hz: number } | null {
+  const def = part.component ? componentDef(part.component) : undefined;
+  if (!def || def.kind !== "Slider") {
+    return null;
+  }
+  const s = clampScale(part.scale);
+  return {
+    hx: (def.grooveHalfW ?? 8) * s,
+    hz: (def.grooveHalfL ?? 36) * s,
+  };
+}
+
+function clampScale(scale: number | undefined): number {
+  const value = scale ?? 1;
+  return Math.min(2, Math.max(0.5, value));
 }
 
 export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
@@ -24,16 +52,16 @@ export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
   },
   {
     id: "nkk-mrk112-a",
-    label: "NKK MRK112-A rotary switch + knob",
+    label: "NKK MRK knob",
     kind: "Knob",
     diameter: 19.0,
     defaultEmbed: 0,
   },
   {
-    id: "nkk-mrk206-a",
-    label: "NKK MRK206-A rotary switch + knob",
+    id: "rotary-switch-knob",
+    label: "Rotary switch wing knob",
     kind: "Knob",
-    diameter: 19.0,
+    diameter: 27.0,
     defaultEmbed: 0,
   },
   {
@@ -50,7 +78,79 @@ export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
     diameter: 0,
     defaultEmbed: 0,
   },
+  {
+    id: "3pdt-footswitch",
+    label: "3PDT footswitch",
+    kind: "Footswitch",
+    diameter: 0,
+    defaultEmbed: 0,
+  },
+  {
+    id: "3pdt-nut-footswitch",
+    label: "3PDT footswitch with hex nut",
+    kind: "Footswitch",
+    diameter: 0,
+    defaultEmbed: 0,
+  },
+  {
+    id: "momentary-footswitch",
+    label: "Momentary footswitch",
+    kind: "Footswitch",
+    diameter: 0,
+    defaultEmbed: 0,
+  },
+  {
+    id: "slidepot-60mm-alps",
+    label: "60 mm slide pot + ALPS fader knob",
+    kind: "Slider",
+    diameter: 0,
+    defaultEmbed: 2,
+    slideTravel: 46.0,
+    grooveHalfW: 7.25,
+    grooveHalfL: 36.1,
+    capHalfW: 6.5,
+    capHalfL: 12.3,
+  },
+  {
+    id: "slidepot-60mm-akai",
+    label: "60 mm slide pot + Akai APC40 cap",
+    kind: "Slider",
+    diameter: 0,
+    defaultEmbed: 2,
+    slideTravel: 46.0,
+    grooveHalfW: 7.2,
+    grooveHalfL: 33.3,
+    capHalfW: 6.425,
+    capHalfL: 9.5,
+  },
+  {
+    id: "slidepot-60mm-grove",
+    label: "60 mm slide pot + Grove fader cap",
+    kind: "Slider",
+    diameter: 0,
+    defaultEmbed: 2,
+    slideTravel: 46.0,
+    grooveHalfW: 5.9,
+    grooveHalfL: 34.5,
+    capHalfW: 5.115,
+    capHalfL: 10.765,
+  },
+  {
+    id: "slidepot-60mm-bouton",
+    label: "60 mm slide pot + Bouton fader cap",
+    kind: "Slider",
+    diameter: 0,
+    defaultEmbed: 2,
+    slideTravel: 46.0,
+    grooveHalfW: 8.25,
+    grooveHalfL: 37.3,
+    capHalfW: 7.5,
+    capHalfL: 13.5,
+  },
 ];
+
+/** Default hardware model for kinds without a procedural fallback. */
+export const DEFAULT_SLIDER_COMPONENT = "slidepot-60mm-alps";
 
 export function componentsFor(kind: PartKind): ComponentOption[] {
   return COMPONENT_OPTIONS.filter((c) => c.kind === kind);

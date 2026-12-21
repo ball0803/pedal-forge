@@ -64,7 +64,7 @@ function bootstrapPayload(): Bootstrap {
   return {
     project: makeProject(),
     presets: [{ name: "1590B", w: 60.5, d: 112, h: 31, corner: 5 }],
-    settings: { blender_path: null, export_dir: null, render_projection: "perspective" },
+    settings: { blender_path: null, export_dir: null, render_projection: "orthographic" },
     blender: blenderFound,
     export_root: "/exports",
     view3d: false,
@@ -282,14 +282,14 @@ describe("ExportDialog", () => {
     const view = render(<ExportDialog />);
     await waitFor(() => expect(view.getByText("Blender ready")).toBeTruthy());
 
-    fireEvent.click(view.getByText("Orthographic"));
+    fireEvent.click(view.getByText("Perspective"));
     await waitFor(() =>
-      expect(useAppStore.getState().settings.render_projection).toBe("orthographic"),
+      expect(useAppStore.getState().settings.render_projection).toBe("perspective"),
     );
     expect(mocked.saveSettings).toHaveBeenCalledWith({
       blender_path: null,
       export_dir: null,
-      render_projection: "orthographic",
+      render_projection: "perspective",
     });
     // Changing the render mode must not close the export dialog.
     expect(useAppStore.getState().dialog).toBe("export");

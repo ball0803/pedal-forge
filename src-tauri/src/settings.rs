@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RenderProjection {
-    #[default]
     Perspective,
+    #[default]
     Orthographic,
 }
 
@@ -138,15 +138,15 @@ mod tests {
 
     #[test]
     fn render_projection_wire_names_and_defaults() {
-        assert_eq!(Settings::default().render_projection, RenderProjection::Perspective);
+        assert_eq!(Settings::default().render_projection, RenderProjection::Orthographic);
         assert_eq!(RenderProjection::Perspective.as_str(), "perspective");
         assert_eq!(RenderProjection::Orthographic.as_str(), "orthographic");
-        let json = r#"{"render_projection":"orthographic"}"#;
+        let json = r#"{"render_projection":"perspective"}"#;
         let parsed: Settings = serde_json::from_str(json).unwrap();
-        assert_eq!(parsed.render_projection, RenderProjection::Orthographic);
-        // Older settings files without the field stay on perspective.
+        assert_eq!(parsed.render_projection, RenderProjection::Perspective);
+        // Older settings files without the field default to orthographic.
         let legacy: Settings = serde_json::from_str(r#"{"export_dir":"/tmp/out"}"#).unwrap();
-        assert_eq!(legacy.render_projection, RenderProjection::Perspective);
+        assert_eq!(legacy.render_projection, RenderProjection::Orthographic);
     }
 
     #[test]

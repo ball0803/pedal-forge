@@ -170,7 +170,7 @@ export function ExportDialog() {
   const bake = useAppStore((s) => s.bake);
   const settings = useAppStore((s) => s.settings);
   const closeDialog = useAppStore((s) => s.closeDialog);
-  const renderProjection: Projection = settings.render_projection ?? "perspective";
+  const renderProjection: Projection = settings.render_projection ?? "orthographic";
   const changeProjection = (next: Projection): void => {
     if (next === renderProjection) {
       return;

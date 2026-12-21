@@ -149,7 +149,7 @@ function bootstrapPayload(overrides: Partial<Bootstrap> = {}): Bootstrap {
       { name: "1590B", w: 60.5, d: 112, h: 31, corner: 5 },
       { name: "125B", w: 65.5, d: 122, h: 35, corner: 6 },
     ],
-    settings: { blender_path: null, export_dir: null, render_projection: "perspective" },
+    settings: { blender_path: null, export_dir: null, render_projection: "orthographic" },
     blender: { found: true, path: "/usr/bin/blender", error: null },
     export_root: "/home/test/PedalForge/exports",
     view3d: true,
@@ -351,7 +351,7 @@ describe("bootstrap", () => {
     expect(state.settings).toEqual({
       blender_path: null,
       export_dir: null,
-      render_projection: "perspective",
+      render_projection: "orthographic",
     });
     expect(state.blender).toEqual({ found: true, path: "/usr/bin/blender", error: null });
     expect(state.exportRoot).toBe("/home/test/PedalForge/exports");
@@ -1023,13 +1023,13 @@ describe("view state", () => {
   });
 
   it("switches the live 3D preview projection without touching history", () => {
-    expect(useAppStore.getState().projection).toBe("perspective");
-    useAppStore.getState().setProjection("orthographic");
     expect(useAppStore.getState().projection).toBe("orthographic");
-    expect(useAppStore.getState().past).toHaveLength(0);
-    expect(useAppStore.getState().future).toHaveLength(0);
     useAppStore.getState().setProjection("perspective");
     expect(useAppStore.getState().projection).toBe("perspective");
+    expect(useAppStore.getState().past).toHaveLength(0);
+    expect(useAppStore.getState().future).toHaveLength(0);
+    useAppStore.getState().setProjection("orthographic");
+    expect(useAppStore.getState().projection).toBe("orthographic");
   });
 
   it("tracks dialogs, status and the preview render time", () => {

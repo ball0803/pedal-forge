@@ -9,6 +9,8 @@ pub enum PartKind {
     Jack,
     /// Imported SVG / transparent PNG symbol or icon printed on the faceplate.
     Asset,
+    /// 60 mm slide potentiometer with its integral fader cap, sunk in a faceplate groove.
+    Slider,
 }
 
 impl PartKind {
@@ -20,6 +22,7 @@ impl PartKind {
             PartKind::Footswitch => "Footswitch",
             PartKind::Jack => "1/4\" jack",
             PartKind::Asset => "Asset",
+            PartKind::Slider => "Slider",
         }
     }
 }

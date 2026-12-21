@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useAppStore } from "@/state/store";
 import { commandHint } from "@/lib/commands";
-import { componentDef, componentsFor } from "@/lib/components";
+import { componentDef } from "@/lib/components";
 import { ipc } from "@/lib/ipc";
 import { lockedAncestorGroupId } from "@/lib/layers";
 import {
@@ -11,12 +11,9 @@ import {
   materialPreset,
 } from "@/lib/materials";
 import {
-  COMPONENT_BUILTIN_LABEL,
   COMPONENT_EMBED_HINT,
   COMPONENT_EMBED_LABEL,
   COMPONENT_EMBED_UNIT,
-  COMPONENT_MODEL_HINT,
-  COMPONENT_MODEL_LABEL,
   FONT_OPTIONS,
   FINISH_OPTIONS,
   INDICATOR_STYLE_OPTIONS,
@@ -76,6 +73,7 @@ import {
   Switch,
   TextField,
 } from "./ui";
+import { HardwareModelGrid } from "./HardwareModelGrid";
 import {
   IconBox,
   IconCopy,
@@ -292,16 +290,10 @@ function PartInspector({ part }: { part: Part }) {
   const comp = part.component ? componentDef(part.component) : undefined;
   const hasComponent = comp !== undefined;
   const componentSelectable =
-    part.kind === "Knob" || part.kind === "Toggle" || part.kind === "Footswitch";
-  const modelOptions = componentSelectable
-    ? [
-        { value: "", label: COMPONENT_BUILTIN_LABEL },
-        ...componentsFor(part.kind).map((option) => ({
-          value: option.id,
-          label: option.label,
-        })),
-      ]
-    : [];
+    part.kind === "Knob" ||
+    part.kind === "Toggle" ||
+    part.kind === "Footswitch" ||
+    part.kind === "Slider";
 
   const update = (patch: PartPatch, coalesce?: string): void => {
     void useAppStore
@@ -406,13 +398,7 @@ function PartInspector({ part }: { part: Part }) {
 
       <Section title={SECTION_GEOMETRY}>
         {componentSelectable && (
-          <SelectField<string>
-            label={COMPONENT_MODEL_LABEL}
-            value={part.component}
-            options={modelOptions}
-            onChange={setComponent}
-            title={COMPONENT_MODEL_HINT}
-          />
+          <HardwareModelGrid kind={part.kind} value={part.component} onChange={setComponent} />
         )}
         {hasComponent && (
           <LabeledNumber
@@ -431,6 +417,33 @@ function PartInspector({ part }: { part: Part }) {
           <span className="field-hint">
             {COMPONENT_EMBED_HINT} Model default: {comp?.defaultEmbed ?? 0} mm.
           </span>
+        )}
+
+        {part.kind === "Slider" && (
+          <>
+            <InspectorSlider
+              label="Scale"
+              value={Math.round(part.scale * 100)}
+              min={50}
+              max={200}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:scale`}
+              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+            />
+            <InspectorSlider
+              label="Value"
+              value={Math.round(part.value * 100)}
+              min={0}
+              max={100}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:value`}
+              build={(value) => ({ type: "updatePart", id, patch: { value: value / 100 } })}
+            />
+          </>
         )}
 
         {part.kind === "Knob" && (
@@ -628,7 +641,11 @@ function PartInspector({ part }: { part: Part }) {
           </>
         )}
 
-        {(part.kind === "Knob" || part.kind === "Toggle" || part.kind === "Footswitch" || part.kind === "Asset") && (
+        {(part.kind === "Knob" ||
+          part.kind === "Toggle" ||
+          part.kind === "Footswitch" ||
+          part.kind === "Slider" ||
+          part.kind === "Asset") && (
           <div className="field-grid-2">
             <Button variant="ghost" size="sm" onClick={resetSize} title="Reset this part's size to the default">
               Reset size
@@ -750,6 +767,26 @@ function PartInspector({ part }: { part: Part }) {
               color={part.aux_color}
               metallic={part.aux_metallic}
               roughness={part.aux_roughness}
+              update={update}
+            />
+            <SelectField
+              label="Hardware finish"
+              value={part.finish}
+              options={FINISH_OPTIONS}
+              onChange={(finish) => update({ finish })}
+            />
+          </>
+        )}
+
+        {part.kind === "Slider" && (
+          <>
+            <MaterialControls
+              label="Cap colour"
+              partId={id}
+              field="color"
+              color={part.color}
+              metallic={part.color_metallic}
+              roughness={part.color_roughness}
               update={update}
             />
             <SelectField

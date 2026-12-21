@@ -44,6 +44,8 @@ pub struct CompMeshDef {
     pub tilt: bool,
     /// tilt pivot in canonical panel coordinates (mm, unscaled)
     pub pivot: [f32; 3],
+    /// slides along the part's travel axis with `value` (slider cap and lever)
+    pub slides: bool,
 }
 
 const fn mesh(
@@ -61,7 +63,79 @@ const fn mesh(
         press,
         tilt: false,
         pivot: [0.0, 0.0, 0.0],
+        slides: false,
     }
+}
+
+/// Mesh that follows the slider's travel with the part value.
+const fn slider_mesh(file: &'static str, role: CompRole) -> CompMeshDef {
+    CompMeshDef {
+        file,
+        role,
+        z_offset: 0.0,
+        rotates: false,
+        press: false,
+        tilt: false,
+        pivot: [0.0, 0.0, 0.0],
+        slides: true,
+    }
+}
+
+/// Geometry shared by every 60 mm slide-pot component: travel range, faceplate
+/// groove envelope and cap footprint (mm, unscaled).
+#[derive(Clone, Copy, Debug)]
+pub struct SliderSpec {
+    /// Total cap travel along the top-view vertical axis (mm).
+    pub slide_travel: f32,
+    /// Half width / half length of the routed faceplate groove (mm).
+    pub groove_half_w: f32,
+    pub groove_half_l: f32,
+    /// Cap footprint half extents (mm).
+    pub cap_half_w: f32,
+    pub cap_half_l: f32,
+    /// Highest point of the cap above the component mounting plane (mm).
+    pub top_z: f32,
+}
+
+pub const DEFAULT_SLIDER_COMPONENT: &str = "slidepot-60mm-alps";
+
+pub fn slider_spec(component_id: &str) -> Option<SliderSpec> {
+    let s = match component_id {
+        "slidepot-60mm-akai" => SliderSpec {
+            slide_travel: 46.0,
+            groove_half_w: 7.2,
+            groove_half_l: 33.3,
+            cap_half_w: 6.425,
+            cap_half_l: 9.5,
+            top_z: 14.6,
+        },
+        "slidepot-60mm-alps" => SliderSpec {
+            slide_travel: 46.0,
+            groove_half_w: 7.25,
+            groove_half_l: 36.1,
+            cap_half_w: 6.5,
+            cap_half_l: 12.3,
+            top_z: 10.42,
+        },
+        "slidepot-60mm-grove" => SliderSpec {
+            slide_travel: 46.0,
+            groove_half_w: 5.9,
+            groove_half_l: 34.5,
+            cap_half_w: 5.115,
+            cap_half_l: 10.765,
+            top_z: 12.0,
+        },
+        "slidepot-60mm-bouton" => SliderSpec {
+            slide_travel: 46.0,
+            groove_half_w: 8.25,
+            groove_half_l: 37.3,
+            cap_half_w: 7.5,
+            cap_half_l: 13.5,
+            top_z: 11.61,
+        },
+        _ => return None,
+    };
+    Some(s)
 }
 
 pub const MTS_TILT_PIVOT: [f32; 3] = [0.0, 0.0, 3.5];
@@ -96,31 +170,25 @@ pub const COMPONENTS: &[ComponentDef] = &[
     },
     ComponentDef {
         id: "nkk-mrk112-a",
-        label: "NKK MRK112-A rotary switch + knob",
+        label: "NKK MRK knob",
         kind: PartKind::Knob,
         diameter: 19.0,
         default_embed: 0.0,
         default_indicator: 2,
         indicator_top_z: 13.0,
         indicator_top_radius: 5.4,
-        meshes: &[
-            mesh("mrk112_body.pfb", CompRole::Metal, 0.0, false, false),
-            mesh("knob_mrk.pfb", CompRole::BodyColor, 2.6, true, false),
-        ],
+        meshes: &[mesh("knob_mrk.pfb", CompRole::BodyColor, 0.0, true, false)],
     },
     ComponentDef {
-        id: "nkk-mrk206-a",
-        label: "NKK MRK206-A rotary switch + knob",
+        id: "rotary-switch-knob",
+        label: "Rotary switch wing knob",
         kind: PartKind::Knob,
-        diameter: 19.0,
+        diameter: 27.0,
         default_embed: 0.0,
-        default_indicator: 2,
-        indicator_top_z: 13.0,
-        indicator_top_radius: 5.4,
-        meshes: &[
-            mesh("mrk206_body.pfb", CompRole::Metal, 0.0, false, false),
-            mesh("knob_mrk.pfb", CompRole::BodyColor, 2.6, true, false),
-        ],
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[mesh("knob_rotary.pfb", CompRole::BodyColor, 0.0, true, false)],
     },
     ComponentDef {
         id: "mts-102-a2",
@@ -141,6 +209,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
                 press: false,
                 tilt: true,
                 pivot: MTS_TILT_PIVOT,
+                slides: false,
             },
         ],
     },
@@ -159,6 +228,111 @@ pub const COMPONENTS: &[ComponentDef] = &[
             // plunger cap body is hardware finish; only the circular top insert takes the cap colour
             mesh("footswitch_led_cap.pfb", CompRole::Metal, 0.0, false, true),
             mesh("footswitch_led_captip.pfb", CompRole::BodyColor, 0.0, false, true),
+        ],
+    },
+    ComponentDef {
+        id: "3pdt-footswitch",
+        label: "3PDT footswitch",
+        kind: PartKind::Footswitch,
+        diameter: 0.0,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("footswitch_3pdt_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("footswitch_3pdt_plunger.pfb", CompRole::Metal, 0.0, false, true),
+            mesh("footswitch_3pdt_cap.pfb", CompRole::BodyColor, 0.0, false, true),
+        ],
+    },
+    ComponentDef {
+        id: "3pdt-nut-footswitch",
+        label: "3PDT footswitch with hex nut",
+        kind: PartKind::Footswitch,
+        diameter: 0.0,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("footswitch_3pdt_nut_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("footswitch_3pdt_nut_cap.pfb", CompRole::BodyColor, 0.0, false, true),
+        ],
+    },
+    ComponentDef {
+        id: "momentary-footswitch",
+        label: "Momentary footswitch",
+        kind: PartKind::Footswitch,
+        diameter: 0.0,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("footswitch_momentary_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("footswitch_momentary_nut.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("footswitch_momentary_plunger.pfb", CompRole::Metal, 0.0, false, true),
+            mesh("footswitch_momentary_cap.pfb", CompRole::BodyColor, 0.0, false, true),
+        ],
+    },
+    ComponentDef {
+        id: "slidepot-60mm-alps",
+        label: "60 mm slide pot + ALPS fader knob",
+        kind: PartKind::Slider,
+        diameter: 0.0,
+        default_embed: 2.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
+            slider_mesh("fader_cap_alps.pfb", CompRole::BodyColor),
+        ],
+    },
+    ComponentDef {
+        id: "slidepot-60mm-akai",
+        label: "60 mm slide pot + Akai APC40 cap",
+        kind: PartKind::Slider,
+        diameter: 0.0,
+        default_embed: 2.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
+            slider_mesh("fader_cap_akai.pfb", CompRole::BodyColor),
+        ],
+    },
+    ComponentDef {
+        id: "slidepot-60mm-grove",
+        label: "60 mm slide pot + Grove fader cap",
+        kind: PartKind::Slider,
+        diameter: 0.0,
+        default_embed: 2.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
+            slider_mesh("fader_cap_grove.pfb", CompRole::BodyColor),
+        ],
+    },
+    ComponentDef {
+        id: "slidepot-60mm-bouton",
+        label: "60 mm slide pot + Bouton fader cap",
+        kind: PartKind::Slider,
+        diameter: 0.0,
+        default_embed: 2.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
+            slider_mesh("fader_cap_bouton.pfb", CompRole::BodyColor),
         ],
     },
 ];
@@ -184,6 +358,16 @@ pub fn part_size(p: &Part) -> f32 {
         }
     }
     p.size
+}
+
+/// Half width / half length of a slider's faceplate groove in mm (scaled).
+pub fn slider_footprint(p: &Part) -> Option<(f32, f32)> {
+    if p.kind != PartKind::Slider {
+        return None;
+    }
+    let spec = slider_spec(&p.component)?;
+    let s = part_scale(p);
+    Some((spec.groove_half_w * s, spec.groove_half_l * s))
 }
 
 /// Names of component mesh files missing from `dir`.
@@ -252,10 +436,24 @@ mod tests {
         }
         assert!(component_def("grayhill-947705-017").is_some());
         assert!(component_def("nkk-mrk112-a").is_some());
-        assert!(component_def("nkk-mrk206-a").is_some());
+        assert!(component_def("nkk-mrk206-a").is_none());
+        assert!(component_def("rotary-switch-knob").is_some());
         assert!(component_def("mts-102-a2").is_some());
         assert!(component_def("3pdt-led-footswitch").is_some());
-        assert_eq!(components_for(PartKind::Footswitch).len(), 1);
+        assert!(component_def("3pdt-footswitch").is_some());
+        assert!(component_def("3pdt-nut-footswitch").is_some());
+        assert!(component_def("momentary-footswitch").is_some());
+        assert_eq!(components_for(PartKind::Knob).len(), 3);
+        assert_eq!(components_for(PartKind::Footswitch).len(), 4);
+        assert_eq!(components_for(PartKind::Slider).len(), 4);
         assert_eq!(components_for(PartKind::Led).len(), 0);
+        assert!(component_def(DEFAULT_SLIDER_COMPONENT).is_some());
+        for c in components_for(PartKind::Slider) {
+            let spec = slider_spec(c.id).expect("slider spec");
+            assert!(spec.slide_travel > 0.0);
+            assert!(spec.groove_half_w > 4.625 && spec.groove_half_l > 30.0);
+            assert!(c.meshes.iter().any(|m| m.slides));
+            assert!(c.meshes.iter().any(|m| !m.slides), "slider body should be static");
+        }
     }
 }

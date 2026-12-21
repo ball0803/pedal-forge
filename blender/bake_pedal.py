@@ -376,7 +376,7 @@ def add_planar_uv(obj, w, d, art):
 # ----------------------------------------------------------------------------- builders
 
 
-def build_enclosure(enc):
+def build_enclosure(enc, grooves=None):
     w, d, h, corner = enc["w"], enc["d"], enc["h"], enc["corner"]
     base_mat = MATS.enclosure(enc["material"], enc["color"])
     art = enc.get("art")
@@ -387,6 +387,7 @@ def build_enclosure(enc):
     gap = 0.9
     lid_h = h - seam_y - gap
     objs = []
+    lid = None
     if art:
         art_mat = MATS.enclosure(enc["material"], enc["color"], art)
         wrap_sides = bool(art.get("wrap_sides", True))
@@ -401,10 +402,39 @@ def build_enclosure(enc):
                 else:
                     # Only the top face carries the artwork.
                     poly.material_index = 1 if i != 1 else 0
+            if name == "lid":
+                lid = ob
             objs.append(ob)
     else:
         objs.append(rounded_prism("body", w, d, seam_y, corner, base_mat, 0.0, 1.5))
-        objs.append(rounded_prism("lid", w, d, lid_h, corner, base_mat, seam_y + gap, 1.5))
+        lid = rounded_prism("lid", w, d, lid_h, corner, base_mat, seam_y + gap, 1.5)
+        objs.append(lid)
+    # Slider grooves: boolean-cut each routed recess out of the lid top.
+    if lid is not None and grooves:
+        for gi, g in enumerate(grooves):
+            hw, hl, depth = g["half_w"], g["half_l"], g["depth"]
+            if hw <= 0 or hl <= 0 or depth <= 0:
+                continue
+            gx, gy = g["x"], g["y"]
+            z0, z1 = h - depth, h + 1.0
+            verts = [
+                (gx - hw, gy - hl, z0), (gx + hw, gy - hl, z0),
+                (gx + hw, gy + hl, z0), (gx - hw, gy + hl, z0),
+                (gx - hw, gy - hl, z1), (gx + hw, gy - hl, z1),
+                (gx + hw, gy + hl, z1), (gx - hw, gy + hl, z1),
+            ]
+            faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+            me = bpy.data.meshes.new("groove_cutter_%d" % gi)
+            me.from_pydata(verts, [], faces)
+            me.update()
+            cutter = bpy.data.objects.new("groove_cutter_%d" % gi, me)
+            link_obj(cutter, None)  # parented to ROOT, hidden from renders
+            cutter.hide_render = True
+            cutter.display_type = 'WIRE'
+            mod = lid.modifiers.new("groove_%d" % gi, "BOOLEAN")
+            mod.operation = 'DIFFERENCE'
+            mod.solver = 'EXACT'
+            mod.object = cutter
     objs.append(rounded_prism("seam", w - 0.8, d - 0.8, gap + 0.35, max(0.3, corner - 0.4), seam_mat, seam_y - 0.15, 0.0))
     if enc.get("screws", True):
         ix = max(2.0, w * 0.5 - (corner + 2.6))
@@ -857,10 +887,15 @@ def build_component(p, top, comps_dir):
     objs = []
     rot = []
     theta = math.radians(135.0 - 270.0 * max(0.0, min(1.0, p.get("value", 0.5))))
+    value = max(0.0, min(1.0, p.get("value", 0.5)))
     cap_root = None
     ring_objs = []
     tilt_pivot = None
     knob_pivot = None
+    slide_root = None
+    slide_travel = p.get("slide_travel", 0.0) * s
+    static_objs = []
+    static_root = None
     tilt_angle = -0.34 if p.get("on", False) else 0.34
     for m in p.get("component_meshes", []):
         path = os.path.join(comps_dir, m["file"])
@@ -868,6 +903,26 @@ def build_component(p, top, comps_dir):
         if role == "BodyColor" and kind == "footswitch" and not p.get("cap_top_color", True):
             role = "Metal"
         zoff = m.get("z", 0.0) * s
+        if m.get("slides"):
+            if slide_root is None:
+                slide_root = empty("comp_slide_" + p["name"], 0, 0, 0, parent=root)
+                slide_root.location = (0.0, slide_travel * (value - 0.5), 0.0)
+                objs.append(slide_root)
+            ob = load_pfb_mesh(m["file"], path, role_mat(role), parent=slide_root)
+            ob.scale = (s, s, s)
+            ob.location = (0, 0, zoff)
+            objs.append(ob)
+            continue
+        if kind == "slider":
+            # Fixed slide-pot body stays with the faceplate (visible in the groove).
+            if static_root is None:
+                static_root = empty("comp_body_" + p["name"], x, y, top - embed, parent=None)
+                static_objs.append(static_root)
+            ob = load_pfb_mesh(m["file"], path, role_mat(role), parent=static_root)
+            ob.scale = (s, s, s)
+            ob.location = (0, 0, zoff)
+            static_objs.append(ob)
+            continue
         if m.get("rotates"):
             pivot = empty("comp_rot_" + p["name"], 0, 0, zoff, parent=root)
             pivot.rotation_euler = (0.0, 0.0, theta)
@@ -940,6 +995,13 @@ def build_component(p, top, comps_dir):
             tilt_pivot.rotation_euler = (0.0, tilt_angle, 0.0)
             objs.append(tilt_pivot)
         return root, {"objs": objs, "pivot": tilt_pivot}
+    if kind == "slider":
+        return root, {
+            "objs": objs,
+            "slide": slide_root,
+            "slide_travel": slide_travel,
+            "static_objs": static_objs,
+        }
     if kind == "footswitch":
         press_travel = 1.2 * s
         if cap_root is not None and p.get("on", False):
@@ -972,7 +1034,21 @@ def build_scene(spec, fonts_dir, comps_dir=""):
     top = enc["h"]
     groups = {}
     parts_meta = []
-    enc_objs = build_enclosure(enc)
+    lid_thickness = top - top * 0.70 - 0.9
+    grooves = []
+    for gp in spec.get("parts", []):
+        if gp.get("kind") != "Slider":
+            continue
+        gs = max(0.5, min(2.0, gp.get("scale", 1.0)))
+        hw = gp.get("groove_half_w", 0.0) * gs
+        hl = gp.get("groove_half_l", 0.0) * gs
+        depth = max(0.0, min(gp.get("embed", 0.0), lid_thickness - 0.5))
+        if hw > 0 and hl > 0 and depth > 0.05:
+            grooves.append({
+                "x": gp["x"], "y": -gp["z"],
+                "half_w": hw, "half_l": hl, "depth": depth,
+            })
+    enc_objs = build_enclosure(enc, grooves)
     for o in enc_objs:
         o.parent = None
     # parent enclosure objects under root (their coords are already local mm)
@@ -1014,6 +1090,8 @@ def build_scene(spec, fonts_dir, comps_dir=""):
         if p.get("component"):
             root, data = build_component(p, top, comps_dir)
             groups[idx] = [root] + data["objs"]
+            if data.get("static_objs"):
+                enc_objs.extend(data["static_objs"])
             parts_meta.append({"kind": kind, "root": root, "data": data})
             continue
         if kind == "Knob":
@@ -1277,15 +1355,15 @@ def main():
     add_scene_lights(scene, spec.get("lights", []))
     log("Scene built (%d parts)" % len(parts_meta))
 
-    projection = spec.get("projection", "perspective")
+    projection = spec.get("projection", "orthographic")
     if projection not in ("perspective", "orthographic"):
-        projection = "perspective"
+        projection = "orthographic"
 
     # ---------------- faceplate (angled camera, same as the preview) ----------------
     setup_cycles(scene, samples=96, hdri=args["hdri"], transparent=True, width=2048, height=1500)
     cam = make_camera(scene, "cam_angled")
     ortho_scale = configure_asset_camera(cam, w, d, h, 2048.0 / 1500.0, projection)
-    dyn = [i for i, pm in enumerate(parts_meta) if pm["kind"] in ("Knob", "Toggle", "Led", "Footswitch")]
+    dyn = [i for i, pm in enumerate(parts_meta) if pm["kind"] in ("Knob", "Toggle", "Led", "Footswitch", "Slider")]
     set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
     # hide dynamic parts, keep jacks
     for idx in dyn:
@@ -1325,6 +1403,22 @@ def main():
             for ob in rot_objs:
                 ob.rotation_euler = (0, 0, 0)
             log("knob %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
+        elif kind == "Slider":
+            setup_cycles(scene, samples=28, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            data = parts_meta[idx].get("data", {})
+            slide = data.get("slide")
+            travel = data.get("slide_travel", 0.0)
+            fdir = os.path.join(out, "frames", part_id)
+            os.makedirs(fdir, exist_ok=True)
+            log("Rendering slider filmstrip %s (101 frames @ %dpx)…" % (p.get("name", part_id), frame_px))
+            for i in range(101):
+                if slide is not None:
+                    slide.location = (0.0, travel * (i / 100.0 - 0.5), 0.0)
+                scene.render.filepath = os.path.join(fdir, "%04d.png" % i)
+                bpy.ops.render.render(write_still=True)
+            if slide is not None:
+                slide.location = (0.0, travel * (max(0.0, min(1.0, p.get("value", 0.5))) - 0.5), 0.0)
+            log("slider %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
         elif kind == "Toggle":
             setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]

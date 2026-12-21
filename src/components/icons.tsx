@@ -92,6 +92,16 @@ export function IconJack(props: IconProps) {
   );
 }
 
+export function IconSlider(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="9.2" y="3.2" width="5.6" height="17.6" rx="1.4" />
+      <rect x="6" y="8.4" width="12" height="5.6" rx="1.6" fill="currentColor" fillOpacity="0.12" />
+      <path d="M12 11.2v2" />
+    </IconBase>
+  );
+}
+
 export function IconLabel(props: IconProps) {
   return (
     <IconBase {...props}>
@@ -158,6 +168,8 @@ export function PartIcon({ kind, ...rest }: IconProps & { kind: PartKind }) {
       return <IconJack {...rest} />;
     case "Asset":
       return <IconAsset {...rest} />;
+    case "Slider":
+      return <IconSlider {...rest} />;
   }
 }
 
