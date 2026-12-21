@@ -272,6 +272,9 @@ export function ColorPicker({
   const svHandleRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<"hue" | "sv" | null>(null);
   const gradientDragRef = useRef<string | null>(null);
+  const angleDragRef = useRef<{ pointerId: number; startY: number; startAngle: number } | null>(
+    null,
+  );
   const stopCounterRef = useRef(stops.length);
   const restoreFocusRef = useRef(true);
   const skipHexBlurRef = useRef(false);
@@ -682,11 +685,82 @@ export function ColorPicker({
     setMode(next);
   };
 
-  const rotateGradient = (): void => {
+  const setAngle = (next: number): void => {
+    const normalized = Math.round(normalizeHue(next)) % 360;
+    gradientAngleRef.current = normalized;
+    setGradientAngle(normalized);
+  };
+
+  const onDialPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (modeRef.current !== "linear") {
       return;
     }
-    setGradientAngle((angle) => (angle + 90) % 360);
+    if (event.button !== 0 && event.pointerType === "mouse") {
+      return;
+    }
+    event.preventDefault();
+    angleDragRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startAngle: gradientAngleRef.current,
+    };
+    event.currentTarget.focus({ preventScroll: true });
+    capturePointer(event.currentTarget, event.pointerId);
+  };
+
+  const onDialPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = angleDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    /* Up is positive: dragging up by a pixel increases the angle by a degree. */
+    const delta = drag.startY - event.clientY;
+    setAngle(drag.startAngle + delta);
+  };
+
+  const endDialDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = angleDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    angleDragRef.current = null;
+    releasePointer(event.currentTarget, event.pointerId);
+  };
+
+  const onDialKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (modeRef.current !== "linear") {
+      return;
+    }
+    const step = event.shiftKey ? 10 : 1;
+    let next: number | null = null;
+    switch (event.key) {
+      case "ArrowUp":
+      case "ArrowRight":
+      case "PageUp":
+        next = gradientAngleRef.current + (event.key === "PageUp" ? 10 : step);
+        break;
+      case "ArrowDown":
+      case "ArrowLeft":
+      case "PageDown":
+        next = gradientAngleRef.current - (event.key === "PageDown" ? 10 : step);
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = 359;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (next === 359) {
+      gradientAngleRef.current = 359;
+      setGradientAngle(359);
+    } else {
+      setAngle(next);
+    }
   };
 
   const selectStop = (id: string): void => {
@@ -970,24 +1044,36 @@ export function ColorPicker({
           })}
         </div>
         {gradientActive && (
-          <button
-            type="button"
+          <div
             className="cp-rotate-btn"
             style={{ "--cp-dial-angle": `${gradientAngle}deg` } as CSSProperties}
-            disabled={mode === "radial"}
-            aria-label="Rotate gradient 90 degrees"
+            role="slider"
+            tabIndex={mode === "radial" ? -1 : 0}
+            aria-label="Gradient angle"
+            aria-valuemin={0}
+            aria-valuemax={359}
+            aria-valuenow={gradientAngle}
+            aria-valuetext={`${gradientAngle} degrees`}
+            aria-disabled={mode === "radial" || undefined}
             title={
               mode === "radial"
-                ? "Rotation applies to Linear gradients"
-                : `Rotate linear gradient (currently ${gradientAngle}°)`
+                ? "Angle applies to Linear gradients"
+                : `Drag up or down to rotate (${gradientAngle}°)`
             }
-            onClick={rotateGradient}
+            onPointerDown={onDialPointerDown}
+            onPointerMove={onDialPointerMove}
+            onPointerUp={endDialDrag}
+            onPointerCancel={endDialDrag}
+            onLostPointerCapture={() => {
+              angleDragRef.current = null;
+            }}
+            onKeyDown={onDialKeyDown}
           >
             <span className="cp-rotate-dial" aria-hidden="true">
               <span className="cp-dial-needle" />
             </span>
             <span className="cp-rotate-value">{gradientAngle}°</span>
-          </button>
+          </div>
         )}
       </div>
 

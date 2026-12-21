@@ -178,9 +178,10 @@ describe("InspectorPanel background controls", () => {
       { coalesce: "background:gradient" },
     );
 
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Rotate gradient 90 degrees" }),
-    );
+    const angleDial = within(dialog).getByRole("slider", { name: "Gradient angle" });
+    fireEvent.pointerDown(angleDial, { clientY: 200, button: 0, pointerId: 51 });
+    fireEvent.pointerMove(angleDial, { clientY: 110, pointerId: 51 });
+    fireEvent.pointerUp(angleDial, { clientY: 110, pointerId: 51 });
     expect(dispatch).toHaveBeenLastCalledWith(
       {
         type: "setBackgroundGradient",

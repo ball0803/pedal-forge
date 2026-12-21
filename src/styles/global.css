@@ -967,10 +967,18 @@ pre {
   background: transparent;
   color: var(--text-secondary);
   line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .cp-rotate-btn:focus-visible {
   box-shadow: none;
+}
+
+.cp-rotate-btn:active:not([aria-disabled="true"]) {
+  cursor: grabbing;
 }
 
 .cp-rotate-dial {
@@ -996,7 +1004,6 @@ pre {
   inset: 0;
   display: block;
   transform: rotate(var(--cp-dial-angle, 180deg));
-  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .cp-dial-needle::before {
@@ -1044,18 +1051,19 @@ pre {
     color var(--motion-fast);
 }
 
-.cp-rotate-btn:hover:not(:disabled) .cp-rotate-dial {
+.cp-rotate-btn:hover:not([aria-disabled="true"]) .cp-rotate-dial,
+.cp-rotate-btn:active:not([aria-disabled="true"]) .cp-rotate-dial {
   border-color: var(--border-strong);
   background: radial-gradient(circle at 50% 36%, #262d3a, var(--surface-hover) 74%);
 }
 
-.cp-rotate-btn:hover:not(:disabled) .cp-rotate-value {
+.cp-rotate-btn:hover:not([aria-disabled="true"]) .cp-rotate-value {
   border-color: var(--border-strong);
   background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-.cp-rotate-btn:active:not(:disabled) .cp-rotate-value {
+.cp-rotate-btn:active:not([aria-disabled="true"]) .cp-rotate-value {
   background: var(--surface);
 }
 
@@ -1071,7 +1079,7 @@ pre {
   color: var(--text-primary);
 }
 
-.cp-rotate-btn:disabled {
+.cp-rotate-btn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
 }

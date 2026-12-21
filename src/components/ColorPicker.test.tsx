@@ -121,9 +121,7 @@ describe("ColorPicker", () => {
     expect(solid.getAttribute("aria-pressed")).toBe("true");
     expect(within(dialog).queryByRole("group", { name: "Gradient stops" })).toBeNull();
     expect(within(dialog).queryByRole("group", { name: "Gradient presets" })).toBeNull();
-    expect(
-      within(dialog).queryByRole("button", { name: "Rotate gradient 90 degrees" }),
-    ).toBeNull();
+    expect(within(dialog).queryByRole("slider", { name: "Gradient angle" })).toBeNull();
 
     fireEvent.click(linear);
     expect(linear.getAttribute("aria-pressed")).toBe("true");
@@ -142,25 +140,44 @@ describe("ColorPicker", () => {
     const brass = within(presets).getByRole("button", { name: "Use Brass gradient" }) as HTMLElement;
     expect(brass.style.backgroundImage).toContain("180deg");
 
-    // The rotate button turns the linear gradient in 90° steps.
-    const rotate = within(dialog).getByRole("button", {
-      name: "Rotate gradient 90 degrees",
-    }) as HTMLButtonElement;
-    expect(rotate.disabled).toBe(false);
-    expect(rotate.textContent).toContain("180°");
-    expect(rotate.querySelector(".cp-rotate-dial")).toBeTruthy();
-    expect(rotate.style.getPropertyValue("--cp-dial-angle")).toBe("180deg");
-    fireEvent.click(rotate);
-    expect(rotate.textContent).toContain("270°");
-    expect(rotate.style.getPropertyValue("--cp-dial-angle")).toBe("270deg");
-    expect(strip.style.background).toContain("270deg");
+    // Dragging the dial upward increases the angle; dragging downward decreases it.
+    const dial = within(dialog).getByRole("slider", { name: "Gradient angle" });
+    expect(dial.getAttribute("aria-valuenow")).toBe("180");
+    expect(dial.getAttribute("aria-disabled")).toBeNull();
+    expect(dial.textContent).toContain("180°");
+    expect(dial.querySelector(".cp-rotate-dial")).toBeTruthy();
+    expect(dial.style.getPropertyValue("--cp-dial-angle")).toBe("180deg");
+
+    fireEvent.pointerDown(dial, { clientY: 100, button: 0, pointerId: 31 });
+    fireEvent.pointerMove(dial, { clientY: 60, pointerId: 31 });
+    expect(dial.getAttribute("aria-valuenow")).toBe("220");
+    expect(dial.textContent).toContain("220°");
+    expect(dial.style.getPropertyValue("--cp-dial-angle")).toBe("220deg");
+    expect(strip.style.background).toContain("220deg");
     const rotatedBrass = within(presets).getByRole("button", {
       name: "Use Brass gradient",
     }) as HTMLElement;
-    expect(rotatedBrass.style.backgroundImage).toContain("270deg");
-    fireEvent.click(rotate);
-    expect(rotate.textContent).toContain("0°");
-    expect(strip.style.background).toContain("0deg");
+    expect(rotatedBrass.style.backgroundImage).toContain("220deg");
+
+    fireEvent.pointerMove(dial, { clientY: 130, pointerId: 31 });
+    expect(dial.getAttribute("aria-valuenow")).toBe("150");
+    expect(dial.style.getPropertyValue("--cp-dial-angle")).toBe("150deg");
+    expect(strip.style.background).toContain("150deg");
+    fireEvent.pointerUp(dial, { clientY: 130, pointerId: 31 });
+    fireEvent.pointerMove(dial, { clientY: 0, pointerId: 31 });
+    expect(dial.getAttribute("aria-valuenow")).toBe("150");
+    expect(dial.style.getPropertyValue("--cp-dial-angle")).toBe("150deg");
+
+    // Keyboard adjustments use the same angle value.
+    fireEvent.keyDown(dial, { key: "ArrowUp" });
+    expect(dial.getAttribute("aria-valuenow")).toBe("151");
+    fireEvent.keyDown(dial, { key: "ArrowDown" });
+    expect(dial.getAttribute("aria-valuenow")).toBe("150");
+    fireEvent.keyDown(dial, { key: "End" });
+    expect(dial.getAttribute("aria-valuenow")).toBe("359");
+    fireEvent.keyDown(dial, { key: "ArrowUp" });
+    expect(dial.getAttribute("aria-valuenow")).toBe("0");
+
     // Entering a gradient mode keeps the current colour on the active stop.
     expect(view.getByTestId("value").textContent).toBe("#8040bf");
 
@@ -168,16 +185,19 @@ describe("ColorPicker", () => {
     expect(radial.getAttribute("aria-pressed")).toBe("true");
     expect(strip.style.background).toContain("radial-gradient");
     expect(within(dialog).getByRole("group", { name: "Gradient presets" })).toBeTruthy();
-    expect(rotate.disabled).toBe(true);
+    expect(dial.getAttribute("aria-disabled")).toBe("true");
+    expect(dial.tabIndex).toBe(-1);
+    fireEvent.pointerDown(dial, { clientY: 100, button: 0, pointerId: 32 });
+    fireEvent.pointerMove(dial, { clientY: 40, pointerId: 32 });
+    expect(dial.getAttribute("aria-valuenow")).toBe("0");
+    fireEvent.pointerUp(dial, { pointerId: 32 });
     expect(view.getByTestId("value").textContent).toBe("#8040bf");
 
     fireEvent.click(solid);
     expect(solid.getAttribute("aria-pressed")).toBe("true");
     expect(within(dialog).queryByRole("group", { name: "Gradient stops" })).toBeNull();
     expect(within(dialog).queryByRole("group", { name: "Gradient presets" })).toBeNull();
-    expect(
-      within(dialog).queryByRole("button", { name: "Rotate gradient 90 degrees" }),
-    ).toBeNull();
+    expect(within(dialog).queryByRole("slider", { name: "Gradient angle" })).toBeNull();
   });
 
   it("edits gradient presets, stops and the vertical rail", () => {
@@ -279,9 +299,7 @@ describe("ColorPicker", () => {
     expect(handles[0].getAttribute("aria-valuetext")).toBe("0% · #ff0000");
     expect(handles[1].getAttribute("aria-valuetext")).toBe("50% · #00ff00");
     expect(handles[2].getAttribute("aria-valuetext")).toBe("100% · #0000ff");
-    const rotate = within(dialog).getByRole("button", {
-      name: "Rotate gradient 90 degrees",
-    }) as HTMLButtonElement;
+    const rotate = within(dialog).getByRole("slider", { name: "Gradient angle" });
     expect(rotate.textContent).toContain("180°");
     expect(onGradientChange).not.toHaveBeenCalled();
 
@@ -349,7 +367,9 @@ describe("ColorPicker", () => {
         { position: 100, color: "#5f3f12" },
       ],
     });
-    fireEvent.click(rotate);
+    fireEvent.pointerDown(rotate, { clientY: 200, button: 0, pointerId: 41 });
+    fireEvent.pointerMove(rotate, { clientY: 110, pointerId: 41 });
+    fireEvent.pointerUp(rotate, { clientY: 110, pointerId: 41 });
     expect(onGradientChange).toHaveBeenLastCalledWith({
       mode: "linear",
       angle: 270,
@@ -405,11 +425,9 @@ describe("ColorPicker", () => {
     expect(handles).toHaveLength(2);
     expect(handles[0].getAttribute("aria-valuetext")).toBe("0% · #ffffff");
     expect(handles[1].getAttribute("aria-valuetext")).toBe("100% · #000000");
-    const rotate = within(dialog).getByRole("button", {
-      name: "Rotate gradient 90 degrees",
-    }) as HTMLButtonElement;
+    const rotate = within(dialog).getByRole("slider", { name: "Gradient angle" });
     expect(rotate.textContent).toContain("45°");
-    expect(rotate.disabled).toBe(true);
+    expect(rotate.getAttribute("aria-disabled")).toBe("true");
     expect(onGradientChange).not.toHaveBeenCalled();
   });
 
