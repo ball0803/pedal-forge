@@ -1,0 +1,214 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { Label, Part, Project } from "@/lib/types";
+import { createInitialData, useAppStore, type AppState } from "@/state/store";
+import { LayersPanel } from "./LayersPanel";
+
+function makePart(id: number, overrides: Partial<Part> = {}): Part {
+  return {
+    id,
+    kind: "Knob",
+    name: `Knob ${id}`,
+    x: 0,
+    z: 0,
+    size: 18,
+    style: 0,
+    finish: "Brass",
+    color: [0.1, 0.1, 0.1],
+    aux_color: [0.9, 0.9, 0.9],
+    on: false,
+    side: 0,
+    value: 0.5,
+    component: "",
+    embed: 0,
+    scale: 1,
+    pointer_scale: 1,
+    cap_top_color: true,
+    color_metallic: 0,
+    color_roughness: 0.36,
+    aux_metallic: 0,
+    aux_roughness: 0.4,
+    rotation: 0,
+    asset_data: "",
+    asset_aspect: 1,
+    indicator_style: 0,
+    indicator_ticks: false,
+    indicator_minmax: false,
+    indicator_steps: 10,
+    visible: true,
+    locked: false,
+    color_tag: 0,
+    ...overrides,
+  };
+}
+
+function makeLabel(id: number, overrides: Partial<Label> = {}): Label {
+  return {
+    id,
+    text: "GAIN",
+    x: 0,
+    z: -10,
+    size: 2.4,
+    color: [0.1, 0.1, 0.1],
+    rotation: 0,
+    font: 0,
+    visible: true,
+    locked: false,
+    color_tag: 0,
+    ...overrides,
+  };
+}
+
+function makeProject(): Project {
+  return {
+    schema_version: 1,
+    next_id: 4,
+    name: "Layers test",
+    enclosure: {
+      preset: "1590B · 60.5 × 112 × 31",
+      w: 60.5,
+      d: 112,
+      h: 31,
+      corner: 4.2,
+      material: "Powder",
+      color: [0.5, 0.5, 0.5],
+      screws: true,
+    },
+    parts: [makePart(1, { name: "Drive" }), makePart(2, { name: "Tone", locked: true })],
+    labels: [makeLabel(3, { text: "GAIN" })],
+    lights: [],
+    layers: [
+      {
+        kind: "group",
+        group: {
+          id: 10,
+          name: "Parts",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+        },
+      },
+      {
+        kind: "group",
+        group: {
+          id: 11,
+          name: "Labels",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [{ kind: "label", id: 3 }],
+        },
+      },
+    ],
+  };
+}
+
+describe("LayersPanel", () => {
+  const dispatch = vi.fn<AppState["dispatch"]>();
+  const select = vi.fn<AppState["select"]>();
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValue(undefined);
+    select.mockReset();
+    useAppStore.setState({
+      ...createInitialData(),
+      project: makeProject(),
+      selection: { kind: "part", id: 1 },
+      dispatch,
+      select,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders folders and layers from the layer tree", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    expect(screen.getByText("Parts")).toBeTruthy();
+    expect(screen.getByText("Labels")).toBeTruthy();
+    expect(screen.getByText("Drive")).toBeTruthy();
+    expect(screen.getByText("Tone")).toBeTruthy();
+    expect(screen.getByText("GAIN")).toBeTruthy();
+    const selected = container.querySelector('[data-layer-key="part:1"]');
+    expect(selected?.getAttribute("aria-selected")).toBe("true");
+    const group = container.querySelector('[data-layer-key="group:10"]');
+    expect(group?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("collapses groups and toggles visibility and lock without selecting", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    const group = container.querySelector('[data-layer-key="group:10"]') as HTMLElement;
+    fireEvent.click(group);
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "updateLayerGroup",
+      id: 10,
+      patch: { collapsed: true },
+    });
+
+    const row = container.querySelector('[data-layer-key="part:1"]') as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Hide Drive" }));
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "updateLayer",
+      node: { kind: "part", id: 1 },
+      patch: { visible: false },
+    });
+    fireEvent.click(within(row).getByRole("button", { name: "Lock Drive" }));
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "updateLayer",
+      node: { kind: "part", id: 1 },
+      patch: { locked: true },
+    });
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("selects on click, renames inline and picks a colour tag from the context menu", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    const row = container.querySelector('[data-layer-key="part:1"]') as HTMLElement;
+    fireEvent.click(row);
+    expect(select).toHaveBeenCalledWith({ kind: "part", id: 1 });
+
+    fireEvent.contextMenu(row, { clientX: 30, clientY: 40 });
+    const menu = screen.getByRole("menu");
+    fireEvent.click(within(menu).getByRole("button", { name: "Blue" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "updateLayer",
+      node: { kind: "part", id: 1 },
+      patch: { color_tag: 6 },
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.contextMenu(row, { clientX: 30, clientY: 40 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const input = screen.getByLabelText("Rename Drive") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Gain" } });
+    fireEvent.blur(input);
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "updatePart",
+      id: 1,
+      patch: { name: "Gain" },
+    });
+  });
+
+  it("disables destructive and rename actions for locked layers", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    const row = container.querySelector('[data-layer-key="part:2"]') as HTMLElement;
+    fireEvent.contextMenu(row, { clientX: 30, clientY: 40 });
+    const rename = screen.getByRole("menuitem", { name: "Rename" }) as HTMLButtonElement;
+    const remove = screen.getByRole("menuitem", { name: "Delete" }) as HTMLButtonElement;
+    expect(rename.disabled).toBe(true);
+    expect(remove.disabled).toBe(true);
+  });
+
+  it("creates a top-level group from the header button", () => {
+    render(<LayersPanel project={makeProject()} />);
+    fireEvent.click(screen.getByRole("button", { name: "New group" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "addLayerGroup", parent: null });
+  });
+});
