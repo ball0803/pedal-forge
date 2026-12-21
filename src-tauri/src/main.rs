@@ -13,7 +13,7 @@ fn arg_val(args: &[String], key: &str) -> Option<String> {
 /// The default pedal, optionally swapped to the CAD component models / demo assets for CLI tests.
 fn demo_project(args: &[String]) -> Project {
     let mut project = default_project();
-    let mut patch = |p: Project, id: u64, patch: pedal_forge_lib::actions::PartPatch| -> Project {
+    let patch = |p: Project, id: u64, patch: pedal_forge_lib::actions::PartPatch| -> Project {
         apply(&p, &Action::UpdatePart { id, patch }).unwrap_or(p)
     };
     if args.iter().any(|a| a == "--demo-components") {

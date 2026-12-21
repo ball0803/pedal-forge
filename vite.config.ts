@@ -37,5 +37,23 @@ export default defineConfig({
     target: process.env.TAURI_ENV_PLATFORM == "windows" ? "chrome105" : "safari13",
     minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("react") || id.includes("scheduler")) {
+              return "react";
+            }
+            if (id.includes("@tauri-apps")) {
+              return "tauri";
+            }
+            return "vendor";
+          }
+          if (id.includes("/src/lib/hardwareArt")) {
+            return "hardware-art";
+          }
+        },
+      },
+    },
   },
 });
