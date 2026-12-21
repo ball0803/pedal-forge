@@ -1757,8 +1757,9 @@ pub fn render(project: &Project, w: usize, h: usize, view_3d: bool) -> (Vec<u8>,
     (rgba, cam)
 }
 
-/// Like `render`, but also returns the per-pixel depth buffer (mm along the view)
-/// so the UI can hide labels that sit behind geometry in the 3/4 preview.
+/// Like `render`, but also returns the per-pixel depth buffer (mm along the
+/// view, +∞ where nothing was drawn) so the UI can hide labels that sit behind
+/// geometry in the 3/4 preview.
 pub fn render_ex(project: &Project, w: usize, h: usize, view_3d: bool) -> (Vec<u8>, PreviewCam, Vec<f32>) {
     let cam = make_cam(project, view_3d);
     render_with_cam(project, w, h, cam)
@@ -1776,30 +1777,223 @@ pub fn render_ex_orbit(
     let cam = make_cam_orbit_ex(project, view_3d, yaw_deg, pitch_deg, orthographic);
     render_with_cam(project, w, h, cam)
 }
-fn render_with_cam(project: &Project, w: usize, h: usize, cam: PreviewCam) -> (Vec<u8>, PreviewCam, Vec<f32>) {
-    let scene = build_scene(project);
-    let cam_pos = cam.cam_pos();
+/// Screen-space triangle prepared for the scan-conversion pass.
+#[derive(Clone, Copy)]
+struct ProjTri {
+    /// Index into `Scene::tris`.
+    tri: u32,
+    sx: [f32; 3],
+    sy: [f32; 3],
+    /// Depth values interpolated with the barycentric weights (mm or 1/d).
+    iz: [f32; 3],
+    inv_area: f32,
+    minx: usize,
+    maxx: usize,
+    miny: usize,
+    maxy: usize,
+}
 
-    // background: dark studio gradient
-    let mut fb = vec![0u8; w * h * 4];
-    for y in 0..h {
-        let t = y as f32 / (h.max(1) - 1) as f32;
-        let r = (22.0 + (10.0 - 22.0) * t) as u8;
-        let g = (26.0 + (12.0 - 26.0) * t) as u8;
-        let b = (34.0 + (18.0 - 34.0) * t) as u8;
+/// Conservative horizontal pixel span of a triangle on scanline `fy`.
+/// `edge` holds affine barycentric planes `[c, kx, ky]` in f64; it is used
+/// only for clipping, while the exact f32 barycentrics are evaluated per
+/// pixel so the result matches the reference rasterizer bit for bit.
+#[inline]
+fn row_span(edge: &[[f64; 3]; 3], minx: usize, maxx: usize, fy: f64) -> Option<(usize, usize)> {
+    const EPS: f64 = 1e-4;
+    let mut lo = minx as f64;
+    let mut hi = maxx as f64;
+    for e in edge {
+        // w = c + kx * fx >= -EPS
+        let rhs = -EPS - (e[0] + e[2] * fy);
+        let kx = e[1];
+        if kx.abs() < 1e-9 {
+            if rhs > 0.0 {
+                return None;
+            }
+        } else {
+            let bound = rhs / kx;
+            if kx > 0.0 {
+                if bound > lo {
+                    lo = bound;
+                }
+            } else if bound < hi {
+                hi = bound;
+            }
+        }
+    }
+    if lo > hi {
+        return None;
+    }
+    // Convert the fx interval to pixel indices and widen by one pixel on each
+    // side so f32 rounding can never drop a pixel the reference would accept.
+    let lo_px = ((lo - 0.5).floor() - 1.0).max(minx as f64) as usize;
+    let hi_px = ((hi - 0.5).ceil() + 1.0).min(maxx as f64) as usize;
+    if lo_px > hi_px {
+        None
+    } else {
+        Some((lo_px, hi_px))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_rows(
+    scene: &Scene,
+    scene_tris: &[Tri],
+    proj: &[ProjTri],
+    order: &[u32],
+    w: usize,
+    h: usize,
+    row_start: usize,
+    row_end: usize,
+    cam_pos: [f32; 3],
+    linear_depth: bool,
+    fb: &mut [u8],
+    zbuf: &mut [f32],
+) {
+    // Background: dark studio gradient (identical to the single-threaded fill).
+    let denom = h.max(1) - 1;
+    zbuf.fill(f32::INFINITY);
+    for r in 0..(row_end - row_start) {
+        let y = row_start + r;
+        let t = y as f32 / denom as f32;
+        let red = (22.0 + (10.0 - 22.0) * t) as u8;
+        let green = (26.0 + (12.0 - 26.0) * t) as u8;
+        let blue = (34.0 + (18.0 - 34.0) * t) as u8;
+        let off = r * w * 4;
         for x in 0..w {
-            let i = (y * w + x) * 4;
-            fb[i] = r;
-            fb[i + 1] = g;
-            fb[i + 2] = b;
+            let i = off + x * 4;
+            fb[i] = red;
+            fb[i + 1] = green;
+            fb[i + 2] = blue;
             fb[i + 3] = 255;
         }
     }
-    let mut zbuf = vec![f32::INFINITY; w * h];
 
-    let scale_s = 0.5 * w as f32;
-    let scale_t = 0.5 * h as f32;
+    for &pi in order {
+        let pt = &proj[pi as usize];
+        if pt.maxy < row_start || pt.miny >= row_end {
+            continue;
+        }
+        let tri = &scene_tris[pt.tri as usize];
+        let (x0, y0) = (pt.sx[0], pt.sy[0]);
+        let (x1, y1) = (pt.sx[1], pt.sy[1]);
+        let (x2, y2) = (pt.sx[2], pt.sy[2]);
+        let iz = pt.iz;
+        let inv_area = pt.inv_area;
+        let inv = inv_area as f64;
+        let (fx0, fy0) = (x0 as f64, y0 as f64);
+        let (fx1, fy1) = (x1 as f64, y1 as f64);
+        let (fx2, fy2) = (x2 as f64, y2 as f64);
+        let e0 = [
+            (fx1 * fy2 - fx2 * fy1) * inv,
+            (fy1 - fy2) * inv,
+            (fx2 - fx1) * inv,
+        ];
+        let e1 = [
+            (fx2 * fy0 - fx0 * fy2) * inv,
+            (fy2 - fy0) * inv,
+            (fx0 - fx2) * inv,
+        ];
+        let e2 = [1.0 - e0[0] - e1[0], -e0[1] - e1[1], -e0[2] - e1[2]];
+        let edge = [e0, e1, e2];
+        let y_lo = pt.miny.max(row_start);
+        let y_hi = pt.maxy.min(row_end - 1);
+        for py in y_lo..=y_hi {
+            let fy = py as f32 + 0.5;
+            let Some((lo_x, hi_x)) = row_span(&edge, pt.minx, pt.maxx, fy as f64) else {
+                continue;
+            };
+            let row_off = (py - row_start) * w;
+            for pxi in lo_x..=hi_x {
+                let fx = pxi as f32 + 0.5;
+                let w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv_area;
+                let w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    continue;
+                }
+                let (depth, bw) = if linear_depth {
+                    let depth = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
+                    if depth <= 0.0 {
+                        continue;
+                    }
+                    (depth, [w0, w1, w2])
+                } else {
+                    let invd = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
+                    if invd <= 0.0 {
+                        continue;
+                    }
+                    let depth = 1.0 / invd;
+                    (depth, [w0 * iz[0] * depth, w1 * iz[1] * depth, w2 * iz[2] * depth])
+                };
+                let idx = row_off + pxi;
+                if depth >= zbuf[idx] {
+                    continue;
+                }
+                zbuf[idx] = depth;
+                let pos = [
+                    bw[0] * tri.p[0][0] + bw[1] * tri.p[1][0] + bw[2] * tri.p[2][0],
+                    bw[0] * tri.p[0][1] + bw[1] * tri.p[1][1] + bw[2] * tri.p[2][1],
+                    bw[0] * tri.p[0][2] + bw[1] * tri.p[1][2] + bw[2] * tri.p[2][2],
+                ];
+                let n = [
+                    bw[0] * tri.n[0][0] + bw[1] * tri.n[1][0] + bw[2] * tri.n[2][0],
+                    bw[0] * tri.n[0][1] + bw[1] * tri.n[1][1] + bw[2] * tri.n[2][1],
+                    bw[0] * tri.n[0][2] + bw[1] * tri.n[1][2] + bw[2] * tri.n[2][2],
+                ];
+                let uv = [
+                    bw[0] * tri.uv[0][0] + bw[1] * tri.uv[1][0] + bw[2] * tri.uv[2][0],
+                    bw[0] * tri.uv[0][1] + bw[1] * tri.uv[1][1] + bw[2] * tri.uv[2][1],
+                ];
+                let c = shade(scene, tri.mat, pos, n, cam_pos, uv);
+                let i = idx * 4;
+                fb[i] = tonemap(c[0]);
+                fb[i + 1] = tonemap(c[1]);
+                fb[i + 2] = tonemap(c[2]);
+                fb[i + 3] = 255;
+            }
+        }
+    }
+}
+
+fn render_with_cam(project: &Project, w: usize, h: usize, cam: PreviewCam) -> (Vec<u8>, PreviewCam, Vec<f32>) {
+    let mut fb = Vec::new();
+    let mut zbuf = Vec::new();
+    render_cam_into(project, w, h, cam.clone(), &mut fb, &mut zbuf);
+    (fb, cam, zbuf)
+}
+
+/// Like `render_ex_orbit`, but reuses caller-owned buffers so repeated preview
+/// frames do not allocate and page-fault several megabytes each time.
+/// `fb` receives RGBA8 pixels, `zbuf` the per-pixel depth buffer (+∞ = background).
+pub(crate) fn render_ex_orbit_into(
+    project: &Project,
+    w: usize,
+    h: usize,
+    view_3d: bool,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    orthographic: bool,
+    fb: &mut Vec<u8>,
+    zbuf: &mut Vec<f32>,
+) -> PreviewCam {
+    let cam = make_cam_orbit_ex(project, view_3d, yaw_deg, pitch_deg, orthographic);
+    render_cam_into(project, w, h, cam.clone(), fb, zbuf);
+    cam
+}
+
+fn render_cam_into(
+    project: &Project,
+    w: usize,
+    h: usize,
+    cam: PreviewCam,
+    fb_out: &mut Vec<u8>,
+    zbuf_out: &mut Vec<f32>,
+) {
+    let scene = build_scene(project);
+    let cam_pos = cam.cam_pos();
     let linear_depth = cam.top || cam.ortho;
+
     let px = |cx: f32, cy: f32, cz: f32| -> ([f32; 3], f32) {
         if cam.top {
             let sx = (0.5 + cx * cam.ppm / 1024.0) * w as f32;
@@ -1822,9 +2016,10 @@ fn render_with_cam(project: &Project, w: usize, h: usize, cam: PreviewCam) -> (V
             }
         }
     };
-    let _ = (scale_s, scale_t);
 
-    for tri in &scene.tris {
+    // Project every triangle once; the per-band raster threads share this list.
+    let mut proj: Vec<ProjTri> = Vec::with_capacity(scene.tris.len());
+    for (ti, tri) in scene.tris.iter().enumerate() {
         let (sp0, iz0) = px(tri.p[0][0], tri.p[0][1], tri.p[0][2]);
         let (sp1, iz1) = px(tri.p[1][0], tri.p[1][1], tri.p[1][2]);
         let (sp2, iz2) = px(tri.p[2][0], tri.p[2][1], tri.p[2][2]);
@@ -1848,63 +2043,124 @@ fn render_with_cam(project: &Project, w: usize, h: usize, cam: PreviewCam) -> (V
             continue;
         }
         let inv_area = 1.0 / area;
-        for py in miny..=maxy {
-            let fy = py as f32 + 0.5;
-            for pxi in minx..=maxx {
-                let fx = pxi as f32 + 0.5;
-                let w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv_area;
-                let w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv_area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                    continue;
-                }
-                let (depth, bw) = if linear_depth {
-                    let depth = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
-                    if depth <= 0.0 {
-                        continue;
-                    }
-                    (depth, [w0, w1, w2])
-                } else {
-                    let invd = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
-                    if invd <= 0.0 {
-                        continue;
-                    }
-                    let depth = 1.0 / invd;
-                    (depth, [w0 * iz[0] * depth, w1 * iz[1] * depth, w2 * iz[2] * depth])
-                };
-                let idx = py * w + pxi;
-                if depth >= zbuf[idx] {
-                    continue;
-                }
-                zbuf[idx] = depth;
-                let pos = [
-                    bw[0] * tri.p[0][0] + bw[1] * tri.p[1][0] + bw[2] * tri.p[2][0],
-                    bw[0] * tri.p[0][1] + bw[1] * tri.p[1][1] + bw[2] * tri.p[2][1],
-                    bw[0] * tri.p[0][2] + bw[1] * tri.p[1][2] + bw[2] * tri.p[2][2],
-                ];
-                let n = [
-                    bw[0] * tri.n[0][0] + bw[1] * tri.n[1][0] + bw[2] * tri.n[2][0],
-                    bw[0] * tri.n[0][1] + bw[1] * tri.n[1][1] + bw[2] * tri.n[2][1],
-                    bw[0] * tri.n[0][2] + bw[1] * tri.n[1][2] + bw[2] * tri.n[2][2],
-                ];
-                let uv = [
-                    bw[0] * tri.uv[0][0] + bw[1] * tri.uv[1][0] + bw[2] * tri.uv[2][0],
-                    bw[0] * tri.uv[0][1] + bw[1] * tri.uv[1][1] + bw[2] * tri.uv[2][1],
-                ];
-                let c = shade(&scene, tri.mat, pos, n, cam_pos, uv);
-                let i = idx * 4;
-                fb[i] = tonemap(c[0]);
-                fb[i + 1] = tonemap(c[1]);
-                fb[i + 2] = tonemap(c[2]);
-                fb[i + 3] = 255;
-            }
-        }
+        proj.push(ProjTri {
+            tri: ti as u32,
+            sx: [x0, x1, x2],
+            sy: [y0, y1, y2],
+            iz,
+            inv_area,
+            minx,
+            maxx,
+            miny,
+            maxy,
+        });
     }
-    let depth = zbuf
-        .into_iter()
-        .map(|d| if d.is_finite() { d } else { 0.0 })
-        .collect();
-    (fb, cam, depth)
+
+    // Draw nearest triangles first so occluded surfaces are rejected by the
+    // depth test before they are interpolated and shaded.
+    let mut order: Vec<u32> = (0..proj.len() as u32).collect();
+    if proj.len() > 1 {
+        let key = |pt: &ProjTri| -> f32 {
+            if linear_depth {
+                pt.iz[0].min(pt.iz[1]).min(pt.iz[2])
+            } else {
+                -(pt.iz[0].max(pt.iz[1]).max(pt.iz[2]))
+            }
+        };
+        let keys: Vec<f32> = proj.iter().map(key).collect();
+        order.sort_by(|&a, &b| keys[a as usize].total_cmp(&keys[b as usize]));
+    }
+
+    fb_out.resize(w * h * 4, 0);
+    zbuf_out.resize(w * h, f32::INFINITY);
+    let fb: &mut [u8] = fb_out.as_mut_slice();
+    let zbuf: &mut [f32] = zbuf_out.as_mut_slice();
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(12)
+        .min(h);
+    if threads <= 1 || proj.is_empty() {
+        raster_rows(
+            &scene,
+            &scene.tris,
+            &proj,
+            &order,
+            w,
+            h,
+            0,
+            h,
+            cam_pos,
+            linear_depth,
+            fb,
+            zbuf,
+        );
+    } else {
+        // Horizontal stripes claimed dynamically by the workers, so rows with
+        // heavy hardware geometry do not leave other workers idle.
+        let target = threads * 4;
+        let rows_per_stripe = (h.div_ceil(target)).max(4);
+        let stripe_count = h.div_ceil(rows_per_stripe);
+        let next_stripe = std::sync::atomic::AtomicUsize::new(0);
+
+        // Stripe row ranges are disjoint and each stripe is claimed once, so
+        // workers can write directly into the shared framebuffer/depth slices.
+        struct SharedPtr<T>(*mut T);
+        unsafe impl<T> Send for SharedPtr<T> {}
+        unsafe impl<T> Sync for SharedPtr<T> {}
+        let fb_ptr = SharedPtr(fb.as_mut_ptr());
+        let z_ptr = SharedPtr(zbuf.as_mut_ptr());
+
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                let next_ref = &next_stripe;
+                let fb_ref = &fb_ptr;
+                let z_ref = &z_ptr;
+                let scene_ref = &scene;
+                let proj_ref = &proj;
+                let order_ref = &order;
+                scope.spawn(move || loop {
+                    let stripe = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if stripe >= stripe_count {
+                        break;
+                    }
+                    let row_start = stripe * rows_per_stripe;
+                    let rows = rows_per_stripe.min(h - row_start);
+                    let row_end = row_start + rows;
+                    // SAFETY: stripe indices are claimed atomically and each
+                    // stripe owns a disjoint row range of both buffers.
+                    let (fb_slice, z_slice) = unsafe {
+                        (
+                            std::slice::from_raw_parts_mut(
+                                fb_ref.0.add(row_start * w * 4),
+                                rows * w * 4,
+                            ),
+                            std::slice::from_raw_parts_mut(
+                                z_ref.0.add(row_start * w),
+                                rows * w,
+                            ),
+                        )
+                    };
+                    raster_rows(
+                        scene_ref,
+                        &scene_ref.tris,
+                        proj_ref,
+                        order_ref,
+                        w,
+                        h,
+                        row_start,
+                        row_end,
+                        cam_pos,
+                        linear_depth,
+                        fb_slice,
+                        z_slice,
+                    );
+                });
+            }
+        });
+    }
+
 }
 
 #[cfg(test)]

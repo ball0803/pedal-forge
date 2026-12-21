@@ -3,6 +3,7 @@
 //! Wire format (shared by the Tauri command and the browser dev bridge):
 //! `[u32 LE meta_len][meta JSON UTF-8][RGBA8 pixels]`.
 
+use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -266,6 +267,10 @@ fn build_assets(project: &Project, cam: &raster::PreviewCam, depth: &[f32], w: u
     out
 }
 
+/// Reusable frame buffers for the preview path. Previews are single-flight in
+/// the application; concurrent callers simply take turns on the lock.
+static PREVIEW_SCRATCH: Mutex<(Vec<u8>, Vec<f32>)> = Mutex::new((Vec::new(), Vec::new()));
+
 /// Renders the preview and returns the binary payload expected by the interface.
 pub fn render_preview(request: &RenderRequest) -> Result<Vec<u8>, String> {
     let (w, h) = preview_dimensions(request.width);
@@ -273,7 +278,9 @@ pub fn render_preview(request: &RenderRequest) -> Result<Vec<u8>, String> {
     let (default_yaw, default_pitch) = raster::default_orbit();
     let yaw = request.yaw.filter(|value| value.is_finite()).unwrap_or(default_yaw);
     let pitch = request.pitch.filter(|value| value.is_finite()).unwrap_or(default_pitch);
-    let (rgba, cam, depth) = raster::render_ex_orbit(
+    let mut scratch = PREVIEW_SCRATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (fb, zbuf) = &mut *scratch;
+    let cam = raster::render_ex_orbit_into(
         &request.project,
         w,
         h,
@@ -281,7 +288,11 @@ pub fn render_preview(request: &RenderRequest) -> Result<Vec<u8>, String> {
         yaw,
         pitch,
         request.orthographic,
+        fb,
+        zbuf,
     );
+    let rgba: &[u8] = fb.as_slice();
+    let depth: &[f32] = zbuf.as_slice();
     let render_ms = ((t0.elapsed().as_secs_f32() * 1000.0) * 10.0).round() / 10.0;
     if !render_ms.is_finite() {
         return Err("Preview render time was not finite".into());
@@ -295,8 +306,8 @@ pub fn render_preview(request: &RenderRequest) -> Result<Vec<u8>, String> {
         ));
     }
 
-    let labels = build_labels(&request.project, &cam, &depth, w, h);
-    let assets = build_assets(&request.project, &cam, &depth, w, h);
+    let labels = build_labels(&request.project, &cam, depth, w, h);
+    let assets = build_assets(&request.project, &cam, depth, w, h);
     let camera = if cam.top {
         None
     } else {
@@ -327,7 +338,7 @@ pub fn render_preview(request: &RenderRequest) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(4 + meta_json.len() + rgba.len());
     out.extend_from_slice(&meta_len.to_le_bytes());
     out.extend_from_slice(&meta_json);
-    out.extend_from_slice(&rgba);
+    out.extend_from_slice(rgba);
     Ok(out)
 }
 
