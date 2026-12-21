@@ -1,0 +1,1733 @@
+//! Low-cost real-time preview renderer for the GUI.
+//!
+//! This is NOT the final renderer. It is a small CPU triangle rasterizer with a
+//! z-buffer, smooth normals and an analytic studio shader, so the app can show an
+//! accurate 3D view of the pedal in milliseconds while editing. Final asset
+//! renders are path traced with Cycles (see `cycles.rs`).
+
+use std::sync::Arc;
+
+use crate::art::{self, DecodedArt};
+use crate::components::{self, CompRole};
+use crate::model::{
+    srgb_to_linear, ArtFit, EnclosureMaterial, Finish, LightKind, Part, PartKind, Project,
+};
+use crate::cycles::px_per_mm;
+
+#[derive(Clone, Copy)]
+pub struct Mat {
+    pub base: [f32; 3], // linear rgb
+    pub metallic: f32,
+    pub rough: f32,
+    pub emissive: Option<([f32; 3], f32)>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Tri {
+    pub p: [[f32; 3]; 3],
+    pub n: [[f32; 3]; 3],
+    /// Planar texture coordinates (u right, v down) for the enclosure artwork.
+    pub uv: [[f32; 2]; 3],
+    pub mat: u16,
+}
+
+/// The imported enclosure artwork plus the transform that maps top-face UVs
+/// into the PNG's pixel grid. The texture is sampled for `mat` only.
+#[derive(Clone)]
+pub struct ArtLayer {
+    pub mat: u16,
+    pub tex: Arc<DecodedArt>,
+    pub face_w: f32,
+    pub face_d: f32,
+    pub fit: ArtFit,
+    pub rotation: u16,
+}
+
+impl ArtLayer {
+    fn sample(&self, face_uv: [f32; 2]) -> Option<([f32; 3], f32)> {
+        let uv = art::image_uv(
+            face_uv[0],
+            face_uv[1],
+            self.face_w,
+            self.face_d,
+            self.tex.width as f32,
+            self.tex.height as f32,
+            self.fit,
+            self.rotation,
+        );
+        let (u, v) = (uv[0], uv[1]);
+        let eps = 1e-4;
+        if !(-eps..=1.0 + eps).contains(&u) || !(-eps..=1.0 + eps).contains(&v) {
+            return None;
+        }
+        let u = u.clamp(0.0, 1.0);
+        let v = v.clamp(0.0, 1.0);
+        let tex = &self.tex;
+        let w = tex.width as f32;
+        let h = tex.height as f32;
+        let x = u * w - 0.5;
+        let y = v * h - 0.5;
+        let x0 = x.floor() as i32;
+        let y0 = y.floor() as i32;
+        let tx = x - x0 as f32;
+        let ty = y - y0 as f32;
+        let max_x = tex.width as i32 - 1;
+        let max_y = tex.height as i32 - 1;
+        let texel = |xi: i32, yi: i32| -> [f32; 4] {
+            let px = xi.clamp(0, max_x) as usize;
+            let py = yi.clamp(0, max_y) as usize;
+            let i = (py * tex.width as usize + px) * 4;
+            [
+                tex.rgba[i] as f32 / 255.0,
+                tex.rgba[i + 1] as f32 / 255.0,
+                tex.rgba[i + 2] as f32 / 255.0,
+                tex.rgba[i + 3] as f32 / 255.0,
+            ]
+        };
+        let c00 = texel(x0, y0);
+        let c10 = texel(x0 + 1, y0);
+        let c01 = texel(x0, y0 + 1);
+        let c11 = texel(x0 + 1, y0 + 1);
+        let mut out = [0.0f32; 4];
+        for k in 0..4 {
+            let top = c00[k] + (c10[k] - c00[k]) * tx;
+            let bottom = c01[k] + (c11[k] - c01[k]) * tx;
+            out[k] = top + (bottom - top) * ty;
+        }
+        let lin = srgb_to_linear([out[0], out[1], out[2]]);
+        Some((lin, out[3]))
+    }
+}
+
+/// A scene light prepared for the analytic preview shader.
+#[derive(Clone, Copy)]
+pub struct PreviewLight {
+    pub kind: LightKind,
+    pub pos: [f32; 3],
+    /// Unit emission direction.
+    pub dir: [f32; 3],
+    /// Linear RGB.
+    pub color: [f32; 3],
+    pub power: f32,
+    /// Cosine of the outer spot cone half-angle.
+    pub spot_cos: f32,
+    /// Cosine of the inner spot cone half-angle.
+    pub spot_inner_cos: f32,
+}
+
+#[derive(Clone)]
+pub struct Scene {
+    pub tris: Vec<Tri>,
+    pub mats: Vec<Mat>,
+    pub art: Option<ArtLayer>,
+    pub lights: Vec<PreviewLight>,
+}
+
+impl Scene {
+    fn new() -> Self {
+        Scene { tris: Vec::with_capacity(32_000), mats: Vec::new(), art: None, lights: Vec::new() }
+    }
+
+    fn mat(&mut self, m: Mat) -> u16 {
+        self.mats.push(m);
+        (self.mats.len() - 1) as u16
+    }
+
+    fn tri_flat(&mut self, a: [f32; 3], b: [f32; 3], c: [f32; 3], mat: u16) {
+        let n = cross(sub(b, a), sub(c, a));
+        let l = len(n);
+        if l < 1e-9 {
+            return;
+        }
+        let n = scale(n, 1.0 / l);
+        self.tris.push(Tri { p: [a, b, c], n: [n, n, n], uv: [[0.0; 2]; 3], mat });
+    }
+
+    /// Flat-shaded triangle with per-corner planar UVs (enclosure artwork wrap).
+    fn tri_flat_uv(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        c: [f32; 3],
+        ua: [f32; 2],
+        ub: [f32; 2],
+        uc: [f32; 2],
+        mat: u16,
+    ) {
+        let n = cross(sub(b, a), sub(c, a));
+        let l = len(n);
+        if l < 1e-9 {
+            return;
+        }
+        let n = scale(n, 1.0 / l);
+        self.tris.push(Tri { p: [a, b, c], n: [n, n, n], uv: [ua, ub, uc], mat });
+    }
+
+    fn tri_smooth(&mut self, p: [[f32; 3]; 3], n: [[f32; 3]; 3], mat: u16) {
+        self.tris.push(Tri { p, n, uv: [[0.0; 2]; 3], mat });
+    }
+
+    fn quad_flat(&mut self, a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3], mat: u16) {
+        self.tri_flat(a, b, c, mat);
+        self.tri_flat(a, c, d, mat);
+    }
+
+    /// Cylinder with base centre `base`, extending `len` along `w` (mutually perpendicular `u`, `v`, `w`).
+    fn cyl_basis(
+        &mut self,
+        base: [f32; 3],
+        u: [f32; 3],
+        v: [f32; 3],
+        w: [f32; 3],
+        radius: f32,
+        len: f32,
+        segs: usize,
+        mat: u16,
+        smooth: bool,
+    ) {
+        let ring = |off: f32, i: usize| -> [f32; 3] {
+            let a = std::f32::consts::TAU * i as f32 / segs as f32;
+            let (c, s) = (a.cos(), a.sin());
+            add(
+                add(base, scale(w, off)),
+                add(scale(u, radius * c), scale(v, radius * s)),
+            )
+        };
+        let nrm = |i: usize| -> [f32; 3] {
+            let a = std::f32::consts::TAU * i as f32 / segs as f32;
+            let (c, s) = (a.cos(), a.sin());
+            add(scale(u, c), scale(v, s))
+        };
+        for i in 0..segs {
+            let j = (i + 1) % segs;
+            let b0 = ring(0.0, i);
+            let b1 = ring(0.0, j);
+            let t0 = ring(len, i);
+            let t1 = ring(len, j);
+            if smooth {
+                let (n0, n1) = (nrm(i), nrm(j));
+                self.tri_smooth([b0, b1, t1], [n0, n1, n1], mat);
+                self.tri_smooth([b0, t1, t0], [n0, n1, n0], mat);
+            } else {
+                self.quad_flat(b0, b1, t1, t0, mat);
+            }
+            // caps
+            let n0 = scale(w, -1.0);
+            let n1 = w;
+            self.tri_smooth([add(base, scale(w, 0.0)), b0, b1], [n0, n0, n0], mat);
+            self.tri_smooth(
+                [add(base, scale(w, len)), t0, t1],
+                [n1, n1, n1],
+                mat,
+            );
+        }
+    }
+
+    /// Cylinder with base centre `base`, extending `len` along `axis` (0=x,1=y,2=z).
+    fn cyl(
+        &mut self,
+        base: [f32; 3],
+        axis: u8,
+        radius: f32,
+        len: f32,
+        segs: usize,
+        mat: u16,
+        smooth: bool,
+    ) {
+        let (u, v, w) = axis_basis(axis);
+        self.cyl_basis(base, u, v, w, radius, len, segs, mat, smooth);
+    }
+
+    /// Cylinder along ±X: `dir = +1` extends towards +X, `dir = -1` towards -X.
+    fn cyl_x(
+        &mut self,
+        base: [f32; 3],
+        dir: f32,
+        radius: f32,
+        len: f32,
+        segs: usize,
+        mat: u16,
+        smooth: bool,
+    ) {
+        self.cyl_basis(
+            base,
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [dir, 0.0, 0.0],
+            radius,
+            len,
+            segs,
+            mat,
+            smooth,
+        );
+    }
+
+    /// Disc facing along +axis at the plane offset `off`.
+    fn disc(&mut self, base: [f32; 3], axis: u8, off: f32, radius: f32, segs: usize, mat: u16) {
+        let (u, v, w) = axis_basis(axis);
+        let c = add(base, scale(w, off));
+        for i in 0..segs {
+            let a0 = std::f32::consts::TAU * i as f32 / segs as f32;
+            let a1 = std::f32::consts::TAU * (i + 1) as f32 / segs as f32;
+            let p0 = add(c, add(scale(u, radius * a0.cos()), scale(v, radius * a0.sin())));
+            let p1 = add(c, add(scale(u, radius * a1.cos()), scale(v, radius * a1.sin())));
+            let n = w;
+            self.tri_smooth([c, p0, p1], [n, n, n], mat);
+        }
+    }
+
+    fn sphere(&mut self, center: [f32; 3], r: f32, y_scale: f32, u_seg: usize, v_seg: usize, mat: u16) {
+        let point = |i: usize, j: usize| -> ([f32; 3], [f32; 3]) {
+            let th = std::f32::consts::TAU * i as f32 / u_seg as f32;
+            let ph = std::f32::consts::PI * j as f32 / v_seg as f32;
+            let (st, ct) = (th.sin(), th.cos());
+            let (sp, cp) = (ph.sin(), ph.cos());
+            let n = [sp * ct, cp, sp * st];
+            (add(center, [n[0] * r, n[1] * r * y_scale, n[2] * r]), n)
+        };
+        for j in 0..v_seg {
+            for i in 0..u_seg {
+                let (p00, n00) = point(i, j);
+                let (p10, n10) = point(i + 1, j);
+                let (p01, n01) = point(i, j + 1);
+                let (p11, n11) = point(i + 1, j + 1);
+                if j + 1 < v_seg {
+                    self.tri_smooth([p00, p10, p11], [n00, n10, n11], mat);
+                }
+                if j > 0 {
+                    self.tri_smooth([p00, p11, p01], [n00, n11, n01], mat);
+                }
+            }
+        }
+    }
+}
+
+fn axis_basis(axis: u8) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    match axis {
+        0 => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        2 => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        _ => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+    }
+}
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: [f32; 3], s: f32) -> [f32; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn len(a: [f32; 3]) -> f32 {
+    dot(a, a).sqrt()
+}
+fn norm(a: [f32; 3]) -> [f32; 3] {
+    let l = len(a);
+    if l < 1e-9 {
+        [0.0, 1.0, 0.0]
+    } else {
+        scale(a, 1.0 / l)
+    }
+}
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn rounded_rect(hw: f32, hd: f32, r: f32, seg: usize) -> Vec<(f32, f32)> {
+    let r = r.min(hw).min(hd);
+    let corners = [
+        (hw - r, hd - r, 0.0_f32),
+        (-(hw - r), hd - r, 90.0),
+        (-(hw - r), -(hd - r), 180.0),
+        (hw - r, -(hd - r), 270.0),
+    ];
+    let mut pts = Vec::new();
+    for (cx, cz, start) in corners {
+        for i in 0..=seg {
+            let a = (start + 90.0 * i as f32 / seg as f32).to_radians();
+            pts.push((cx + r * a.cos(), cz + r * a.sin()));
+        }
+    }
+    pts
+}
+
+/// Rounded prism with an optional planar UV projection over `uv_face`
+/// (full enclosure width × depth, in mm). Top, bottom and side faces can use
+/// different materials so the artwork covers the face (and sides when wrapped)
+/// while the underside keeps the plain enclosure material.
+fn rounded_prism(
+    scene: &mut Scene,
+    w: f32,
+    d: f32,
+    thickness: f32,
+    corner: f32,
+    z0: f32,
+    top_mat: u16,
+    bottom_mat: u16,
+    side_mat: u16,
+    uv_face: Option<(f32, f32)>,
+) {
+    let pts = rounded_rect(w * 0.5, d * 0.5, corner, 5);
+    let n = pts.len();
+    let top = z0 + thickness;
+    // top and bottom faces: triangle fans from the centre (convex)
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        if let Some((fw, fd)) = uv_face {
+            let uc = [0.5, 0.5];
+            let ua = [a.0 / fw + 0.5, a.1 / fd + 0.5];
+            let ub = [b.0 / fw + 0.5, b.1 / fd + 0.5];
+            scene.tri_flat_uv([0.0, top, 0.0], [a.0, top, a.1], [b.0, top, b.1], uc, ua, ub, top_mat);
+            scene.tri_flat_uv([0.0, z0, 0.0], [b.0, z0, b.1], [a.0, z0, a.1], uc, ub, ua, bottom_mat);
+        } else {
+            scene.tri_flat([0.0, top, 0.0], [a.0, top, a.1], [b.0, top, b.1], top_mat);
+            scene.tri_flat([0.0, z0, 0.0], [b.0, z0, b.1], [a.0, z0, a.1], bottom_mat);
+        }
+    }
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        if let Some((fw, fd)) = uv_face {
+            // Side walls share the top-face planar UV at the perimeter, so the
+            // artwork's edge pixels bleed straight down the wall.
+            let ua = [a.0 / fw + 0.5, a.1 / fd + 0.5];
+            let ub = [b.0 / fw + 0.5, b.1 / fd + 0.5];
+            scene.tri_flat_uv(
+                [a.0, z0, a.1],
+                [b.0, z0, b.1],
+                [b.0, top, b.1],
+                ua,
+                ub,
+                ub,
+                side_mat,
+            );
+            scene.tri_flat_uv(
+                [a.0, z0, a.1],
+                [b.0, top, b.1],
+                [a.0, top, a.1],
+                ua,
+                ub,
+                ua,
+                side_mat,
+            );
+        } else {
+            scene.quad_flat(
+                [a.0, z0, a.1],
+                [b.0, z0, b.1],
+                [b.0, top, b.1],
+                [a.0, top, a.1],
+                side_mat,
+            );
+        }
+    }
+}
+
+fn torus_y(scene: &mut Scene, center: [f32; 3], major: f32, minor: f32, seg_major: usize, seg_minor: usize, mat: u16) {
+    let point = |i: usize, j: usize| -> ([f32; 3], [f32; 3]) {
+        let a = std::f32::consts::TAU * i as f32 / seg_major as f32;
+        let b = std::f32::consts::TAU * j as f32 / seg_minor as f32;
+        let r = major + minor * b.cos();
+        let nx = a.cos() * b.cos();
+        let ny = b.sin();
+        let nz = a.sin() * b.cos();
+        let p = [center[0] + r * a.cos(), center[1] + minor * b.sin(), center[2] + r * a.sin()];
+        (p, norm([nx, ny, nz]))
+    };
+    for i in 0..seg_major {
+        for j in 0..seg_minor {
+            let (p00, n00) = point(i, j);
+            let (p10, n10) = point(i + 1, j);
+            let (p01, n01) = point(i, j + 1);
+            let (p11, n11) = point(i + 1, j + 1);
+            scene.tri_smooth([p00, p10, p11], [n00, n10, n11], mat);
+            scene.tri_smooth([p00, p11, p01], [n00, n11, n01], mat);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- materials
+
+fn hardware_mat(scene: &mut Scene, finish: Finish) -> u16 {
+    let m = match finish {
+        Finish::Brass => Mat {
+            base: srgb_to_linear([0.82, 0.64, 0.34]),
+            metallic: 1.0,
+            rough: 0.22,
+            emissive: None,
+        },
+        Finish::Nickel => Mat {
+            base: srgb_to_linear([0.86, 0.87, 0.88]),
+            metallic: 1.0,
+            rough: 0.12,
+            emissive: None,
+        },
+        Finish::BlackOxide => Mat {
+            base: srgb_to_linear([0.09, 0.09, 0.10]),
+            metallic: 0.9,
+            rough: 0.36,
+            emissive: None,
+        },
+    };
+    scene.mat(m)
+}
+
+fn enc_material(material: EnclosureMaterial, color: [f32; 3]) -> Mat {
+    let base = srgb_to_linear(color);
+    match material {
+        EnclosureMaterial::Powder => Mat { base, metallic: 0.08, rough: 0.48, emissive: None },
+        EnclosureMaterial::Brushed => Mat {
+            base: srgb_to_linear([0.66, 0.67, 0.69]),
+            metallic: 1.0,
+            rough: 0.3,
+            emissive: None,
+        },
+        EnclosureMaterial::DarkSteel => Mat {
+            base: srgb_to_linear([0.28, 0.28, 0.29]),
+            metallic: 1.0,
+            rough: 0.45,
+            emissive: None,
+        },
+        EnclosureMaterial::Cream => Mat { base, metallic: 0.0, rough: 0.42, emissive: None },
+        EnclosureMaterial::Gloss => Mat { base, metallic: 0.0, rough: 0.16, emissive: None },
+        EnclosureMaterial::Rubber => Mat { base, metallic: 0.0, rough: 0.85, emissive: None },
+    }
+}
+
+// ----------------------------------------------------------------------------- geometry build
+
+fn build_enclosure(scene: &mut Scene, project: &Project) {
+    let enc = &project.enclosure;
+    let (w, d, h, corner) = (enc.w, enc.d, enc.h, enc.corner);
+    let base = enc_material(enc.material, enc.color);
+    let base_mat = scene.mat(base);
+    let (top_mat, side_mat, uv_face) = match enc
+        .art
+        .as_ref()
+        .and_then(|art_cfg| art::load(&art_cfg.file).map(|tex| (art_cfg.clone(), tex)))
+    {
+        Some((art_cfg, tex)) => {
+            let art_mat = scene.mat(base);
+            scene.art = Some(ArtLayer {
+                mat: art_mat,
+                tex,
+                face_w: w,
+                face_d: d,
+                fit: art_cfg.fit,
+                rotation: art_cfg.rotation,
+            });
+            (
+                art_mat,
+                if art_cfg.wrap_sides { art_mat } else { base_mat },
+                Some((w, d)),
+            )
+        }
+        None => (base_mat, base_mat, None),
+    };
+    let seam_mat = scene.mat(Mat {
+        base: srgb_to_linear([0.03, 0.03, 0.035]),
+        metallic: 0.0,
+        rough: 0.8,
+        emissive: None,
+    });
+    let screw_mat = scene.mat(Mat {
+        base: srgb_to_linear([0.55, 0.55, 0.56]),
+        metallic: 1.0,
+        rough: 0.28,
+        emissive: None,
+    });
+    let socket_mat = scene.mat(Mat {
+        base: srgb_to_linear([0.02, 0.02, 0.022]),
+        metallic: 0.3,
+        rough: 0.6,
+        emissive: None,
+    });
+    let seam_y = h * 0.70;
+    let gap = 0.9;
+    rounded_prism(
+        scene,
+        w,
+        d,
+        seam_y,
+        corner,
+        0.0,
+        top_mat,
+        base_mat,
+        side_mat,
+        uv_face,
+    );
+    rounded_prism(
+        scene,
+        w,
+        d,
+        h - seam_y - gap,
+        corner,
+        seam_y + gap,
+        top_mat,
+        base_mat,
+        side_mat,
+        uv_face,
+    );
+    rounded_prism(
+        scene,
+        w - 0.8,
+        d - 0.8,
+        gap + 0.5,
+        (corner - 0.4).max(0.3),
+        seam_y - 0.15,
+        seam_mat,
+        seam_mat,
+        seam_mat,
+        None,
+    );
+    if enc.screws {
+        let ix = (w * 0.5 - (corner + 2.6)).max(2.0);
+        let iz = (d * 0.5 - (corner + 2.6)).max(2.0);
+        for sx in [-1.0f32, 1.0] {
+            for sz in [-1.0f32, 1.0] {
+                let base = [sx * ix, h - 0.3, sz * iz];
+                scene.cyl(base, 1, 2.35, 1.1, 24, screw_mat, false);
+                scene.cyl([sx * ix, h + 0.78, sz * iz], 1, 1.25, 0.1, 6, socket_mat, false);
+            }
+        }
+    }
+}
+
+fn rot_y(p: [f32; 3], theta: f32) -> [f32; 3] {
+    // rotation about the vertical axis matching the Cycles/Blender knob spin
+    let (s, c) = theta.sin_cos();
+    [c * p[0] + s * p[2], p[1], -s * p[0] + c * p[2]]
+}
+
+fn build_knob(scene: &mut Scene, p: &Part, top: f32) {
+    let r = p.size * 0.5;
+    let height = (r * 1.38).max(6.0);
+    let style = p.style;
+    let color = p.color;
+    let cap_col = [
+        (color[0] * 1.18 + 0.05).min(1.0),
+        (color[1] * 1.18 + 0.05).min(1.0),
+        (color[2] * 1.18 + 0.05).min(1.0),
+    ];
+    let body_mat = scene.mat(Mat {
+        base: srgb_to_linear(color),
+        metallic: p.color_metallic.clamp(0.0, 1.0),
+        rough: p.color_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    });
+    let cap_mat = scene.mat(Mat {
+        base: srgb_to_linear(cap_col),
+        metallic: p.color_metallic.clamp(0.0, 1.0),
+        rough: p.color_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    });
+    let ptr_mat = scene.mat(Mat {
+        base: srgb_to_linear(p.aux_color),
+        metallic: p.aux_metallic.clamp(0.0, 1.0),
+        rough: p.aux_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    });
+
+    let theta = (135.0 - 270.0 * p.value.clamp(0.0, 1.0)).to_radians();
+    let base = [p.x, top - 0.3, p.z];
+    let xf = |v: [f32; 3]| -> [f32; 3] { add(base, rot_y(v, theta)) };
+
+    let seg = 64usize;
+    let flutes = match style {
+        0 => 22,
+        1 => 20,
+        _ => 0,
+    };
+    let depth = match style {
+        0 => r * 2.0 * 0.028,
+        1 => r * 2.0 * 0.024,
+        _ => 0.0,
+    };
+    let rings: [(f32, f32); 10] = [
+        (0.0, 1.0),
+        (0.08, 1.0),
+        (0.16, 1.0),
+        (0.76, 1.0),
+        (0.86, 0.975),
+        (0.92, 0.93),
+        (0.955, 0.86),
+        (0.975, 0.72),
+        (0.985, 0.5),
+        (0.99, 0.2),
+    ];
+    // precompute vertices + normals (approx radial normal) per ring
+    let mut verts: Vec<Vec<([f32; 3], [f32; 3])>> = Vec::new();
+    let mut prev_r: Option<Vec<f32>> = None;
+    for (idx, (t, rs)) in rings.iter().enumerate() {
+        let y = height * t;
+        let mut ring = Vec::with_capacity(seg);
+        let mut radii = Vec::with_capacity(seg);
+        for i in 0..seg {
+            let a = std::f32::consts::TAU * i as f32 / seg as f32;
+            let mut rr = r * rs;
+            if flutes > 0 && (0.18..=0.80).contains(t) {
+                let k = if style == 0 {
+                    0.5 - 0.5 * (a * flutes as f32).cos()
+                } else {
+                    let k1 = 0.5 - 0.5 * (a * flutes as f32 + y * 0.55).cos();
+                    let k2 = 0.5 - 0.5 * (a * flutes as f32 - y * 0.55).cos();
+                    k1.min(k2)
+                };
+                rr -= depth * k;
+            }
+            radii.push(rr);
+            let pos = [rr * a.cos(), y, rr * a.sin()];
+            // normal from profile slope + radial direction
+            let n = if let Some(prev_radii) = &prev_r {
+                let prev_y = height * rings[idx - 1].0;
+                let dr = (radii[i] - prev_radii[i]) / (y - prev_y).max(1e-4);
+                let radial = [a.cos(), 0.0, a.sin()];
+                norm([radial[0], -dr, radial[2]])
+            } else {
+                [a.cos(), 0.0, a.sin()]
+            };
+            ring.push((pos, n));
+        }
+        prev_r = Some(radii);
+        verts.push(ring);
+    }
+    for ri in 0..rings.len() - 1 {
+        for i in 0..seg {
+            let j = (i + 1) % seg;
+            let (p00, n00) = verts[ri][i];
+            let (p01, n01) = verts[ri][j];
+            let (p10, n10) = verts[ri + 1][i];
+            let (p11, n11) = verts[ri + 1][j];
+            scene.tri_smooth([xf(p00), xf(p01), xf(p11)], [rot_y(n00, theta), rot_y(n01, theta), rot_y(n11, theta)], body_mat);
+            scene.tri_smooth([xf(p00), xf(p11), xf(p10)], [rot_y(n00, theta), rot_y(n11, theta), rot_y(n10, theta)], body_mat);
+        }
+    }
+    // bottom and top caps
+    let top_r = verts.last().unwrap();
+    for i in 0..seg {
+        let j = (i + 1) % seg;
+        let n_down = rot_y([0.0, -1.0, 0.0], theta);
+        let n_up = rot_y([0.0, 1.0, 0.0], theta);
+        // bottom (ring index 0)
+        let (p0, _) = verts[0][i];
+        let (p1, _) = verts[0][j];
+        scene.tri_smooth([xf([0.0, 0.0, 0.0]), xf(p1), xf(p0)], [n_down, n_down, n_down], body_mat);
+        // top
+        let (t0, _) = top_r[i];
+        let (t1, _) = top_r[j];
+        scene.tri_smooth([xf([0.0, height, 0.0]), xf(t0), xf(t1)], [n_up, n_up, n_up], body_mat);
+    }
+    // top cap disc, lifted slightly above the body top so the pointer sits cleanly on it
+    let cap_r = r * 0.82;
+    let cap_y = height - 0.18;
+    let cap_top = height + 0.72;
+    for i in 0..48 {
+        let j = (i + 1) % 48;
+        let a0 = std::f32::consts::TAU * i as f32 / 48.0;
+        let a1 = std::f32::consts::TAU * j as f32 / 48.0;
+        let c = xf([0.0, cap_top, 0.0]);
+        let p0 = xf([cap_r * a0.cos(), cap_top, cap_r * a0.sin()]);
+        let p1 = xf([cap_r * a1.cos(), cap_top, cap_r * a1.sin()]);
+        let n = rot_y([0.0, 1.0, 0.0], theta);
+        scene.tri_smooth([c, p0, p1], [n, n, n], cap_mat);
+        // cap side
+        let n0 = rot_y([a0.cos(), 0.0, a0.sin()], theta);
+        let n1 = rot_y([a1.cos(), 0.0, a1.sin()], theta);
+        let s0 = xf([cap_r * a0.cos(), cap_y, cap_r * a0.sin()]);
+        let s1 = xf([cap_r * a1.cos(), cap_y, cap_r * a1.sin()]);
+        scene.tri_smooth([s0, s1, p1], [n0, n1, n1], cap_mat);
+        scene.tri_smooth([s0, p1, p0], [n0, n1, n0], cap_mat);
+    }
+    // pointer bar (size controlled by pointer_scale, sits clearly above the cap)
+    let ps = p.pointer_scale.clamp(0.3, 2.5);
+    let pw = (r * 0.075 * ps).max(0.5);
+    let inner = r * 0.06;
+    let len = r * 0.50 * ps;
+    let cy = -(inner + len * 0.5);
+    let pl = len * 0.5;
+    let y0 = height + 0.75;
+    let y1 = height + 1.02;
+    let z0 = cy - pl;
+    let z1 = cy + pl;
+    let corners = [
+        [-pw, y0, z0],
+        [pw, y0, z0],
+        [pw, y0, z1],
+        [-pw, y0, z1],
+        [-pw, y1, z0],
+        [pw, y1, z0],
+        [pw, y1, z1],
+        [-pw, y1, z1],
+    ];
+    let faces: [(usize, usize, usize, usize); 6] = [
+        (0, 1, 2, 3),
+        (4, 6, 7, 5),
+        (0, 4, 5, 1),
+        (2, 3, 7, 6),
+        (0, 2, 6, 4),
+        (1, 5, 7, 3),
+    ];
+    for (a, b, c, d) in faces {
+        let q = [xf(corners[a]), xf(corners[b]), xf(corners[c]), xf(corners[d])];
+        scene.quad_flat(q[0], q[1], q[2], q[3], ptr_mat);
+    }
+
+    // base collar (nut + bushing under the knob so it seats on the panel)
+    let hw = hardware_mat(scene, p.finish);
+    scene.cyl([p.x, top - 0.35, p.z], 1, r * 0.45, 0.5, 24, hw, true);
+}
+
+fn build_toggle(scene: &mut Scene, p: &Part, top: f32) {
+    let hw = hardware_mat(scene, p.finish);
+    let lever_mat = scene.mat(Mat {
+        base: srgb_to_linear(p.color),
+        metallic: p.color_metallic.clamp(0.0, 1.0),
+        rough: p.color_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    });
+    let x = p.x;
+    let z = p.z;
+    scene.cyl([x, top, z], 1, 7.5, 0.7, 32, hw, true);
+    scene.cyl([x, top + 0.55, z], 1, 6.5, 2.4, 6, hw, false);
+    scene.cyl([x, top + 2.6, z], 1, 4.2, 5.2, 32, hw, true);
+    if p.style != 0 {
+        torus_y(scene, [x, top + 7.9, z], 4.9, 0.85, 32, 8, hw);
+    }
+    // lever: pivot at y = top + 8.0, tilted around the pedal depth (z) axis
+    let tilt: f32 = if p.on { -0.34 } else { 0.34 };
+    let pivot = [x, top + 8.0, z];
+    let (st, ct) = tilt.sin_cos();
+    // rotation about Blender Y = rotation about our z axis: x' = c*x + s*y ; y' = -s*x + c*y
+    let lever_xf = |v: [f32; 3]| -> [f32; 3] {
+        [pivot[0] + ct * v[0] + st * v[1], pivot[1] - st * v[0] + ct * v[1], pivot[2] + v[2]]
+    };
+    let lever_n = |n: [f32; 3]| -> [f32; 3] {
+        [ct * n[0] + st * n[1], -st * n[0] + ct * n[1], n[2]]
+    };
+    // tapered cylinder from y=0 to 8.2, r 1.95 -> 2.925
+    let seg = 24usize;
+    let len = 8.2;
+    for i in 0..seg {
+        let j = (i + 1) % seg;
+        let a0 = std::f32::consts::TAU * i as f32 / seg as f32;
+        let a1 = std::f32::consts::TAU * j as f32 / seg as f32;
+        let (r0, r1) = (1.95, 2.925);
+        let bn0 = [a0.cos(), 0.0, a0.sin()];
+        let bn1 = [a1.cos(), 0.0, a1.sin()];
+        let b0 = lever_xf([r0 * a0.cos(), 0.0, r0 * a0.sin()]);
+        let b1 = lever_xf([r0 * a1.cos(), 0.0, r0 * a1.sin()]);
+        let t0 = lever_xf([r1 * a0.cos(), len, r1 * a0.sin()]);
+        let t1 = lever_xf([r1 * a1.cos(), len, r1 * a1.sin()]);
+        scene.tri_smooth([b0, b1, t1], [lever_n(bn0), lever_n(bn1), lever_n(bn1)], lever_mat);
+        scene.tri_smooth([b0, t1, t0], [lever_n(bn0), lever_n(bn1), lever_n(bn0)], lever_mat);
+    }
+    // ball tip
+    let ball_c = lever_xf([0.0, 8.45, 0.0]);
+    scene.sphere(ball_c, 2.55, 1.0, 20, 12, lever_mat);
+}
+
+fn build_footswitch(scene: &mut Scene, p: &Part, top: f32) {
+    let hw = hardware_mat(scene, p.finish);
+    let ring_mat = scene.mat(Mat {
+        base: srgb_to_linear(p.aux_color),
+        metallic: p.aux_metallic.clamp(0.0, 1.0),
+        rough: p.aux_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    });
+    let cap_mat = scene.mat(Mat {
+        base: srgb_to_linear(p.color),
+        metallic: p.color_metallic.clamp(0.0, 1.0),
+        rough: p.color_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    });
+    let (x, z) = (p.x, p.z);
+    let s = components::part_scale(p);
+    let y = |v: f32| top + v * s;
+    scene.cyl([x, y(0.0), z], 1, 13.9 * s, 1.5 * s, 64, ring_mat, true);
+    scene.cyl([x, y(1.0), z], 1, 11.4 * s, 3.0 * s, 6, hw, false);
+    scene.cyl([x, y(3.8), z], 1, 9.2 * s, 4.4 * s, 64, hw, true);
+    torus_y(scene, [x, y(7.95), z], 8.55 * s, 0.5 * s, 64, 10, hw);
+    let dip = if p.on { -1.0 * s } else { 0.0 };
+    // cap body is hardware finish; only the circular top insert takes the cap colour
+    scene.cyl([x, y(7.8) + dip, z], 1, 7.25 * s, 3.8 * s, 64, hw, true);
+    scene.sphere([x, y(11.55) + dip, z], 7.25 * s, 0.05, 48, 8, hw);
+    let tip_mat = if p.cap_top_color { cap_mat } else { hw };
+    scene.cyl([x, y(11.6) + dip, z], 1, 5.1 * s, 0.38 * s, 48, tip_mat, true);
+    scene.sphere([x, y(11.98) + dip, z], 5.1 * s, 0.045, 32, 6, tip_mat);
+}
+
+fn build_led(scene: &mut Scene, p: &Part, top: f32) {
+    let r0 = (p.size * 0.5).max(2.5);
+    let s = r0 / 4.0;
+    let bezel = hardware_mat(scene, p.finish);
+    let off_mat = scene.mat(Mat {
+        base: srgb_to_linear(p.aux_color),
+        metallic: 0.0,
+        rough: 0.16,
+        emissive: None,
+    });
+    let on_mat = scene.mat(Mat {
+        base: srgb_to_linear(p.color),
+        metallic: 0.0,
+        rough: 0.12,
+        emissive: Some((srgb_to_linear(p.color), 4.0)),
+    });
+    let lens_mat = if p.on { on_mat } else { off_mat };
+    let (x, z) = (p.x, p.z);
+    scene.cyl([x, top, z], 1, 4.3 * s, 1.1 * s, 32, bezel, true);
+    torus_y(scene, [x, top + 1.75 * s, z], 3.85 * s, 0.82 * s, 32, 8, bezel);
+    scene.cyl([x, top + 0.5 * s, z], 1, 3.25 * s, 3.0 * s, 32, lens_mat, true);
+    scene.sphere([x, top + 3.5 * s, z], 3.25 * s, 0.62, 24, 12, lens_mat);
+}
+
+fn build_jack(scene: &mut Scene, p: &Part, project: &Project) {
+    let enc = &project.enclosure;
+    let side = if p.side >= 0 { 1.0 } else { -1.0 };
+    let x = side * enc.w * 0.5;
+    let y = enc.h * 0.55;
+    let z = p.z;
+    let hw = hardware_mat(scene, p.finish);
+    let bore = scene.mat(Mat {
+        base: srgb_to_linear([0.015, 0.015, 0.018]),
+        metallic: 0.0,
+        rough: 0.7,
+        emissive: None,
+    });
+    // lx = distance outward from the enclosure wall; both sides mirror along X
+    let at = |lx: f32| -> [f32; 3] { [x + side * lx, y, z] };
+    // flush panel jack: washer + hex nut + short chamfered collar with a dark recessed bore
+    scene.cyl_x(at(0.0), side, 6.2, 0.7, 36, hw, true);
+    scene.cyl_x(at(0.55), side, 5.7, 1.5, 6, hw, false);
+    scene.cyl_x(at(1.65), side, 4.6, 1.7, 40, hw, true);
+    // dark bore opening on the outer collar face (proud of the end cap by 0.04 mm)
+    scene.disc(at(3.39), 0, 0.0, 3.25, 36, bore);
+}
+
+fn aux_mat(scene: &mut Scene, p: &Part) -> u16 {
+    scene.mat(Mat {
+        base: srgb_to_linear(p.aux_color),
+        metallic: p.aux_metallic.clamp(0.0, 1.0),
+        rough: p.aux_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    })
+}
+
+fn knob_radius_mm(p: &Part) -> f32 {
+    if let Some(def) = components::component_def(&p.component) {
+        if p.kind == PartKind::Knob {
+            return def.diameter * components::part_scale(p) * 0.5;
+        }
+    }
+    p.size * 0.5
+}
+
+/// Flat tick marks around a knob's sweep (0 = MIN at 135 deg CCW from +Y, max = -135).
+fn build_knob_ticks(scene: &mut Scene, p: &Part, top: f32) {
+    if !p.indicator_ticks {
+        return;
+    }
+    let r = knob_radius_mm(p).max(1.0);
+    let mat = aux_mat(scene, p);
+    let steps = p.indicator_steps.clamp(2, 20) as usize;
+    let ring = r * 1.26;
+    let base_l = (r * 0.12).max(0.7);
+    let base_w = (r * 0.035).max(0.25);
+    let y = top + 0.06;
+    for i in 0..=steps {
+        let a = (135.0 - 270.0 * i as f32 / steps as f32).to_radians();
+        let dx = -a.sin();
+        let dz = -a.cos();
+        let major = i == 0 || i == steps;
+        let l = if major { base_l * 1.5 } else { base_l };
+        let w = if major { base_w * 1.4 } else { base_w };
+        let cx = p.x + dx * ring;
+        let cz = p.z + dz * ring;
+        let (px, pz) = (-dz, dx);
+        let c = |sl: f32, sw: f32| -> [f32; 3] {
+            [cx + dx * sl + px * sw, y, cz + dz * sl + pz * sw]
+        };
+        let a0 = c(-l * 0.5, -w * 0.5);
+        let a1 = c(l * 0.5, -w * 0.5);
+        let a2 = c(l * 0.5, w * 0.5);
+        let a3 = c(-l * 0.5, w * 0.5);
+        scene.quad_flat(a0, a1, a2, a3, mat);
+    }
+}
+
+/// Builds a standard component (knob / rotary switch, toggle or footswitch) from its
+/// `.pfb` CAD meshes. `embed` sinks the model below the panel surface.
+fn build_component(scene: &mut Scene, p: &Part, top: f32) {
+    let Some(def) = components::component_def(&p.component) else {
+        return;
+    };
+    let metal = hardware_mat(scene, p.finish);
+    let body = scene.mat(Mat {
+        base: srgb_to_linear(p.color),
+        metallic: p.color_metallic.clamp(0.0, 1.0),
+        rough: p.color_roughness.clamp(0.0, 1.0),
+        emissive: None,
+    });
+    let accent_base = srgb_to_linear(p.aux_color);
+    let accent = scene.mat(Mat {
+        base: accent_base,
+        metallic: p.aux_metallic.clamp(0.0, 1.0),
+        rough: p.aux_roughness.clamp(0.0, 1.0),
+        emissive: if p.on { Some((accent_base, 1.2)) } else { None },
+    });
+    let cap_plain = p.kind == PartKind::Footswitch && !p.cap_top_color;
+    // sink the model's panel plane 0.04 mm below the enclosure surface: avoids coplanar
+    // z-fighting and keeps hidden body faces under the panel
+    let y_base = top - p.embed - 0.04;
+    let s = components::part_scale(p);
+    let knob_theta = (135.0 - 270.0 * p.value.clamp(0.0, 1.0)).to_radians();
+    let tilt_angle: f32 = if p.on { -0.34 } else { 0.34 };
+    for m in def.meshes {
+        let mat = match (m.role, cap_plain) {
+            (CompRole::Metal, _) => metal,
+            (CompRole::BodyColor, true) => metal,
+            (CompRole::BodyColor, false) => body,
+            (CompRole::Accent, _) => accent,
+        };
+        let raw = components::load_mesh(m.file);
+        let z_off = (m.z_offset + if m.press && p.on { -1.2 } else { 0.0 }) * s;
+        let place = |v: [f32; 3], is_normal: bool| -> [f32; 3] {
+            // scaled canonical local: x right, y up-screen, z up (from the panel plane,
+            // or from the tilt pivot for meshes flagged `tilt`)
+            let (mut x, mut y, mut z) = (v[0] * s, v[1] * s, v[2] * s);
+            if m.rotates {
+                let (sn, cs) = knob_theta.sin_cos();
+                let nx = cs * x - sn * y;
+                let ny = sn * x + cs * y;
+                x = nx;
+                y = ny;
+            }
+            if m.tilt {
+                let (sn, cs) = tilt_angle.sin_cos();
+                let nx = cs * x + sn * z;
+                let nz = -sn * x + cs * z;
+                x = nx;
+                z = nz;
+                if !is_normal {
+                    x += m.pivot[0] * s;
+                    y += m.pivot[1] * s;
+                    z += m.pivot[2] * s;
+                }
+            }
+            if is_normal {
+                [x, z, -y]
+            } else {
+                [p.x + x, y_base + z + z_off, p.z - y]
+            }
+        };
+        for t in raw.iter() {
+            let wp = [place(t.p[0], false), place(t.p[1], false), place(t.p[2], false)];
+            let wn = [place(t.n[0], true), place(t.n[1], true), place(t.n[2], true)];
+            scene.tri_smooth(wp, wn, mat);
+        }
+    }
+    // Knob indicator mark (Henson dot / Asato bar / Forge arrow) drawn on the knob top,
+    // rotating with the knob value and scaling with the component.
+    if def.kind == PartKind::Knob && p.indicator_style > 0 {
+        let mat = aux_mat(scene, p);
+        let rt = def.indicator_top_radius * s;
+        let knob_zoff = def.meshes.iter().find(|m| m.rotates).map(|m| m.z_offset).unwrap_or(0.0);
+        let ztop = y_base + (knob_zoff + def.indicator_top_z) * s + 0.06;
+        let (sn, cs) = knob_theta.sin_cos();
+        let map = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {
+            // local knob plane: lx right, ly up-screen (pointer +Y at rest), lz up
+            let rx = cs * lx - sn * ly;
+            let ry = sn * lx + cs * ly;
+            [p.x + rx, ztop + lz, p.z - ry]
+        };
+        match p.indicator_style {
+            1 => {
+                // Henson: small dot near the rim
+                let c = map(0.0, rt * 0.62, 0.0);
+                scene.cyl([c[0], ztop + 0.02, c[2]], 1, (rt * 0.16).max(0.45), 0.16, 20, mat, true);
+            }
+            2 => {
+                // Asato: rounded bar from near the centre to the rim
+                let bw = (rt * 0.13).max(0.5);
+                let y0 = rt * 0.10;
+                let y1 = rt * 0.72;
+                let z0 = 0.02;
+                let z1 = 0.16;
+                let q = [
+                    map(-bw, y0, z0), map(bw, y0, z0), map(bw, y1, z0), map(-bw, y1, z0),
+                    map(-bw, y0, z1), map(bw, y0, z1), map(bw, y1, z1), map(-bw, y1, z1),
+                ];
+                let faces: [(usize, usize, usize, usize); 6] = [
+                    (4, 5, 6, 7), (0, 3, 2, 1), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (0, 4, 7, 3),
+                ];
+                for (a, b, c, d) in faces {
+                    scene.quad_flat(q[a], q[b], q[c], q[d], mat);
+                }
+            }
+            _ => {
+                // Forge: tapered arrowhead pointing outwards
+                let tip = map(0.0, rt * 0.82, 0.0);
+                let l = map(-rt * 0.24, rt * 0.30, 0.0);
+                let r = map(rt * 0.24, rt * 0.30, 0.0);
+                let up = |v: [f32; 3]| -> [f32; 3] { [v[0], v[1] + 0.14, v[2]] };
+                let (t2, l2, r2) = (up(tip), up(l), up(r));
+                let down = |v: [f32; 3]| -> [f32; 3] { [v[0], v[1] + 0.02, v[2]] };
+                let (t0, l0, r0) = (down(tip), down(l), down(r));
+                for tri in [[t2, l2, r2], [t0, r0, l0]] {
+                    scene.tri_flat(tri[0], tri[1], tri[2], mat);
+                }
+                scene.quad_flat(t2, l2, l0, t0, mat);
+                scene.quad_flat(l2, r2, r0, l0, mat);
+                scene.quad_flat(r2, t2, t0, r0, mat);
+            }
+        }
+    }
+}
+
+fn preview_lights(project: &Project, flags: &crate::layers::LayerFlags) -> Vec<PreviewLight> {
+    project
+        .lights
+        .iter()
+        .filter(|l| l.enabled && !flags.hidden_lights.contains(&l.id))
+        .map(|l| {
+            let half = (l.spot_angle * 0.5).to_radians().clamp(0.02, 1.52);
+            let blend = l.spot_blend.clamp(0.0, 1.0);
+            let inner = (half * (1.0 - blend)).max(0.001);
+            PreviewLight {
+                kind: l.kind,
+                pos: [l.x, l.y, l.z],
+                dir: l.direction(),
+                color: srgb_to_linear(l.color),
+                power: l.power,
+                spot_cos: half.cos(),
+                spot_inner_cos: inner.cos(),
+            }
+        })
+        .collect()
+}
+
+pub fn build_scene(project: &Project) -> Scene {
+    let mut scene = Scene::new();
+    let flags = crate::layers::effective_flags(project);
+    scene.lights = preview_lights(project, &flags);
+    build_enclosure(&mut scene, project);
+    let top = project.enclosure.h;
+    for p in &project.parts {
+        if flags.hidden_parts.contains(&p.id) {
+            continue;
+        }
+        if !p.component.is_empty() && components::component_def(&p.component).is_some() {
+            build_component(&mut scene, p, top);
+            continue;
+        }
+        match p.kind {
+            PartKind::Knob => build_knob(&mut scene, p, top),
+            PartKind::Toggle => build_toggle(&mut scene, p, top),
+            PartKind::Led => build_led(&mut scene, p, top),
+            PartKind::Footswitch => build_footswitch(&mut scene, p, top),
+            PartKind::Jack => build_jack(&mut scene, p, project),
+            // Asset symbols are drawn by the interface overlay in the preview and
+            // baked into the plates by Cycles.
+            PartKind::Asset => {}
+        }
+        if p.kind == PartKind::Knob {
+            build_knob_ticks(&mut scene, p, top);
+        }
+    }
+    scene
+}
+
+// ----------------------------------------------------------------------------- camera
+
+#[derive(Clone)]
+pub struct PreviewCam {
+    pub top: bool,
+    /// Orthographic 3D camera (same angled direction as the perspective view).
+    pub ortho: bool,
+    /// Half extents of the orthographic 3D view at the target plane, in mm.
+    pub ortho_half_w: f32,
+    pub ortho_half_h: f32,
+    pub ppm: f32,
+    pub origin: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub fwd: [f32; 3],
+    pub tan_h: f32,
+    pub tan_w: f32,
+}
+
+impl PreviewCam {
+    /// Projects a world point (mm) to normalized view coordinates (0..1, y down) + depth.
+    pub fn project(&self, p: [f32; 3]) -> Option<(f32, f32, f32)> {
+        if self.top {
+            let u = 0.5 + p[0] * self.ppm / 1024.0;
+            let v = 0.5 + p[2] * self.ppm / 750.0;
+            Some((u, v, 1000.0 - p[1]))
+        } else {
+            let rel = sub(p, self.origin);
+            let cz = dot(rel, self.fwd);
+            if cz <= 1.0 {
+                return None;
+            }
+            let cx = dot(rel, self.right);
+            let cy = dot(rel, self.up);
+            if self.ortho {
+                Some((
+                    0.5 + 0.5 * cx / self.ortho_half_w,
+                    0.5 - 0.5 * cy / self.ortho_half_h,
+                    cz,
+                ))
+            } else {
+                Some((
+                    0.5 + 0.5 * (cx / cz) / self.tan_w,
+                    0.5 - 0.5 * (cy / cz) / self.tan_h,
+                    cz,
+                ))
+            }
+        }
+    }
+
+    /// Scale of one millimetre as a fraction of the preview image width.
+    pub fn rel_scale(&self, depth: f32) -> f32 {
+        if self.top {
+            self.ppm / 1024.0
+        } else if self.ortho {
+            0.5 / self.ortho_half_w
+        } else {
+            0.5 / (self.tan_w * depth)
+        }
+    }
+
+    pub fn cam_pos(&self) -> [f32; 3] {
+        if self.top {
+            [0.0, 1000.0, 0.0]
+        } else {
+            self.origin
+        }
+    }
+}
+
+/// The default 3/4 preview direction, as orbit angles in degrees.
+pub fn default_orbit() -> (f32, f32) {
+    // Reference angle: front-elevated view (from the footswitch side), high enough
+    // that the top face reads like a layout while the hardware still shows its 3D height.
+    (0.0, 72.0)
+}
+/// Lowest and highest camera elevation for the 3D preview, in degrees.
+/// The poles (±90°) are the exact top and bottom views.
+pub const ORBIT_PITCH_MIN: f32 = -90.0;
+pub const ORBIT_PITCH_MAX: f32 = 90.0;
+/// Sanitizes orbit angles so a bad value can never poison the camera.
+pub fn sanitize_orbit(yaw: f32, pitch: f32) -> (f32, f32) {
+    let (default_yaw, default_pitch) = default_orbit();
+    let yaw = if yaw.is_finite() { yaw } else { default_yaw };
+    let pitch = if pitch.is_finite() {
+        pitch.clamp(ORBIT_PITCH_MIN, ORBIT_PITCH_MAX)
+    } else {
+        default_pitch
+    };
+    (yaw, pitch)
+}
+pub fn make_cam(project: &Project, view_3d: bool) -> PreviewCam {
+    let (yaw, pitch) = default_orbit();
+    make_cam_orbit(project, view_3d, yaw, pitch)
+}
+/// Builds the preview camera. In the 3D view `yaw_deg` turns around the
+/// enclosure and `pitch_deg` raises the camera above the panel; the top view
+/// ignores both.
+pub fn make_cam_orbit(project: &Project, view_3d: bool, yaw_deg: f32, pitch_deg: f32) -> PreviewCam {
+    make_cam_orbit_ex(project, view_3d, yaw_deg, pitch_deg, false)
+}
+/// Like `make_cam_orbit`, with an optional orthographic projection for the 3D
+/// view. The orthographic camera shares the perspective camera's direction,
+/// target and framing extent at the target plane, so toggling projection keeps
+/// the pedal in the same place on screen.
+pub fn make_cam_orbit_ex(
+    project: &Project,
+    view_3d: bool,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    orthographic: bool,
+) -> PreviewCam {
+    let enc = &project.enclosure;
+    let ppm = px_per_mm(enc.w, enc.d);
+    if !view_3d {
+        PreviewCam {
+            top: true,
+            ortho: false,
+            ortho_half_w: 0.0,
+            ortho_half_h: 0.0,
+            ppm,
+            origin: [0.0, 1000.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, -1.0],
+            fwd: [0.0, -1.0, 0.0],
+            tan_h: 1.0,
+            tan_w: 1.0,
+        }
+    } else {
+        let radius = 0.5 * (enc.w * enc.w + enc.d * enc.d + enc.h * enc.h).sqrt();
+        let dist = radius / 15.0_f32.to_radians().sin() * 1.08 + 26.0;
+        let (yaw, pitch) = sanitize_orbit(yaw_deg, pitch_deg);
+        let yaw_rad = yaw.to_radians();
+        let pitch_rad = pitch.to_radians();
+        let dir = [
+            pitch_rad.cos() * yaw_rad.sin(),
+            pitch_rad.sin(),
+            pitch_rad.cos() * yaw_rad.cos(),
+        ];
+        let target = [0.0, enc.h * 0.36, 0.0];
+        let origin = add(target, scale(dir, dist));
+        let fwd = norm(sub(target, origin));
+        // Right follows yaw directly, so the basis stays finite at the exact
+        // top and bottom poles where `cross(fwd, up)` would collapse.
+        let right = [yaw_rad.cos(), 0.0, -yaw_rad.sin()];
+        let up = cross(right, fwd);
+        let tan_h = 15.0_f32.to_radians().tan();
+        let tan_w = tan_h * (1024.0 / 750.0);
+        PreviewCam {
+            top: false,
+            ortho: orthographic,
+            ortho_half_w: dist * tan_w,
+            ortho_half_h: dist * tan_h,
+            ppm,
+            origin,
+            right,
+            up,
+            fwd,
+            tan_h,
+            tan_w,
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- shading
+
+const KEY_DIR: [f32; 3] = [0.5, 0.82, 0.42];
+const KEY_COL: [f32; 3] = [1.0, 0.96, 0.88];
+const FILL_DIR: [f32; 3] = [-0.72, 0.42, 0.5];
+const FILL_COL: [f32; 3] = [0.75, 0.85, 1.0];
+const RIM_DIR: [f32; 3] = [0.15, 0.55, -0.82];
+const RIM_COL: [f32; 3] = [1.0, 0.97, 0.92];
+
+fn env_color(r: [f32; 3]) -> [f32; 3] {
+    let t = r[1].clamp(-1.0, 1.0);
+    let zenith = [0.55, 0.6, 0.72];
+    let horizon = [0.28, 0.3, 0.36];
+    let ground = [0.05, 0.05, 0.06];
+    let mut c = if t >= 0.0 {
+        mix3(horizon, zenith, t.powf(0.6))
+    } else {
+        mix3(horizon, ground, (-t).powf(0.5))
+    };
+    let kd = norm(KEY_DIR);
+    let k = dot(r, kd).max(0.0);
+    let glint = k.powf(40.0) * 3.0 + k.powf(8.0) * 0.5;
+    c[0] += glint * 0.9;
+    c[1] += glint * 0.86;
+    c[2] += glint * 0.78;
+    c
+}
+
+fn shade(
+    scene: &Scene,
+    mat_id: u16,
+    pos: [f32; 3],
+    n_in: [f32; 3],
+    cam_pos: [f32; 3],
+    uv: [f32; 2],
+) -> [f32; 3] {
+    let m = &scene.mats[mat_id as usize];
+    let mut n = norm(n_in);
+    let v = norm(sub(cam_pos, pos));
+    if dot(n, v) < 0.0 {
+        n = scale(n, -1.0);
+    }
+    // Artwork replaces the base colour where its pixels are opaque and softens
+    // metallic response so printed ink reads as paint rather than bare metal.
+    let mut base_col = m.base;
+    let mut metallic = m.metallic;
+    if let Some(layer) = &scene.art {
+        if layer.mat == mat_id {
+            if let Some((rgb, alpha)) = layer.sample(uv) {
+                let a = alpha.clamp(0.0, 1.0);
+                base_col = mix3(base_col, rgb, a);
+                metallic *= 1.0 - a * 0.85;
+            }
+        }
+    }
+    if let Some((ec, ei)) = m.emissive {
+        let mut out = [ec[0] * ei, ec[1] * ei, ec[2] * ei];
+        out[0] += base_col[0] * 0.15;
+        out[1] += base_col[1] * 0.15;
+        out[2] += base_col[2] * 0.15;
+        return out;
+    }
+    let ndv = dot(n, v).clamp(0.0, 1.0);
+    let f0 = mix3([0.04, 0.04, 0.04], base_col, metallic);
+    let fres_pow = (1.0 - ndv).powi(5);
+    let fresnel = [
+        f0[0] + (1.0 - f0[0]) * fres_pow,
+        f0[1] + (1.0 - f0[1]) * fres_pow,
+        f0[2] + (1.0 - f0[2]) * fres_pow,
+    ];
+    let diff_col = scale(base_col, 1.0 - metallic);
+    let amb = 0.35 * (0.5 + 0.5 * n[1].max(0.0));
+    let mut col = [
+        diff_col[0] * amb * 0.85,
+        diff_col[1] * amb * 0.9,
+        diff_col[2] * amb * 1.0,
+    ];
+    let lights = [
+        (norm(KEY_DIR), KEY_COL, 2.2_f32),
+        (norm(FILL_DIR), FILL_COL, 0.8),
+        (norm(RIM_DIR), RIM_COL, 1.0),
+    ];
+    let shin = (2.0 / (m.rough * m.rough + 0.002)).min(500.0);
+    let spec_norm = (shin + 8.0) / 40.0;
+    for (ld, lc, li) in lights {
+        let nl = dot(n, ld).max(0.0);
+        if nl > 0.0 {
+            col[0] += diff_col[0] * lc[0] * li * nl;
+            col[1] += diff_col[1] * lc[1] * li * nl;
+            col[2] += diff_col[2] * lc[2] * li * nl;
+            let h = norm(add(ld, v));
+            let ndh = dot(n, h).max(0.0);
+            let s = ndh.powf(shin) * spec_norm;
+            if s > 1e-4 {
+                let k = li * nl * s * 0.35;
+                col[0] += fresnel[0] * lc[0] * k;
+                col[1] += fresnel[1] * lc[1] * k;
+                col[2] += fresnel[2] * lc[2] * k;
+            }
+        }
+    }
+    // Scene light objects (Blender-style Point / Sun / Spot / Area), additive
+    // to the fixed studio rig above. Without lights this loop is a no-op.
+    for light in &scene.lights {
+        let lc = light.color;
+        let (to_light, atten) = if light.kind == LightKind::Sun {
+            (scale(light.dir, -1.0), light.power * 0.3)
+        } else {
+            let dvec = sub(light.pos, pos);
+            let dist = len(dvec);
+            if dist < 1e-3 {
+                continue;
+            }
+            let to_l = scale(dvec, 1.0 / dist);
+            // Same scale as the Cycles scene: 100 mm = 1 Blender unit.
+            let dbu = (dist / 100.0).max(0.04);
+            let mut a = 0.22 * light.power / (4.0 * std::f32::consts::PI * dbu * dbu);
+            let from_light = scale(to_l, -1.0);
+            match light.kind {
+                LightKind::Point => {}
+                LightKind::Spot => {
+                    let cos_a = dot(light.dir, from_light);
+                    let t = ((cos_a - light.spot_cos)
+                        / (light.spot_inner_cos - light.spot_cos).max(1e-5))
+                        .clamp(0.0, 1.0);
+                    a *= t * t * (3.0 - 2.0 * t);
+                }
+                LightKind::Area => {
+                    let facing = dot(light.dir, from_light).clamp(0.0, 1.0);
+                    a *= facing.sqrt();
+                }
+                LightKind::Sun => unreachable!(),
+            }
+            (to_l, a)
+        };
+        if atten <= 0.0 {
+            continue;
+        }
+        let nl = dot(n, to_light).max(0.0);
+        if nl > 0.0 {
+            col[0] += diff_col[0] * lc[0] * atten * nl;
+            col[1] += diff_col[1] * lc[1] * atten * nl;
+            col[2] += diff_col[2] * lc[2] * atten * nl;
+            let h = norm(add(to_light, v));
+            let ndh = dot(n, h).max(0.0);
+            let s = ndh.powf(shin) * spec_norm;
+            if s > 1e-4 {
+                let k = atten * nl * s * 0.35;
+                col[0] += fresnel[0] * lc[0] * k;
+                col[1] += fresnel[1] * lc[1] * k;
+                col[2] += fresnel[2] * lc[2] * k;
+            }
+        }
+    }
+    // environment reflection (what makes metal read as metal in preview)
+    let r = sub(scale(n, 2.0 * ndv), v);
+    let e = env_color(r);
+    let w = (1.0 - 0.7 * m.rough) * (0.55 + 0.45 * ndv);
+    col[0] += e[0] * fresnel[0] * w;
+    col[1] += e[1] * fresnel[1] * w;
+    col[2] += e[2] * fresnel[2] * w;
+    col
+}
+
+fn tonemap(c: f32) -> u8 {
+    let x = (c * 1.15).max(0.0);
+    let a = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    let g = a.clamp(0.0, 1.0).powf(1.0 / 2.2);
+    (g * 255.0 + 0.5) as u8
+}
+
+// ----------------------------------------------------------------------------- rasterizer
+
+pub fn render(project: &Project, w: usize, h: usize, view_3d: bool) -> (Vec<u8>, PreviewCam) {
+    let (rgba, cam, _depth) = render_ex(project, w, h, view_3d);
+    (rgba, cam)
+}
+
+/// Like `render`, but also returns the per-pixel depth buffer (mm along the view)
+/// so the UI can hide labels that sit behind geometry in the 3/4 preview.
+pub fn render_ex(project: &Project, w: usize, h: usize, view_3d: bool) -> (Vec<u8>, PreviewCam, Vec<f32>) {
+    let cam = make_cam(project, view_3d);
+    render_with_cam(project, w, h, cam)
+}
+/// Like `render_ex`, with an explicit orbit (degrees) and projection for the 3D preview.
+pub fn render_ex_orbit(
+    project: &Project,
+    w: usize,
+    h: usize,
+    view_3d: bool,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    orthographic: bool,
+) -> (Vec<u8>, PreviewCam, Vec<f32>) {
+    let cam = make_cam_orbit_ex(project, view_3d, yaw_deg, pitch_deg, orthographic);
+    render_with_cam(project, w, h, cam)
+}
+fn render_with_cam(project: &Project, w: usize, h: usize, cam: PreviewCam) -> (Vec<u8>, PreviewCam, Vec<f32>) {
+    let scene = build_scene(project);
+    let cam_pos = cam.cam_pos();
+
+    // background: dark studio gradient
+    let mut fb = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let t = y as f32 / (h.max(1) - 1) as f32;
+        let r = (22.0 + (10.0 - 22.0) * t) as u8;
+        let g = (26.0 + (12.0 - 26.0) * t) as u8;
+        let b = (34.0 + (18.0 - 34.0) * t) as u8;
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            fb[i] = r;
+            fb[i + 1] = g;
+            fb[i + 2] = b;
+            fb[i + 3] = 255;
+        }
+    }
+    let mut zbuf = vec![f32::INFINITY; w * h];
+
+    let scale_s = 0.5 * w as f32;
+    let scale_t = 0.5 * h as f32;
+    let linear_depth = cam.top || cam.ortho;
+    let px = |cx: f32, cy: f32, cz: f32| -> ([f32; 3], f32) {
+        if cam.top {
+            let sx = (0.5 + cx * cam.ppm / 1024.0) * w as f32;
+            let sy = (0.5 + cz * cam.ppm / 750.0) * h as f32;
+            let depth = 1000.0 - cy;
+            ([sx, sy, depth], depth)
+        } else {
+            let rel = [cx - cam.origin[0], cy - cam.origin[1], cz - cam.origin[2]];
+            let d = dot(rel, cam.fwd);
+            let rx = dot(rel, cam.right);
+            let ry = dot(rel, cam.up);
+            if cam.ortho {
+                let sx = (0.5 + 0.5 * rx / cam.ortho_half_w) * w as f32;
+                let sy = (0.5 - 0.5 * ry / cam.ortho_half_h) * h as f32;
+                ([sx, sy, d], d)
+            } else {
+                let sx = (0.5 + 0.5 * (rx / d) / cam.tan_w) * w as f32;
+                let sy = (0.5 - 0.5 * (ry / d) / cam.tan_h) * h as f32;
+                ([sx, sy, d], 1.0 / d.max(1e-3))
+            }
+        }
+    };
+    let _ = (scale_s, scale_t);
+
+    for tri in &scene.tris {
+        let (sp0, iz0) = px(tri.p[0][0], tri.p[0][1], tri.p[0][2]);
+        let (sp1, iz1) = px(tri.p[1][0], tri.p[1][1], tri.p[1][2]);
+        let (sp2, iz2) = px(tri.p[2][0], tri.p[2][1], tri.p[2][2]);
+        let sp = [sp0, sp1, sp2];
+        let iz = [iz0, iz1, iz2];
+        if sp[0][2] <= 1.0 || sp[1][2] <= 1.0 || sp[2][2] <= 1.0 {
+            continue;
+        }
+        let (x0, y0) = (sp[0][0], sp[0][1]);
+        let (x1, y1) = (sp[1][0], sp[1][1]);
+        let (x2, y2) = (sp[2][0], sp[2][1]);
+        let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let minx = x0.min(x1).min(x2).floor().max(0.0) as usize;
+        let maxx = x0.max(x1).max(x2).ceil().min((w - 1) as f32) as usize;
+        let miny = y0.min(y1).min(y2).floor().max(0.0) as usize;
+        let maxy = y0.max(y1).max(y2).ceil().min((h - 1) as f32) as usize;
+        if minx > maxx || miny > maxy {
+            continue;
+        }
+        let inv_area = 1.0 / area;
+        for py in miny..=maxy {
+            let fy = py as f32 + 0.5;
+            for pxi in minx..=maxx {
+                let fx = pxi as f32 + 0.5;
+                let w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv_area;
+                let w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    continue;
+                }
+                let (depth, bw) = if linear_depth {
+                    let depth = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
+                    if depth <= 0.0 {
+                        continue;
+                    }
+                    (depth, [w0, w1, w2])
+                } else {
+                    let invd = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
+                    if invd <= 0.0 {
+                        continue;
+                    }
+                    let depth = 1.0 / invd;
+                    (depth, [w0 * iz[0] * depth, w1 * iz[1] * depth, w2 * iz[2] * depth])
+                };
+                let idx = py * w + pxi;
+                if depth >= zbuf[idx] {
+                    continue;
+                }
+                zbuf[idx] = depth;
+                let pos = [
+                    bw[0] * tri.p[0][0] + bw[1] * tri.p[1][0] + bw[2] * tri.p[2][0],
+                    bw[0] * tri.p[0][1] + bw[1] * tri.p[1][1] + bw[2] * tri.p[2][1],
+                    bw[0] * tri.p[0][2] + bw[1] * tri.p[1][2] + bw[2] * tri.p[2][2],
+                ];
+                let n = [
+                    bw[0] * tri.n[0][0] + bw[1] * tri.n[1][0] + bw[2] * tri.n[2][0],
+                    bw[0] * tri.n[0][1] + bw[1] * tri.n[1][1] + bw[2] * tri.n[2][1],
+                    bw[0] * tri.n[0][2] + bw[1] * tri.n[1][2] + bw[2] * tri.n[2][2],
+                ];
+                let uv = [
+                    bw[0] * tri.uv[0][0] + bw[1] * tri.uv[1][0] + bw[2] * tri.uv[2][0],
+                    bw[0] * tri.uv[0][1] + bw[1] * tri.uv[1][1] + bw[2] * tri.uv[2][1],
+                ];
+                let c = shade(&scene, tri.mat, pos, n, cam_pos, uv);
+                let i = idx * 4;
+                fb[i] = tonemap(c[0]);
+                fb[i + 1] = tonemap(c[1]);
+                fb[i + 2] = tonemap(c[2]);
+                fb[i + 3] = 255;
+            }
+        }
+    }
+    let depth = zbuf
+        .into_iter()
+        .map(|d| if d.is_finite() { d } else { 0.0 })
+        .collect();
+    (fb, cam, depth)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{default_project, Light, LightKind};
+
+    #[test]
+    fn orthographic_projection_is_parallel_and_changes_the_frame() {
+        let p = default_project();
+        let cam = make_cam_orbit_ex(&p, true, 0.0, 72.0, true);
+        assert!(cam.ortho);
+        assert!(cam.ortho_half_w > cam.ortho_half_h);
+        let center = [0.0, p.enclosure.h, 0.0];
+        let a = cam.project(center).unwrap();
+        // Shifting along the view direction leaves the screen position unchanged.
+        let shifted = add(center, scale(cam.fwd, 50.0));
+        let b = cam.project(shifted).unwrap();
+        assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
+        assert!((b.2 - a.2 - 50.0).abs() < 1e-2);
+        // The same camera in perspective changes screen position with depth.
+        let persp = make_cam_orbit_ex(&p, true, 0.0, 72.0, false);
+        let pa = persp.project(center).unwrap();
+        let pb = persp.project(shifted).unwrap();
+        assert!((pa.0 - pb.0).abs() > 1e-3 || (pa.1 - pb.1).abs() > 1e-3);
+        // Both projections render the pedal, and the images differ.
+        let (ortho_px, ocam, _) = render_ex_orbit(&p, 128, 94, true, 0.0, 72.0, true);
+        let (persp_px, _, _) = render_ex_orbit(&p, 128, 94, true, 0.0, 72.0, false);
+        assert!(ocam.ortho);
+        assert_eq!(ortho_px.len(), 128 * 94 * 4);
+        assert_ne!(ortho_px, persp_px);
+    }
+
+    #[test]
+    fn top_and_bottom_axis_views_have_a_finite_basis_and_render() {
+        let p = default_project();
+        assert_eq!(sanitize_orbit(0.0, 200.0), (0.0, 90.0));
+        assert_eq!(sanitize_orbit(0.0, -200.0), (0.0, -90.0));
+
+        let top = make_cam_orbit_ex(&p, true, 0.0, 90.0, true);
+        assert!((top.fwd[1] + 1.0).abs() < 1e-4);
+        assert!((top.right[0] - 1.0).abs() < 1e-4);
+        assert!((top.up[2] + 1.0).abs() < 1e-4);
+        let a = top.project([10.0, p.enclosure.h, -20.0]).unwrap();
+        let b = top.project(add([10.0, p.enclosure.h, -20.0], scale(top.fwd, 10.0))).unwrap();
+        assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
+        let (top_px, _, _) = render_ex_orbit(&p, 128, 94, true, 0.0, 90.0, true);
+        assert_eq!(top_px.len(), 128 * 94 * 4);
+        assert!(top_px.iter().any(|&v| v != 0));
+
+        let bottom = make_cam_orbit_ex(&p, true, 0.0, -90.0, false);
+        assert!(bottom.fwd[1] > 0.99);
+        assert!(bottom.right[0] > 0.99);
+        let (bottom_px, _, _) = render_ex_orbit(&p, 128, 94, true, 0.0, -90.0, false);
+        assert_eq!(bottom_px.len(), 128 * 94 * 4);
+        assert!(bottom_px.iter().any(|&v| v != 0));
+    }
+
+    #[test]
+    fn scene_lights_change_the_preview_and_disabled_lights_do_not() {
+        let base = default_project();
+        let (base_px, _) = render(&base, 128, 94, true);
+        let mut lit = base.clone();
+        lit.lights.push(Light {
+            id: 99,
+            name: "Test light".into(),
+            kind: LightKind::Spot,
+            x: 45.0,
+            y: 90.0,
+            z: 55.0,
+            yaw: -37.0,
+            pitch: 43.0,
+            color: [1.0, 0.2, 0.1],
+            power: 400.0,
+            size: 20.0,
+            spot_angle: 50.0,
+            spot_blend: 0.2,
+            enabled: true,
+            visible: true,
+            locked: false,
+            color_tag: 0,
+        });
+        let (lit_px, _) = render(&lit, 128, 94, true);
+        assert_ne!(base_px, lit_px, "an enabled light should change the shaded pedal");
+        let mut off = lit.clone();
+        off.lights[0].enabled = false;
+        let (off_px, _) = render(&off, 128, 94, true);
+        assert_eq!(base_px, off_px, "disabled lights are ignored by the preview");
+    }
+}
