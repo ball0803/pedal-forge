@@ -22,7 +22,7 @@ export interface ComponentOption {
   capHalfL?: number;
 }
 
-/** Slider footprint helper: scaled groove half extents for a part. */
+/** Slider placement footprint: cap over its full travel, scaled. */
 export function sliderHalfExtents(
   part: Pick<Part, "component" | "scale">,
 ): { hx: number; hz: number } | null {
@@ -32,8 +32,23 @@ export function sliderHalfExtents(
   }
   const s = clampScale(part.scale);
   return {
-    hx: (def.grooveHalfW ?? 8) * s,
-    hz: (def.grooveHalfL ?? 36) * s,
+    hx: Math.max(def.grooveHalfW ?? 8, def.capHalfW ?? 0) * s,
+    hz: Math.max(def.grooveHalfL ?? 36, (def.slideTravel ?? 46) * 0.5 + (def.capHalfL ?? 0)) * s,
+  };
+}
+
+/** Slider routed groove footprint: hugs the slide-pot body, scaled. */
+export function sliderGrooveHalfExtents(
+  part: Pick<Part, "component" | "scale">,
+): { hx: number; hz: number } | null {
+  const def = part.component ? componentDef(part.component) : undefined;
+  if (!def || def.kind !== "Slider") {
+    return null;
+  }
+  const s = clampScale(part.scale);
+  return {
+    hx: (def.grooveHalfW ?? 1.25) * s,
+    hz: (def.grooveHalfL ?? 26.0) * s,
   };
 }
 
@@ -106,8 +121,8 @@ export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
     diameter: 0,
     defaultEmbed: 2,
     slideTravel: 46.0,
-    grooveHalfW: 7.25,
-    grooveHalfL: 36.1,
+    grooveHalfW: 1.25,
+    grooveHalfL: 26.0,
     capHalfW: 6.5,
     capHalfL: 12.3,
   },
@@ -118,8 +133,8 @@ export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
     diameter: 0,
     defaultEmbed: 2,
     slideTravel: 46.0,
-    grooveHalfW: 7.2,
-    grooveHalfL: 33.3,
+    grooveHalfW: 1.25,
+    grooveHalfL: 26.0,
     capHalfW: 6.425,
     capHalfL: 9.5,
   },
@@ -130,8 +145,8 @@ export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
     diameter: 0,
     defaultEmbed: 2,
     slideTravel: 46.0,
-    grooveHalfW: 5.9,
-    grooveHalfL: 34.5,
+    grooveHalfW: 1.25,
+    grooveHalfL: 26.0,
     capHalfW: 5.115,
     capHalfL: 10.765,
   },
@@ -142,8 +157,8 @@ export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
     diameter: 0,
     defaultEmbed: 2,
     slideTravel: 46.0,
-    grooveHalfW: 8.25,
-    grooveHalfL: 37.3,
+    grooveHalfW: 1.25,
+    grooveHalfL: 26.0,
     capHalfW: 7.5,
     capHalfL: 13.5,
   },

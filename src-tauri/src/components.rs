@@ -99,43 +99,27 @@ pub struct SliderSpec {
 
 pub const DEFAULT_SLIDER_COMPONENT: &str = "slidepot-60mm-alps";
 
+/// The groove is a narrow faceplate slot around the 1.1 mm lever stick: 2.5 mm wide,
+/// 52 mm long — the lever's travel range with a little clearance all round.
+const SLIDER_GROOVE_HALF_W: f32 = 1.25;
+const SLIDER_GROOVE_HALF_L: f32 = 26.0;
+
 pub fn slider_spec(component_id: &str) -> Option<SliderSpec> {
-    let s = match component_id {
-        "slidepot-60mm-akai" => SliderSpec {
-            slide_travel: 46.0,
-            groove_half_w: 7.2,
-            groove_half_l: 33.3,
-            cap_half_w: 6.425,
-            cap_half_l: 9.5,
-            top_z: 14.6,
-        },
-        "slidepot-60mm-alps" => SliderSpec {
-            slide_travel: 46.0,
-            groove_half_w: 7.25,
-            groove_half_l: 36.1,
-            cap_half_w: 6.5,
-            cap_half_l: 12.3,
-            top_z: 10.42,
-        },
-        "slidepot-60mm-grove" => SliderSpec {
-            slide_travel: 46.0,
-            groove_half_w: 5.9,
-            groove_half_l: 34.5,
-            cap_half_w: 5.115,
-            cap_half_l: 10.765,
-            top_z: 12.0,
-        },
-        "slidepot-60mm-bouton" => SliderSpec {
-            slide_travel: 46.0,
-            groove_half_w: 8.25,
-            groove_half_l: 37.3,
-            cap_half_w: 7.5,
-            cap_half_l: 13.5,
-            top_z: 11.61,
-        },
+    let (cap_half_w, cap_half_l, top_z) = match component_id {
+        "slidepot-60mm-akai" => (6.425, 9.5, 14.6),
+        "slidepot-60mm-alps" => (6.5, 12.3, 10.42),
+        "slidepot-60mm-grove" => (5.115, 10.765, 12.0),
+        "slidepot-60mm-bouton" => (7.5, 13.5, 11.61),
         _ => return None,
     };
-    Some(s)
+    Some(SliderSpec {
+        slide_travel: 46.0,
+        groove_half_w: SLIDER_GROOVE_HALF_W,
+        groove_half_l: SLIDER_GROOVE_HALF_L,
+        cap_half_w,
+        cap_half_l,
+        top_z,
+    })
 }
 
 pub const MTS_TILT_PIVOT: [f32; 3] = [0.0, 0.0, 3.5];
@@ -360,14 +344,16 @@ pub fn part_size(p: &Part) -> f32 {
     p.size
 }
 
-/// Half width / half length of a slider's faceplate groove in mm (scaled).
+/// Placement footprint of a slider in mm (scaled): spans the cap over its full travel.
 pub fn slider_footprint(p: &Part) -> Option<(f32, f32)> {
     if p.kind != PartKind::Slider {
         return None;
     }
     let spec = slider_spec(&p.component)?;
     let s = part_scale(p);
-    Some((spec.groove_half_w * s, spec.groove_half_l * s))
+    let hw = spec.groove_half_w.max(spec.cap_half_w) * s;
+    let hl = spec.groove_half_l.max(spec.slide_travel * 0.5 + spec.cap_half_l) * s;
+    Some((hw, hl))
 }
 
 /// Names of component mesh files missing from `dir`.
@@ -451,7 +437,10 @@ mod tests {
         for c in components_for(PartKind::Slider) {
             let spec = slider_spec(c.id).expect("slider spec");
             assert!(spec.slide_travel > 0.0);
-            assert!(spec.groove_half_w > 4.625 && spec.groove_half_l > 30.0);
+            // Narrow slot around the 1.1 mm lever stick, not the whole pot body.
+            assert!(spec.groove_half_w > 0.55 && spec.groove_half_w < 2.0);
+            assert!(spec.groove_half_l >= spec.slide_travel * 0.5 + 2.5);
+            assert!(spec.groove_half_l < 27.0);
             assert!(c.meshes.iter().any(|m| m.slides));
             assert!(c.meshes.iter().any(|m| !m.slides), "slider body should be static");
         }

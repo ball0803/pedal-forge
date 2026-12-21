@@ -2921,8 +2921,8 @@ mod tests {
         assert_eq!(sp["kind"], "Slider");
         assert_eq!(sp["component_kind"], "slider");
         assert_eq!(sp["slide_travel"], 46.0);
-        assert!((sp["groove_half_w"].as_f64().unwrap() - 7.25).abs() < 1e-4);
-        assert!((sp["groove_half_l"].as_f64().unwrap() - 36.1).abs() < 1e-4);
+        assert!((sp["groove_half_w"].as_f64().unwrap() - 1.25).abs() < 1e-4);
+        assert!((sp["groove_half_l"].as_f64().unwrap() - 26.0).abs() < 1e-4);
         assert!(sp["component_meshes"]
             .as_array()
             .unwrap()

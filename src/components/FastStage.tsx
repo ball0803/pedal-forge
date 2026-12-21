@@ -22,7 +22,11 @@ import {
   partCenterX,
   partScale,
 } from "@/lib/partGeometry";
-import { componentDef, sliderHalfExtents } from "@/lib/components";
+import {
+  componentDef,
+  sliderGrooveHalfExtents,
+  sliderHalfExtents,
+} from "@/lib/components";
 import { snapPartMove, snapThresholdMm, type SnapGuide } from "@/lib/snapping";
 import {
   effectiveLayerFlags,
@@ -1603,15 +1607,13 @@ export function FastStage() {
       case "Slider": {
         const s = partScale(part);
         const def = componentDef(part.component);
-        const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
+        const ext = sliderGrooveHalfExtents(part) ?? { hx: 1.25, hz: 26.0 };
         const grooveW = ext.hx * 2 * ppm;
         const grooveL = ext.hz * 2 * ppm;
         const capW = (def?.capHalfW ?? 6.5) * 2 * s * ppm;
         const capL = (def?.capHalfL ?? 12.3) * 2 * s * ppm;
         const travel = (def?.slideTravel ?? 46) * s * ppm;
         const capY = py - travel * ((part.value ?? 0.5) - 0.5);
-        const plateW = 7.75 * s * ppm;
-        const plateL = 58.5 * s * ppm;
         return (
           <g
             key={part.id}
@@ -1619,44 +1621,23 @@ export function FastStage() {
             data-part-kind={part.kind}
             data-component-model={part.component}
           >
-            {/* routed faceplate groove */}
+            {/* narrow routed faceplate slot around the lever travel; the pot plate shows inside */}
             <rect
               x={px - grooveW / 2}
               y={py - grooveL / 2}
               width={grooveW}
               height={grooveL}
-              rx={Math.min(1.8 * ppm, grooveW * 0.25)}
-              fill="rgba(8,10,12,0.44)"
-              stroke="rgba(0,0,0,0.55)"
+              rx={Math.min(0.8 * ppm, grooveW * 0.32)}
+              fill={shadeHex(finish, 0.72)}
+              stroke="rgba(0,0,0,0.6)"
               strokeWidth={Math.max(0.75, ppm * 0.14)}
-            />
-            <rect
-              x={px - grooveW / 2 + 0.8 * ppm}
-              y={py - grooveL / 2 + 0.8 * ppm}
-              width={Math.max(0, grooveW - 1.6 * ppm)}
-              height={Math.max(0, grooveL - 1.6 * ppm)}
-              rx={Math.min(1.4 * ppm, grooveW * 0.2)}
-              fill="none"
-              stroke="rgba(255,255,255,0.12)"
-              strokeWidth={Math.max(0.5, ppm * 0.06)}
-            />
-            {/* slide-pot top plate at the groove floor */}
-            <rect
-              x={px - plateW / 2}
-              y={py - plateL / 2}
-              width={plateW}
-              height={plateL}
-              rx={0.5 * ppm}
-              fill={shadeHex(finish, 0.78)}
-              stroke="rgba(0,0,0,0.45)"
-              strokeWidth={Math.max(0.5, ppm * 0.08)}
             />
             <line
               x1={px}
-              y1={py - plateL / 2 + 2 * ppm}
+              y1={py - grooveL / 2 + 1 * ppm}
               x2={px}
-              y2={py + plateL / 2 - 2 * ppm}
-              stroke="rgba(0,0,0,0.55)"
+              y2={py + grooveL / 2 - 1 * ppm}
+              stroke="rgba(0,0,0,0.65)"
               strokeWidth={Math.max(0.6, ppm * 0.14)}
             />
             {/* integral fader cap, travelling with the part value */}

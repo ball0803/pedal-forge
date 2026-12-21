@@ -734,9 +734,12 @@ fn build_enclosure(scene: &mut Scene, project: &Project) {
         if p.kind != PartKind::Slider || flags.hidden_parts.contains(&p.id) {
             continue;
         }
-        let Some((hw, hl)) = components::slider_footprint(p) else {
+        let Some(spec) = components::slider_spec(&p.component) else {
             continue;
         };
+        let s = components::part_scale(p);
+        let hw = spec.groove_half_w * s;
+        let hl = spec.groove_half_l * s;
         let depth = p.embed.clamp(0.0, (lid_thickness - 0.5).max(0.0));
         if depth > 0.05 {
             grooves.push(GrooveRect {
