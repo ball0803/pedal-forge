@@ -1,0 +1,261 @@
+//! Standard hardware components sourced from real CAD models (STEP -> `.pfb` meshes).
+//!
+//! Canonical local coordinates (mm): X right, Y = up-screen (top-view), Z = up from
+//! the panel surface. Z = 0 is the model's mounting plane; positive `embed` on a part
+//! sinks the component below the panel surface.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::cycles::resource_dir;
+use crate::model::{Part, PartKind};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompRole {
+    /// Hardware finish (brass / nickel / black oxide)
+    Metal,
+    /// Painted body / knob / cap colour (`part.color`)
+    BodyColor,
+    /// Accent / LED ring (`part.aux_color`, glows when the part is on)
+    Accent,
+}
+
+impl CompRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CompRole::Metal => "Metal",
+            CompRole::BodyColor => "BodyColor",
+            CompRole::Accent => "Accent",
+        }
+    }
+}
+
+pub struct CompMeshDef {
+    pub file: &'static str,
+    pub role: CompRole,
+    /// vertical offset of this mesh above the panel plane (mm)
+    pub z_offset: f32,
+    /// rotates with the knob value
+    pub rotates: bool,
+    /// moves down when the part is pressed (footswitch cap / plunger top)
+    pub press: bool,
+    /// tilts with the toggle state; mesh coordinates are relative to `pivot`
+    pub tilt: bool,
+    /// tilt pivot in canonical panel coordinates (mm, unscaled)
+    pub pivot: [f32; 3],
+}
+
+const fn mesh(
+    file: &'static str,
+    role: CompRole,
+    z_offset: f32,
+    rotates: bool,
+    press: bool,
+) -> CompMeshDef {
+    CompMeshDef {
+        file,
+        role,
+        z_offset,
+        rotates,
+        press,
+        tilt: false,
+        pivot: [0.0, 0.0, 0.0],
+    }
+}
+
+pub const MTS_TILT_PIVOT: [f32; 3] = [0.0, 0.0, 3.5];
+
+pub struct ComponentDef {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub kind: PartKind,
+    /// outer diameter in mm for knobs (used for defaults and frame sizing)
+    pub diameter: f32,
+    pub default_embed: f32,
+    /// Knob indicator mark used when this component is chosen (0 none, 1 dot, 2 bar, 3 arrow).
+    pub default_indicator: u8,
+    /// Height of the knob top face above the mesh base (mm, unscaled) for indicator marks.
+    pub indicator_top_z: f32,
+    /// Radius of the knob top face (mm, unscaled) for indicator marks.
+    pub indicator_top_radius: f32,
+    pub meshes: &'static [CompMeshDef],
+}
+
+pub const COMPONENTS: &[ComponentDef] = &[
+    ComponentDef {
+        id: "grayhill-947705-017",
+        label: "Grayhill 947705-017 knob",
+        kind: PartKind::Knob,
+        diameter: 9.4,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 5.33,
+        indicator_top_radius: 4.4,
+        meshes: &[mesh("knob_grayhill.pfb", CompRole::BodyColor, 0.0, true, false)],
+    },
+    ComponentDef {
+        id: "nkk-mrk112-a",
+        label: "NKK MRK112-A rotary switch + knob",
+        kind: PartKind::Knob,
+        diameter: 19.0,
+        default_embed: 0.0,
+        default_indicator: 2,
+        indicator_top_z: 13.0,
+        indicator_top_radius: 5.4,
+        meshes: &[
+            mesh("mrk112_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("knob_mrk.pfb", CompRole::BodyColor, 2.6, true, false),
+        ],
+    },
+    ComponentDef {
+        id: "nkk-mrk206-a",
+        label: "NKK MRK206-A rotary switch + knob",
+        kind: PartKind::Knob,
+        diameter: 19.0,
+        default_embed: 0.0,
+        default_indicator: 2,
+        indicator_top_z: 13.0,
+        indicator_top_radius: 5.4,
+        meshes: &[
+            mesh("mrk206_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("knob_mrk.pfb", CompRole::BodyColor, 2.6, true, false),
+        ],
+    },
+    ComponentDef {
+        id: "mts-102-a2",
+        label: "MTS-102-A2 mini toggle",
+        kind: PartKind::Toggle,
+        diameter: 0.0,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("toggle_mts102a2_base.pfb", CompRole::Metal, 0.0, false, false),
+            CompMeshDef {
+                file: "toggle_mts102a2_lever.pfb",
+                role: CompRole::Metal,
+                z_offset: 0.0,
+                rotates: false,
+                press: false,
+                tilt: true,
+                pivot: MTS_TILT_PIVOT,
+            },
+        ],
+    },
+    ComponentDef {
+        id: "3pdt-led-footswitch",
+        label: "3PDT LED footswitch",
+        kind: PartKind::Footswitch,
+        diameter: 0.0,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("footswitch_led_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("footswitch_led_ring.pfb", CompRole::Accent, 0.0, false, false),
+            // plunger cap body is hardware finish; only the circular top insert takes the cap colour
+            mesh("footswitch_led_cap.pfb", CompRole::Metal, 0.0, false, true),
+            mesh("footswitch_led_captip.pfb", CompRole::BodyColor, 0.0, false, true),
+        ],
+    },
+];
+
+pub fn component_def(id: &str) -> Option<&'static ComponentDef> {
+    COMPONENTS.iter().find(|c| c.id == id)
+}
+
+pub fn components_for(kind: PartKind) -> Vec<&'static ComponentDef> {
+    COMPONENTS.iter().filter(|c| c.kind == kind).collect()
+}
+
+/// Visual scale clamped to the supported range.
+pub fn part_scale(p: &Part) -> f32 {
+    p.scale.clamp(0.5, 2.0)
+}
+
+/// Outer size in mm used for frame sizing, clamping and layout metadata.
+pub fn part_size(p: &Part) -> f32 {
+    if p.kind == PartKind::Knob {
+        if let Some(d) = component_def(&p.component) {
+            return d.diameter * part_scale(p);
+        }
+    }
+    p.size
+}
+
+/// Names of component mesh files missing from `dir`.
+pub fn missing_assets(dir: &Path) -> Vec<String> {
+    let mut missing = Vec::new();
+    for c in COMPONENTS {
+        for m in c.meshes {
+            let p = dir.join(m.file);
+            if !p.exists() {
+                missing.push(m.file.to_string());
+            }
+        }
+    }
+    missing
+}
+
+#[derive(Clone, Copy)]
+pub struct RawTri {
+    pub p: [[f32; 3]; 3],
+    pub n: [[f32; 3]; 3],
+}
+
+static CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<RawTri>>>>> = OnceLock::new();
+
+/// Load a `.pfb` mesh (binary: "PFB1", u32 ntris, then per corner 3 f32 pos + 3 f32 normal).
+pub fn load_mesh(file: &str) -> Arc<Vec<RawTri>> {
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(m) = cache.lock().unwrap().get(file) {
+        return m.clone();
+    }
+    let path = resource_dir().join("assets").join("components").join(file);
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read component mesh {}: {}", path.display(), e));
+    assert!(data.len() >= 8 && &data[0..4] == b"PFB1", "bad pfb header in {}", path.display());
+    let ntri = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+    let body = &data[8..];
+    assert!(body.len() >= ntri * 3 * 6 * 4, "truncated pfb {}", path.display());
+    let mut tris = Vec::with_capacity(ntri);
+    let f = |off: usize| -> f32 { f32::from_le_bytes(body[off..off + 4].try_into().unwrap()) };
+    for t in 0..ntri {
+        let mut p = [[0.0f32; 3]; 3];
+        let mut n = [[0.0f32; 3]; 3];
+        for c in 0..3 {
+            let base = (t * 3 + c) * 24;
+            p[c] = [f(base), f(base + 4), f(base + 8)];
+            n[c] = [f(base + 12), f(base + 16), f(base + 20)];
+        }
+        tris.push(RawTri { p, n });
+    }
+    let arc = Arc::new(tris);
+    cache.lock().unwrap().insert(file.to_string(), arc.clone());
+    arc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_components_have_meshes() {
+        for c in COMPONENTS {
+            assert!(!c.meshes.is_empty(), "{} has no meshes", c.id);
+            for m in c.meshes {
+                let tris = load_mesh(m.file);
+                assert!(!tris.is_empty(), "{} mesh {} is empty", c.id, m.file);
+            }
+        }
+        assert!(component_def("grayhill-947705-017").is_some());
+        assert!(component_def("nkk-mrk112-a").is_some());
+        assert!(component_def("nkk-mrk206-a").is_some());
+        assert!(component_def("mts-102-a2").is_some());
+        assert!(component_def("3pdt-led-footswitch").is_some());
+        assert_eq!(components_for(PartKind::Footswitch).len(), 1);
+        assert_eq!(components_for(PartKind::Led).len(), 0);
+    }
+}
