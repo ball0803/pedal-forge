@@ -1,0 +1,149 @@
+import { componentDef } from "./components";
+import { clamp } from "./format";
+import type { Enclosure, Part } from "./types";
+
+/**
+ * Shared part geometry in top-view millimetres.
+ *
+ * The stages, hit testing, drag clamping and the snapping engine all measure
+ * parts with these helpers so an alignment guide never disagrees with the
+ * outline that was picked or the bounds the core enforces.
+ */
+
+/** Visual scale factor of a part, clamped to the inspector's 50–200% range. */
+export function partScale(part: Pick<Part, "scale">): number {
+  return clamp(part.scale ?? 1, 0.5, 2);
+}
+
+/** Outer diameter of a knob: component model diameter × scale, or built-in size. */
+export function knobDiameter(
+  part: Pick<Part, "component" | "size" | "scale">,
+): number {
+  if (part.component) {
+    const diameter = componentDef(part.component)?.diameter ?? part.size;
+    return diameter * partScale(part);
+  }
+  return part.size;
+}
+
+/** Horizontal centre in millimetres: jacks sit on the enclosure side walls. */
+export function partCenterX(
+  part: Pick<Part, "kind" | "x" | "side">,
+  enclosure: Pick<Enclosure, "w">,
+): number {
+  if (part.kind === "Jack") {
+    return part.side < 0 ? -enclosure.w / 2 : enclosure.w / 2;
+  }
+  return part.x;
+}
+
+function segmentClamp(value: number, lo: number, hi: number): number {
+  return lo > hi ? 0 : clamp(value, lo, hi);
+}
+
+/** Mirrors the core's `clamp_part` rules in `src-tauri/src/actions.rs`. */
+export function clampPartPosition(
+  part: Part,
+  x: number,
+  z: number,
+  enc: Pick<Enclosure, "w" | "d">,
+): { x: number; z: number } {
+  const ew = enc.w;
+  const ed = enc.d;
+  switch (part.kind) {
+    case "Knob": {
+      const m = knobDiameter(part) * 0.5;
+      return {
+        x: segmentClamp(x, -ew * 0.5 + m + 1, ew * 0.5 - m - 1),
+        z: segmentClamp(z, -ed * 0.5 + m + 1, ed * 0.5 - m - 1),
+      };
+    }
+    case "Toggle": {
+      const s = partScale(part);
+      return {
+        x: segmentClamp(x, -ew * 0.5 + 9 * s, ew * 0.5 - 9 * s),
+        z: segmentClamp(z, -ed * 0.5 + 10 * s, ed * 0.5 - 10 * s),
+      };
+    }
+    case "Led":
+      return {
+        x: segmentClamp(x, -ew * 0.5 + 6, ew * 0.5 - 6),
+        z: segmentClamp(z, -ed * 0.5 + 6, ed * 0.5 - 6),
+      };
+    case "Footswitch": {
+      const s = partScale(part);
+      return {
+        x: segmentClamp(x, -ew * 0.5 + 16 * s, ew * 0.5 - 16 * s),
+        z: segmentClamp(z, -ed * 0.5 + 24 * s, ed * 0.5 - 16 * s),
+      };
+    }
+    case "Jack":
+      return { x: 0, z: segmentClamp(z, -ed * 0.5 + 20, ed * 0.5 - 20) };
+    case "Asset": {
+      const m = Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5 + 1;
+      return {
+        x: segmentClamp(x, -ew * 0.5 + m, ew * 0.5 - m),
+        z: segmentClamp(z, -ed * 0.5 + m, ed * 0.5 - m),
+      };
+    }
+  }
+}
+
+/** Axis-aligned bounds of a part in top-view millimetres. */
+export interface PartBounds {
+  cx: number;
+  cz: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/** Half extents of a part's drawn footprint around its centre. */
+export function partHalfExtents(part: Part): { hx: number; hz: number } {
+  const s = partScale(part);
+  switch (part.kind) {
+    case "Knob": {
+      const r = knobDiameter(part) * 0.5;
+      return { hx: r, hz: r };
+    }
+    case "Footswitch":
+      return { hx: 14 * s, hz: 14 * s };
+    case "Toggle":
+      return { hx: 8 * s, hz: 8 * s };
+    case "Led": {
+      const r = Math.max(part.size, 8) * 0.6;
+      return { hx: r, hz: r };
+    }
+    case "Jack":
+      // Side-mounted jacks only take part in alignment along the wall.
+      return { hx: 0, hz: 0 };
+    case "Asset": {
+      const w = part.size * (part.asset_aspect ?? 1);
+      const h = part.size;
+      const radians = ((part.rotation ?? 0) * Math.PI) / 180;
+      const cos = Math.abs(Math.cos(radians));
+      const sin = Math.abs(Math.sin(radians));
+      return { hx: (w * cos + h * sin) / 2, hz: (w * sin + h * cos) / 2 };
+    }
+  }
+}
+
+/** Bounds of a part placed at `(x, z)`; jacks keep their side-wall centre. */
+export function partBoundsAt(
+  part: Part,
+  enclosure: Pick<Enclosure, "w" | "d">,
+  x: number,
+  z: number,
+): PartBounds {
+  const cx = part.kind === "Jack" ? partCenterX(part, enclosure) : x;
+  const { hx, hz } = partHalfExtents(part);
+  return {
+    cx,
+    cz: z,
+    minX: cx - hx,
+    maxX: cx + hx,
+    minZ: z - hz,
+    maxZ: z + hz,
+  };
+}
