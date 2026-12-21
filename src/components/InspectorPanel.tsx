@@ -1,0 +1,1363 @@
+import type { ReactNode } from "react";
+import { useAppStore } from "@/state/store";
+import { commandHint } from "@/lib/commands";
+import { componentDef, componentsFor } from "@/lib/components";
+import { ipc } from "@/lib/ipc";
+import { lockedAncestorGroupId } from "@/lib/layers";
+import {
+  MATERIAL_CUSTOM,
+  MATERIAL_PRESETS,
+  matchMaterialPreset,
+  materialPreset,
+} from "@/lib/materials";
+import {
+  COMPONENT_BUILTIN_LABEL,
+  COMPONENT_EMBED_HINT,
+  COMPONENT_EMBED_LABEL,
+  COMPONENT_EMBED_UNIT,
+  COMPONENT_MODEL_HINT,
+  COMPONENT_MODEL_LABEL,
+  FONT_OPTIONS,
+  FINISH_OPTIONS,
+  INDICATOR_STYLE_OPTIONS,
+  INSPECTOR_EXPORT_DESKTOP_ONLY,
+  INSPECTOR_EXPORT_LABEL,
+  INSPECTOR_PART_HINT,
+  INSPECTOR_PRESET_CUSTOM,
+  INSPECTOR_TITLE,
+  JACK_SIDE_OPTIONS,
+  KIND_LABELS,
+  KNOB_STYLE_OPTIONS,
+  LAYERS_LOCKED_BANNER_DETAIL,
+  LAYERS_LOCKED_BANNER_TITLE,
+  LAYERS_LOCKED_GROUP_DETAIL,
+  LAYERS_LOCKED_GROUP_TITLE,
+  LAYERS_UNLOCK_ACTION,
+  LAYERS_UNLOCK_GROUP_ACTION,
+  LIGHT_KIND_HINTS,
+  LIGHT_KIND_LABELS,
+  LIGHT_KIND_OPTIONS,
+  MATERIAL_FIXED_COLOR_HINT,
+  MATERIAL_OPTIONS,
+  MATERIAL_USES_COLOR,
+  SECTION_APPEARANCE,
+  SECTION_ENCLOSURE,
+  SECTION_GEOMETRY,
+  SECTION_LIGHT,
+  SECTION_PLACEMENT,
+  SECTION_PROJECT,
+  SECTION_TRANSFORM,
+  SECTION_TYPE,
+  TOGGLE_STYLE_OPTIONS,
+} from "@/lib/labels";
+import type {
+  Action,
+  EnclosurePatch,
+  Label,
+  LabelPatch,
+  LayerRef,
+  Light,
+  LightKind,
+  LightPatch,
+  Part,
+  PartPatch,
+  Rgb,
+} from "@/lib/types";
+import {
+  Button,
+  ColorField,
+  Field,
+  NumberField,
+  Segmented,
+  SelectField,
+  SliderField,
+  Switch,
+  TextField,
+} from "./ui";
+import {
+  IconBox,
+  IconCopy,
+  IconFolder,
+  IconLabel,
+  IconLight,
+  IconLock,
+  IconTrash,
+  PartIcon,
+} from "./icons";
+
+/* Small inspector building blocks ----------------------------------------- */
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="inspector-section">
+      <h3 className="inspector-section-title">{title}</h3>
+      <div className="inspector-section-body">{children}</div>
+    </section>
+  );
+}
+
+function LabeledNumber({
+  label,
+  value,
+  onCommit,
+  min,
+  max,
+  step,
+  decimals,
+  suffix,
+  ariaLabel,
+  className,
+}: {
+  label: string;
+  value: number;
+  onCommit: (value: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  decimals?: number;
+  suffix?: string;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  return (
+    <Field label={label} className={className}>
+      <NumberField
+        value={value}
+        onCommit={onCommit}
+        min={min}
+        max={max}
+        step={step}
+        decimals={decimals}
+        suffix={suffix}
+        ariaLabel={ariaLabel ?? label}
+      />
+    </Field>
+  );
+}
+
+/**
+ * A slider bound to the store: dragging is one history gesture, while typing
+ * a number or nudging the range with the keyboard commits as a coalesced edit.
+ */
+function InspectorSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  unit,
+  decimals = 0,
+  coalesceKey,
+  build,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+  decimals?: number;
+  coalesceKey: string;
+  build: (value: number) => Action;
+}) {
+  return (
+    <SliderField
+      label={label}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      unit={unit}
+      decimals={decimals}
+      onGestureStart={() => useAppStore.getState().beginGesture()}
+      onGestureChange={(next) => {
+        void useAppStore.getState().gestureAction(build(next));
+      }}
+      onGestureEnd={() => {
+        void useAppStore.getState().endGesture();
+      }}
+      onCommit={(next) => {
+        void useAppStore.getState().dispatch(build(next), { coalesce: coalesceKey });
+      }}
+    />
+  );
+}
+
+/** Colour + PBR surface controls with common metal/plastic presets. */
+function MaterialControls({
+  label,
+  partId,
+  field,
+  color,
+  metallic,
+  roughness,
+  update,
+}: {
+  label: string;
+  partId: number;
+  field: "color" | "aux";
+  color: Rgb;
+  metallic: number;
+  roughness: number;
+  update: (patch: PartPatch, coalesce?: string) => void;
+}) {
+  const presetId = matchMaterialPreset(color, metallic, roughness);
+  const presetOptions = [
+    { value: MATERIAL_CUSTOM, label: "Custom" },
+    ...MATERIAL_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+  ];
+  const applyPreset = (id: string): void => {
+    if (id === MATERIAL_CUSTOM) {
+      return;
+    }
+    const preset = materialPreset(id);
+    if (!preset) {
+      return;
+    }
+    update(
+      field === "color"
+        ? {
+            color: preset.color,
+            color_metallic: preset.metallic,
+            color_roughness: preset.roughness,
+          }
+        : {
+            aux_color: preset.color,
+            aux_metallic: preset.metallic,
+            aux_roughness: preset.roughness,
+          },
+    );
+  };
+  return (
+    <>
+      <SelectField<string>
+        label={`${label} preset`}
+        value={presetId}
+        options={presetOptions}
+        onChange={applyPreset}
+        title="Apply a common metal or plastic surface preset"
+      />
+      <ColorField
+        label={label}
+        value={color}
+        onChange={(next) =>
+          update(
+            field === "color" ? { color: next } : { aux_color: next },
+            `part:${partId}:${field}:color`,
+          )
+        }
+      />
+      <InspectorSlider
+        label="Metallic"
+        value={Math.round(metallic * 100)}
+        min={0}
+        max={100}
+        step={1}
+        unit="%"
+        decimals={0}
+        coalesceKey={`part:${partId}:${field}:metallic`}
+        build={(value) => ({
+          type: "updatePart",
+          id: partId,
+          patch:
+            field === "color" ? { color_metallic: value / 100 } : { aux_metallic: value / 100 },
+        })}
+      />
+      <InspectorSlider
+        label="Roughness"
+        value={Math.round(roughness * 100)}
+        min={0}
+        max={100}
+        step={1}
+        unit="%"
+        decimals={0}
+        coalesceKey={`part:${partId}:${field}:roughness`}
+        build={(value) => ({
+          type: "updatePart",
+          id: partId,
+          patch:
+            field === "color" ? { color_roughness: value / 100 } : { aux_roughness: value / 100 },
+        })}
+      />
+    </>
+  );
+}
+
+/* Part inspector ---------------------------------------------------------- */
+
+function PartInspector({ part }: { part: Part }) {
+  const id = part.id;
+  const comp = part.component ? componentDef(part.component) : undefined;
+  const hasComponent = comp !== undefined;
+  const componentSelectable =
+    part.kind === "Knob" || part.kind === "Toggle" || part.kind === "Footswitch";
+  const modelOptions = componentSelectable
+    ? [
+        { value: "", label: COMPONENT_BUILTIN_LABEL },
+        ...componentsFor(part.kind).map((option) => ({
+          value: option.id,
+          label: option.label,
+        })),
+      ]
+    : [];
+
+  const update = (patch: PartPatch, coalesce?: string): void => {
+    void useAppStore
+      .getState()
+      .dispatch({ type: "updatePart", id, patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const setComponent = (component: string): void => {
+    void useAppStore.getState().dispatch({ type: "setComponent", id, component });
+  };
+
+  const resetSize = (): void => {
+    void useAppStore.getState().dispatch({ type: "resetPartSize", id });
+  };
+  const resetAllSizes = (): void => {
+    void useAppStore.getState().dispatch({ type: "resetAllSizes" });
+  };
+
+  const replaceAssetImage = (): void => {
+    ipc
+      .pickAssetPath()
+      .then((path) => {
+        if (path) {
+          return useAppStore.getState().dispatch({ type: "replaceAsset", id, path });
+        }
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        useAppStore
+          .getState()
+          .setStatus(
+            "error",
+            error instanceof Error ? error.message : "Could not import asset",
+          );
+      });
+  };
+
+  const commitName = (value: string): boolean => {
+    const name = value.trim().slice(0, 80);
+    if (!name) {
+      return false;
+    }
+    if (name !== part.name) {
+      update({ name }, `part:${id}:name`);
+      return true;
+    }
+    return name === value;
+  };
+
+  return (
+    <div className="inspector-content">
+      <div className="inspector-head">
+        <span className="inspector-tile">
+          <PartIcon kind={part.kind} size={20} />
+        </span>
+        <div className="inspector-head-main">
+          <TextField
+            value={part.name}
+            onCommit={commitName}
+            maxLength={80}
+            ariaLabel="Part name"
+            placeholder="Part name"
+          />
+          <span className="inspector-sub">{KIND_LABELS[part.kind]}</span>
+        </div>
+      </div>
+
+      <Section title={SECTION_PLACEMENT}>
+        {part.kind === "Jack" ? (
+          <LabeledNumber
+            label="Position along side"
+            value={part.z}
+            onCommit={(value) => update({ z: value }, `part:${id}:z`)}
+            step={0.5}
+            decimals={2}
+            suffix="mm"
+            ariaLabel="Position along side (Z)"
+          />
+        ) : (
+          <div className="field-grid-2">
+            <LabeledNumber
+              label="X"
+              value={part.x}
+              onCommit={(value) => update({ x: value }, `part:${id}:x`)}
+              step={0.5}
+              decimals={2}
+              suffix="mm"
+              ariaLabel="Position X"
+            />
+            <LabeledNumber
+              label="Z"
+              value={part.z}
+              onCommit={(value) => update({ z: value }, `part:${id}:z`)}
+              step={0.5}
+              decimals={2}
+              suffix="mm"
+              ariaLabel="Position Z"
+            />
+          </div>
+        )}
+      </Section>
+
+      <Section title={SECTION_GEOMETRY}>
+        {componentSelectable && (
+          <SelectField<string>
+            label={COMPONENT_MODEL_LABEL}
+            value={part.component}
+            options={modelOptions}
+            onChange={setComponent}
+            title={COMPONENT_MODEL_HINT}
+          />
+        )}
+        {hasComponent && (
+          <LabeledNumber
+            label={COMPONENT_EMBED_LABEL}
+            value={part.embed}
+            onCommit={(embed) => update({ embed }, `part:${id}:embed`)}
+            min={-20}
+            max={40}
+            step={0.1}
+            decimals={2}
+            suffix={COMPONENT_EMBED_UNIT}
+            ariaLabel="Embed depth in millimetres"
+          />
+        )}
+        {hasComponent && (
+          <span className="field-hint">
+            {COMPONENT_EMBED_HINT} Model default: {comp?.defaultEmbed ?? 0} mm.
+          </span>
+        )}
+
+        {part.kind === "Knob" && (
+          <>
+            {!hasComponent && (
+              <>
+                <InspectorSlider
+                  label="Diameter"
+                  value={part.size}
+                  min={10}
+                  max={28}
+                  step={0.5}
+                  unit="mm"
+                  decimals={1}
+                  coalesceKey={`part:${id}:size`}
+                  build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
+                />
+                <SelectField
+                  label="Body style"
+                  value={part.style}
+                  options={KNOB_STYLE_OPTIONS}
+                  onChange={(style) => update({ style })}
+                />
+                <InspectorSlider
+                  label="Pointer size"
+                  value={Math.round(part.pointer_scale * 100)}
+                  min={30}
+                  max={250}
+                  step={1}
+                  unit="%"
+                  decimals={0}
+                  coalesceKey={`part:${id}:pointer`}
+                  build={(value) => ({
+                    type: "updatePart",
+                    id,
+                    patch: { pointer_scale: value / 100 },
+                  })}
+                />
+              </>
+            )}
+            {hasComponent && (
+              <InspectorSlider
+                label="Scale"
+                value={Math.round(part.scale * 100)}
+                min={50}
+                max={200}
+                step={1}
+                unit="%"
+                decimals={0}
+                coalesceKey={`part:${id}:scale`}
+                build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+              />
+            )}
+            {hasComponent && (
+              <SelectField
+                label="Indicator"
+                value={part.indicator_style}
+                options={INDICATOR_STYLE_OPTIONS}
+                onChange={(indicator_style) => update({ indicator_style })}
+              />
+            )}
+            <Switch
+              label="Tick marks"
+              checked={part.indicator_ticks}
+              onChange={(indicator_ticks) => update({ indicator_ticks })}
+            />
+            {part.indicator_ticks && (
+              <InspectorSlider
+                label="Steps"
+                value={part.indicator_steps}
+                min={2}
+                max={20}
+                step={1}
+                decimals={0}
+                coalesceKey={`part:${id}:steps`}
+                build={(value) => ({ type: "updatePart", id, patch: { indicator_steps: value } })}
+              />
+            )}
+            <Switch
+              label="MIN / MAX labels"
+              checked={part.indicator_minmax}
+              onChange={(indicator_minmax) => update({ indicator_minmax })}
+            />
+            <InspectorSlider
+              label="Value"
+              value={Math.round(part.value * 100)}
+              min={0}
+              max={100}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:value`}
+              build={(value) => ({ type: "updatePart", id, patch: { value: value / 100 } })}
+            />
+          </>
+        )}
+
+        {part.kind === "Asset" && (
+          <>
+            <Button variant="ghost" size="sm" onClick={replaceAssetImage} title="Choose another SVG or PNG">
+              Replace image…
+            </Button>
+            <InspectorSlider
+              label="Height"
+              value={part.size}
+              min={2}
+              max={40}
+              step={0.5}
+              unit="mm"
+              decimals={1}
+              coalesceKey={`part:${id}:size`}
+              build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
+            />
+            <LabeledNumber
+              label="Rotation"
+              value={part.rotation}
+              onCommit={(rotation) => update({ rotation }, `part:${id}:rotation`)}
+              min={-360}
+              max={360}
+              step={1}
+              decimals={1}
+              suffix="°"
+              ariaLabel="Asset rotation"
+            />
+          </>
+        )}
+
+        {part.kind === "Toggle" && (
+          <>
+            {!hasComponent && (
+              <SelectField
+                label="Style"
+                value={part.style}
+                options={TOGGLE_STYLE_OPTIONS}
+                onChange={(style) => update({ style })}
+              />
+            )}
+            {hasComponent && (
+              <InspectorSlider
+                label="Scale"
+                value={Math.round(part.scale * 100)}
+                min={50}
+                max={200}
+                step={1}
+                unit="%"
+                decimals={0}
+                coalesceKey={`part:${id}:scale`}
+                build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+              />
+            )}
+            <Switch
+              label="Tilted right"
+              checked={part.on}
+              onChange={(on) => update({ on })}
+            />
+          </>
+        )}
+
+        {part.kind === "Led" && (
+          <>
+            <InspectorSlider
+              label="Size"
+              value={part.size}
+              min={4}
+              max={12}
+              step={0.5}
+              unit="mm"
+              decimals={1}
+              coalesceKey={`part:${id}:size`}
+              build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
+            />
+            <Switch label="Lit" checked={part.on} onChange={(on) => update({ on })} />
+          </>
+        )}
+
+        {part.kind === "Footswitch" && (
+          <>
+            <InspectorSlider
+              label="Scale"
+              value={Math.round(part.scale * 100)}
+              min={50}
+              max={200}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:scale`}
+              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+            />
+            <Switch
+              label="Colour cap top"
+              checked={part.cap_top_color}
+              onChange={(cap_top_color) => update({ cap_top_color })}
+            />
+            <Switch label="Pressed" checked={part.on} onChange={(on) => update({ on })} />
+          </>
+        )}
+
+        {(part.kind === "Knob" || part.kind === "Toggle" || part.kind === "Footswitch" || part.kind === "Asset") && (
+          <div className="field-grid-2">
+            <Button variant="ghost" size="sm" onClick={resetSize} title="Reset this part's size to the default">
+              Reset size
+            </Button>
+            <Button variant="ghost" size="sm" onClick={resetAllSizes} title="Reset every part's size to the default">
+              Reset all sizes
+            </Button>
+          </div>
+        )}
+
+        {part.kind === "Jack" && (
+          <Field label="Side">
+            <Segmented<number>
+              block
+              ariaLabel="Jack side"
+              options={JACK_SIDE_OPTIONS.map((option) => ({
+                value: option.value,
+                label: option.label,
+              }))}
+              value={part.side}
+              onChange={(side) => update({ side })}
+            />
+          </Field>
+        )}
+      </Section>
+
+      <Section title={SECTION_APPEARANCE}>
+        {part.kind === "Knob" && (
+          <>
+            <MaterialControls
+              label="Body colour"
+              partId={id}
+              field="color"
+              color={part.color}
+              metallic={part.color_metallic}
+              roughness={part.color_roughness}
+              update={update}
+            />
+            {!hasComponent && (
+              <MaterialControls
+                label="Pointer colour"
+                partId={id}
+                field="aux"
+                color={part.aux_color}
+                metallic={part.aux_metallic}
+                roughness={part.aux_roughness}
+                update={update}
+              />
+            )}
+            {hasComponent &&
+              (part.indicator_style > 0 || part.indicator_ticks || part.indicator_minmax) && (
+                <MaterialControls
+                  label="Indicator colour"
+                  partId={id}
+                  field="aux"
+                  color={part.aux_color}
+                  metallic={part.aux_metallic}
+                  roughness={part.aux_roughness}
+                  update={update}
+                />
+              )}
+          </>
+        )}
+
+        {part.kind === "Toggle" && (
+          <>
+            {!hasComponent && (
+              <MaterialControls
+                label="Lever colour"
+                partId={id}
+                field="color"
+                color={part.color}
+                metallic={part.color_metallic}
+                roughness={part.color_roughness}
+                update={update}
+              />
+            )}
+            <SelectField
+              label="Hardware finish"
+              value={part.finish}
+              options={FINISH_OPTIONS}
+              onChange={(finish) => update({ finish })}
+            />
+          </>
+        )}
+
+        {part.kind === "Led" && (
+          <>
+            <ColorField
+              label="LED colour"
+              value={part.color}
+              onChange={(color) => update({ color }, `part:${id}:color`)}
+            />
+            <ColorField
+              label="Off colour"
+              value={part.aux_color}
+              onChange={(aux_color) => update({ aux_color }, `part:${id}:aux_color`)}
+            />
+          </>
+        )}
+
+        {part.kind === "Footswitch" && (
+          <>
+            {part.cap_top_color && (
+              <MaterialControls
+                label="Cap top colour"
+                partId={id}
+                field="color"
+                color={part.color}
+                metallic={part.color_metallic}
+                roughness={part.color_roughness}
+                update={update}
+              />
+            )}
+            <MaterialControls
+              label="Ring colour"
+              partId={id}
+              field="aux"
+              color={part.aux_color}
+              metallic={part.aux_metallic}
+              roughness={part.aux_roughness}
+              update={update}
+            />
+            <SelectField
+              label="Hardware finish"
+              value={part.finish}
+              options={FINISH_OPTIONS}
+              onChange={(finish) => update({ finish })}
+            />
+          </>
+        )}
+
+        {part.kind === "Jack" && (
+          <SelectField
+            label="Hardware finish"
+            value={part.finish}
+            options={FINISH_OPTIONS}
+            onChange={(finish) => update({ finish })}
+          />
+        )}
+      </Section>
+
+      <div className="inspector-footer">
+        <Button
+          variant="ghost"
+          icon={<IconCopy size={15} />}
+          title={commandHint("edit.duplicate")}
+          onClick={() => {
+            void useAppStore.getState().dispatch({ type: "duplicatePart", id });
+          }}
+        >
+          Duplicate
+        </Button>
+        <span className="inspector-footer-spacer" />
+        <Button
+          variant="danger"
+          icon={<IconTrash size={15} />}
+          title={commandHint("edit.delete")}
+          onClick={() => {
+            void useAppStore.getState().dispatch({ type: "deletePart", id });
+          }}
+        >
+          Delete
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* Label inspector --------------------------------------------------------- */
+
+function LabelInspector({ label }: { label: Label }) {
+  const id = label.id;
+
+  const update = (patch: LabelPatch, coalesce?: string): void => {
+    void useAppStore
+      .getState()
+      .dispatch({ type: "updateLabel", id, patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const fontLabel = FONT_OPTIONS.find((option) => option.value === label.font)?.label ?? "Label";
+
+  return (
+    <div className="inspector-content">
+      <div className="inspector-head">
+        <span className="inspector-tile">
+          <IconLabel size={20} />
+        </span>
+        <div className="inspector-head-main">
+          <TextField
+            value={label.text}
+            onCommit={(text) => {
+              update({ text }, `label:${id}:text`);
+              return true;
+            }}
+            maxLength={80}
+            ariaLabel="Label text"
+            placeholder="Label text"
+          />
+          <span className="inspector-sub">{fontLabel}</span>
+        </div>
+      </div>
+
+      <Section title={SECTION_PLACEMENT}>
+        <div className="field-grid-2">
+          <LabeledNumber
+            label="X"
+            value={label.x}
+            onCommit={(value) => update({ x: value }, `label:${id}:x`)}
+            step={0.5}
+            decimals={2}
+            suffix="mm"
+            ariaLabel="Label X"
+          />
+          <LabeledNumber
+            label="Z"
+            value={label.z}
+            onCommit={(value) => update({ z: value }, `label:${id}:z`)}
+            step={0.5}
+            decimals={2}
+            suffix="mm"
+            ariaLabel="Label Z"
+          />
+        </div>
+        <InspectorSlider
+          label="Size"
+          value={label.size}
+          min={0.8}
+          max={8}
+          step={0.1}
+          unit="mm"
+          decimals={1}
+          coalesceKey={`label:${id}:size`}
+          build={(value) => ({ type: "updateLabel", id, patch: { size: value } })}
+        />
+        <LabeledNumber
+          label="Rotation"
+          value={label.rotation}
+          onCommit={(value) => update({ rotation: value }, `label:${id}:rotation`)}
+          min={-180}
+          max={180}
+          step={1}
+          decimals={1}
+          suffix="°"
+          ariaLabel="Label rotation in degrees"
+        />
+      </Section>
+
+      <Section title={SECTION_TYPE}>
+        <SelectField
+          label="Font"
+          value={label.font}
+          options={FONT_OPTIONS}
+          onChange={(font) => update({ font })}
+        />
+        <ColorField
+          label="Colour"
+          value={label.color}
+          onChange={(color) => update({ color }, `label:${id}:color`)}
+        />
+      </Section>
+
+      <div className="inspector-footer">
+        <span className="inspector-footer-spacer" />
+        <Button
+          variant="danger"
+          icon={<IconTrash size={15} />}
+          title={commandHint("edit.delete")}
+          onClick={() => {
+            void useAppStore.getState().dispatch({ type: "deleteLabel", id });
+          }}
+        >
+          Delete
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* Light inspector --------------------------------------------------------- */
+
+function LightInspector({ light }: { light: Light }) {
+  const id = light.id;
+
+  const update = (patch: LightPatch, coalesce?: string): void => {
+    void useAppStore
+      .getState()
+      .dispatch({ type: "updateLight", id, patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const commitName = (value: string): boolean => {
+    const name = value.trim().slice(0, 80);
+    if (!name) {
+      return false;
+    }
+    if (name !== light.name) {
+      update({ name }, `light:${id}:name`);
+      return true;
+    }
+    return name === value;
+  };
+
+  const isSun = light.kind === "Sun";
+  const hasSize = light.kind !== "Sun";
+  const kindLabel = LIGHT_KIND_LABELS[light.kind];
+
+  return (
+    <div className="inspector-content">
+      <div className="inspector-head">
+        <span className="inspector-tile">
+          <IconLight size={20} />
+        </span>
+        <div className="inspector-head-main">
+          <TextField
+            value={light.name}
+            onCommit={commitName}
+            maxLength={80}
+            ariaLabel="Light name"
+            placeholder="Light name"
+          />
+          <span className="inspector-sub">{kindLabel} light</span>
+        </div>
+      </div>
+
+      <Section title={SECTION_LIGHT}>
+        <Segmented<LightKind>
+          block
+          ariaLabel="Light type"
+          options={LIGHT_KIND_OPTIONS.map((option) => ({
+            value: option.value,
+            label: option.label,
+            title: LIGHT_KIND_HINTS[option.value],
+          }))}
+          value={light.kind}
+          onChange={(kind) => update({ kind })}
+        />
+        <span className="field-hint">{LIGHT_KIND_HINTS[light.kind]}</span>
+        <Switch
+          label="Light on"
+          checked={light.enabled}
+          onChange={(enabled) => update({ enabled })}
+        />
+        <ColorField
+          label="Colour"
+          value={light.color}
+          onChange={(color) => update({ color }, `light:${id}:color`)}
+        />
+        <InspectorSlider
+          label={isSun ? "Strength" : "Power"}
+          value={light.power}
+          min={0}
+          max={isSun ? 20 : 500}
+          step={isSun ? 0.1 : 1}
+          unit={isSun ? undefined : "W"}
+          decimals={isSun ? 1 : 0}
+          coalesceKey={`light:${id}:power`}
+          build={(power) => ({ type: "updateLight", id, patch: { power } })}
+        />
+        {hasSize && (
+          <InspectorSlider
+            label={light.kind === "Area" ? "Size" : "Radius"}
+            value={light.size}
+            min={1}
+            max={300}
+            step={1}
+            unit="mm"
+            decimals={0}
+            coalesceKey={`light:${id}:size`}
+            build={(size) => ({ type: "updateLight", id, patch: { size } })}
+          />
+        )}
+        {light.kind === "Spot" && (
+          <>
+            <InspectorSlider
+              label="Spot angle"
+              value={light.spot_angle}
+              min={5}
+              max={170}
+              step={1}
+              unit="°"
+              decimals={0}
+              coalesceKey={`light:${id}:spot_angle`}
+              build={(spot_angle) => ({ type: "updateLight", id, patch: { spot_angle } })}
+            />
+            <InspectorSlider
+              label="Spot blend"
+              value={Math.round(light.spot_blend * 100)}
+              min={0}
+              max={100}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`light:${id}:spot_blend`}
+              build={(value) => ({ type: "updateLight", id, patch: { spot_blend: value / 100 } })}
+            />
+          </>
+        )}
+      </Section>
+
+      <Section title={SECTION_TRANSFORM}>
+        <div className="field-grid-3">
+          <LabeledNumber
+            label="X"
+            value={light.x}
+            onCommit={(x) => update({ x }, `light:${id}:x`)}
+            min={-500}
+            max={500}
+            step={1}
+            decimals={1}
+            suffix="mm"
+            ariaLabel="Light position X"
+          />
+          <LabeledNumber
+            label="Y"
+            value={light.y}
+            onCommit={(y) => update({ y }, `light:${id}:y`)}
+            min={0}
+            max={500}
+            step={1}
+            decimals={1}
+            suffix="mm"
+            ariaLabel="Light height Y"
+          />
+          <LabeledNumber
+            label="Z"
+            value={light.z}
+            onCommit={(z) => update({ z }, `light:${id}:z`)}
+            min={-500}
+            max={500}
+            step={1}
+            decimals={1}
+            suffix="mm"
+            ariaLabel="Light position Z"
+          />
+        </div>
+        <div className="field-grid-2">
+          <LabeledNumber
+            label="Yaw"
+            value={light.yaw}
+            onCommit={(yaw) => update({ yaw }, `light:${id}:yaw`)}
+            min={-360}
+            max={360}
+            step={1}
+            decimals={1}
+            suffix="°"
+            ariaLabel="Light yaw in degrees"
+          />
+          <LabeledNumber
+            label="Pitch"
+            value={light.pitch}
+            onCommit={(pitch) => update({ pitch }, `light:${id}:pitch`)}
+            min={-89}
+            max={89}
+            step={1}
+            decimals={1}
+            suffix="°"
+            ariaLabel="Light pitch in degrees"
+          />
+        </div>
+        <span className="field-hint">
+          Drag the light in the preview to move it, or drag its aim handle to rotate it.
+        </span>
+      </Section>
+
+      <div className="inspector-footer">
+        <Button
+          variant="ghost"
+          icon={<IconCopy size={15} />}
+          title={commandHint("edit.duplicate")}
+          onClick={() => {
+            void useAppStore.getState().dispatch({ type: "duplicateLight", id });
+          }}
+        >
+          Duplicate
+        </Button>
+        <span className="inspector-footer-spacer" />
+        <Button
+          variant="danger"
+          icon={<IconTrash size={15} />}
+          title={commandHint("edit.delete")}
+          onClick={() => {
+            void useAppStore.getState().dispatch({ type: "deleteLight", id });
+          }}
+        >
+          Delete
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* Enclosure inspector ----------------------------------------------------- */
+
+function EnclosureInspector() {
+  const presets = useAppStore((s) => s.presets);
+  const enclosure = useAppStore((s) => s.project?.enclosure ?? null);
+  const exportRoot = useAppStore((s) => s.exportRoot);
+  const isDesktop = useAppStore((s) => s.isDesktop);
+
+  if (!enclosure) {
+    return null;
+  }
+
+  const setEnclosure = (patch: EnclosurePatch, coalesce?: string): void => {
+    void useAppStore
+      .getState()
+      .dispatch({ type: "setEnclosure", patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const presetOptions: { value: string; label: string; disabled?: boolean }[] = presets.map(
+    (preset) => ({ value: preset.name, label: preset.name }),
+  );
+  const presetKnown = presets.some((preset) => preset.name === enclosure.preset);
+  if (!presetKnown) {
+    presetOptions.push({
+      value: enclosure.preset,
+      label: enclosure.preset === INSPECTOR_PRESET_CUSTOM ? INSPECTOR_PRESET_CUSTOM : enclosure.preset,
+      disabled: true,
+    });
+  }
+  const usesColor = MATERIAL_USES_COLOR[enclosure.material];
+
+  return (
+    <div className="inspector-content">
+      <div className="inspector-head">
+        <span className="inspector-tile">
+          <IconBox size={20} />
+        </span>
+        <div className="inspector-head-main">
+          <span className="inspector-title">Enclosure</span>
+          <span className="inspector-sub">{enclosure.preset}</span>
+        </div>
+      </div>
+
+      <Section title={SECTION_ENCLOSURE}>
+        <SelectField
+          label="Preset"
+          value={enclosure.preset}
+          options={presetOptions}
+          onChange={(preset) => {
+            if (preset !== enclosure.preset) {
+              void useAppStore.getState().dispatch({ type: "applyPreset", preset });
+            }
+          }}
+        />
+        <SelectField
+          label="Material"
+          value={enclosure.material}
+          options={MATERIAL_OPTIONS}
+          onChange={(material) => setEnclosure({ material })}
+        />
+        <ColorField
+          label="Colour"
+          value={enclosure.color}
+          disabled={!usesColor}
+          title={MATERIAL_FIXED_COLOR_HINT}
+          onChange={(color) => setEnclosure({ color }, "enclosure:color")}
+        />
+        <div className="field">
+          <span className="field-label">Dimensions</span>
+          <div className="field-grid-3">
+            <LabeledNumber
+              label="W"
+              value={enclosure.w}
+              min={35}
+              max={200}
+              step={0.5}
+              decimals={1}
+              suffix="mm"
+              ariaLabel="Enclosure width"
+              onCommit={(w) => setEnclosure({ w }, "enclosure:w")}
+            />
+            <LabeledNumber
+              label="D"
+              value={enclosure.d}
+              min={35}
+              max={200}
+              step={0.5}
+              decimals={1}
+              suffix="mm"
+              ariaLabel="Enclosure depth"
+              onCommit={(d) => setEnclosure({ d }, "enclosure:d")}
+            />
+            <LabeledNumber
+              label="H"
+              value={enclosure.h}
+              min={18}
+              max={70}
+              step={0.5}
+              decimals={1}
+              suffix="mm"
+              ariaLabel="Enclosure height"
+              onCommit={(h) => setEnclosure({ h }, "enclosure:h")}
+            />
+          </div>
+        </div>
+        <Switch
+          label="Corner-lid screws"
+          checked={enclosure.screws}
+          onChange={(screws) => setEnclosure({ screws })}
+        />
+      </Section>
+
+      <Section title={SECTION_PROJECT}>
+        <p className="inspector-hint">{INSPECTOR_PART_HINT}</p>
+        <div className="inspector-export">
+          <span className="field-label">{INSPECTOR_EXPORT_LABEL}</span>
+          {isDesktop ? (
+            <>
+              <code className="inspector-export-path" title={exportRoot}>
+                {exportRoot || "Not configured"}
+              </code>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="inspector-export-btn"
+                icon={<IconFolder size={14} />}
+                disabled={!exportRoot}
+                title={commandHint("file.openExports")}
+                onClick={() => {
+                  if (exportRoot) {
+                    void useAppStore.getState().openFolder(exportRoot);
+                  }
+                }}
+              >
+                Open exports folder
+              </Button>
+            </>
+          ) : (
+            <span className="field-hint">{INSPECTOR_EXPORT_DESKTOP_ONLY}</span>
+          )}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+/* Inspector shell --------------------------------------------------------- */
+
+export function InspectorPanel() {
+  const project = useAppStore((s) => s.project);
+  const selection = useAppStore((s) => s.selection);
+
+  if (!project) {
+    return null;
+  }
+
+  let key: string;
+  let content: ReactNode;
+  let selectedRef: LayerRef | null = null;
+  let ownLocked = false;
+  if (selection.kind === "part") {
+    const part = project.parts.find((candidate) => candidate.id === selection.id);
+    key = `part-${selection.id}`;
+    content = part ? <PartInspector part={part} /> : <EnclosureInspector />;
+    selectedRef = part ? { kind: "part", id: part.id } : null;
+    ownLocked = part?.locked ?? false;
+  } else if (selection.kind === "label") {
+    const label = project.labels.find((candidate) => candidate.id === selection.id);
+    key = `label-${selection.id}`;
+    content = label ? <LabelInspector label={label} /> : <EnclosureInspector />;
+    selectedRef = label ? { kind: "label", id: label.id } : null;
+    ownLocked = label?.locked ?? false;
+  } else if (selection.kind === "light") {
+    const light = (project.lights ?? []).find((candidate) => candidate.id === selection.id);
+    key = `light-${selection.id}`;
+    content = light ? <LightInspector light={light} /> : <EnclosureInspector />;
+    selectedRef = light ? { kind: "light", id: light.id } : null;
+    ownLocked = light?.locked ?? false;
+  } else {
+    key = "enclosure";
+    content = <EnclosureInspector />;
+  }
+
+  const lockedGroupId =
+    selectedRef && !ownLocked ? lockedAncestorGroupId(project.layers, selectedRef) : null;
+  const lockSource: "self" | "group" | null = ownLocked
+    ? "self"
+    : lockedGroupId !== null
+      ? "group"
+      : null;
+
+  const unlock = (): void => {
+    const store = useAppStore.getState();
+    if (lockSource === "self" && selectedRef) {
+      void store.dispatch({
+        type: "updateLayer",
+        node: selectedRef,
+        patch: { locked: false },
+      });
+    } else if (lockSource === "group" && lockedGroupId !== null) {
+      void store.dispatch({
+        type: "updateLayerGroup",
+        id: lockedGroupId,
+        patch: { locked: false },
+      });
+    }
+  };
+
+  return (
+    <aside className="dock inspector-card" aria-label="Inspector">
+      <header className="dock-head">
+        <h2 className="dock-title">{INSPECTOR_TITLE}</h2>
+      </header>
+      <div className="inspector-scroll" key={key}>
+        {lockSource !== null && (
+          <div className="banner banner--locked inspector-lock" role="status">
+            <IconLock size={15} />
+            <div className="banner-text">
+              <span className="banner-title">
+                {lockSource === "self"
+                  ? LAYERS_LOCKED_BANNER_TITLE
+                  : LAYERS_LOCKED_GROUP_TITLE}
+              </span>
+              <span className="banner-detail">
+                {lockSource === "self"
+                  ? LAYERS_LOCKED_BANNER_DETAIL
+                  : LAYERS_LOCKED_GROUP_DETAIL}
+              </span>
+            </div>
+            <Button size="sm" variant="default" onClick={unlock}>
+              {lockSource === "self"
+                ? LAYERS_UNLOCK_ACTION
+                : LAYERS_UNLOCK_GROUP_ACTION}
+            </Button>
+          </div>
+        )}
+        <div className="inspector-body" inert={lockSource !== null ? true : undefined}>
+          {content}
+        </div>
+      </div>
+    </aside>
+  );
+}
