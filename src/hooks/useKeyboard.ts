@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useAppStore } from "@/state/store";
-import { runCommand, ZOOM_STEP } from "@/lib/commands";
-import { isSelectionLocked } from "@/lib/layers";
+import { deleteSelection, runCommand, ZOOM_STEP } from "@/lib/commands";
+import { isSelectionLocked, selectionPartIds } from "@/lib/layers";
 
 const NUDGE_STEP = 0.5;
 const NUDGE_COARSE_STEP = 2;
@@ -52,7 +52,10 @@ function nudge(event: KeyboardEvent, key: string, coarse: boolean): void {
   const project = store.project;
   if (
     !project ||
-    (selection.kind !== "part" && selection.kind !== "label" && selection.kind !== "light")
+    (selection.kind !== "part" &&
+      selection.kind !== "parts" &&
+      selection.kind !== "label" &&
+      selection.kind !== "light")
   ) {
     return;
   }
@@ -80,33 +83,42 @@ function nudge(event: KeyboardEvent, key: string, coarse: boolean): void {
       return;
   }
 
-  if (selection.kind === "part") {
-    const part = project.parts.find((candidate) => candidate.id === selection.id);
-    if (!part) {
+  if (selection.kind === "part" || selection.kind === "parts") {
+    const parts = [];
+    for (const id of selectionPartIds(selection)) {
+      const part = project.parts.find((candidate) => candidate.id === id);
+      if (part) {
+        parts.push(part);
+      }
+    }
+    if (parts.length === 0) {
       return;
     }
     // Jacks live on the enclosure sides, so only the vertical arrows move them.
-    if (part.kind === "Jack" && dx !== 0) {
+    const movable = dx !== 0 ? parts.filter((part) => part.kind !== "Jack") : parts;
+    if (movable.length === 0) {
       return;
     }
     event.preventDefault();
-    const id = part.id;
-    // Offsets are applied to the latest project once earlier keys have landed,
-    // so fast repeated presses never overwrite one another.
-    void store.applyLatest(
-      (latest) => {
-        const target = latest.parts.find((candidate) => candidate.id === id);
-        if (!target) {
-          return null;
-        }
-        const patch =
-          target.kind === "Jack"
-            ? { z: roundMm(target.z + dz) }
-            : { x: roundMm(target.x + dx), z: roundMm(target.z + dz) };
-        return { type: "updatePart", id: target.id, patch };
-      },
-      { coalesce: `nudge:${id}` },
-    );
+    for (const part of movable) {
+      const id = part.id;
+      // Offsets are applied to the latest project once earlier keys have landed,
+      // so fast repeated presses never overwrite one another.
+      void store.applyLatest(
+        (latest) => {
+          const target = latest.parts.find((candidate) => candidate.id === id);
+          if (!target) {
+            return null;
+          }
+          const patch =
+            target.kind === "Jack"
+              ? { z: roundMm(target.z + dz) }
+              : { x: roundMm(target.x + dx), z: roundMm(target.z + dz) };
+          return { type: "updatePart", id: target.id, patch };
+        },
+        { coalesce: `nudge:${id}` },
+      );
+    }
     return;
   }
 
@@ -249,18 +261,13 @@ export function useKeyboard(): void {
       if (key === "Delete" || key === "Backspace") {
         if (
           (store.selection.kind === "part" ||
+            store.selection.kind === "parts" ||
             store.selection.kind === "label" ||
             store.selection.kind === "light") &&
           !(store.project && isSelectionLocked(store.project, store.selection))
         ) {
           event.preventDefault();
-          if (store.selection.kind === "part") {
-            void store.dispatch({ type: "deletePart", id: store.selection.id });
-          } else if (store.selection.kind === "label") {
-            void store.dispatch({ type: "deleteLabel", id: store.selection.id });
-          } else {
-            void store.dispatch({ type: "deleteLight", id: store.selection.id });
-          }
+          deleteSelection();
         }
         return;
       }

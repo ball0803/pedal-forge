@@ -25,7 +25,7 @@ import {
 } from "@/lib/labels";
 import { AXIS_VIEWS, type AxisDir } from "@/lib/viewAxes";
 import { clampPartPosition } from "@/lib/partGeometry";
-import { effectiveLayerFlags } from "@/lib/layers";
+import { effectiveLayerFlags, selectionPartIds } from "@/lib/layers";
 import { snapPartMove, type SnapGuide } from "@/lib/snapping";
 import {
   DRAFT_SIZE,
@@ -50,6 +50,7 @@ import { IconMinus, IconPlus, IconSpinner } from "./icons";
 import { AxisGizmo } from "./AxisGizmo";
 import { FastStage } from "./FastStage";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
+import { SelectionMarquee, type MarqueeBox } from "./SelectionMarquee";
 import { SnapGuides } from "./SnapGuides";
 
 const DRAFT_DEBOUNCE_MS = 220;
@@ -58,6 +59,8 @@ const VIEWPORT_MARGIN = 48;
 const MIN_FRAME_WIDTH = 160;
 /** Degrees of orbit per pixel dragged in the 3D preview. */
 const ORBIT_DEG_PER_PX = 0.45;
+/** Pointer travel below this many pixels counts as a click, not a box drag. */
+const MARQUEE_CLICK_THRESHOLD_PX = 4;
 
 interface RenderJob {
   project: Project;
@@ -77,6 +80,17 @@ interface OrbitDragInfo {
   startY: number;
   startYaw: number;
   startPitch: number;
+}
+
+interface MarqueeDragInfo {
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  /** Start corner in logical preview coordinates. */
+  startX: number;
+  startY: number;
+  /** Shift-held drag adds the enclosed parts to the current selection. */
+  additive: boolean;
 }
 
 interface DragInfo {
@@ -303,6 +317,36 @@ function pick3d(
   return { id: best.id, x: best.x, z: best.z };
 }
 
+/** Visible, unlocked parts whose projected centre falls inside a box-selection rectangle. */
+function partIdsInMarquee(
+  project: Project,
+  cam: CameraMeta,
+  box: MarqueeBox,
+): number[] {
+  const flags = effectiveLayerFlags(project);
+  const minX = Math.min(box.x0, box.x1);
+  const maxX = Math.max(box.x0, box.x1);
+  const minY = Math.min(box.y0, box.y1);
+  const maxY = Math.max(box.y0, box.y1);
+  const ids: number[] = [];
+  for (const part of project.parts) {
+    if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
+      continue;
+    }
+    const { center } = partAnchorWorld(part, project.enclosure);
+    const projected = projectCamera(cam, center);
+    if (!projected) {
+      continue;
+    }
+    const x = projected.u * LOGICAL_WIDTH;
+    const y = projected.v * LOGICAL_HEIGHT;
+    if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
+      ids.push(part.id);
+    }
+  }
+  return ids;
+}
+
 function RasterStage() {
   const project = useAppStore((s) => s.project);
   const projection = useAppStore((s) => s.projection);
@@ -323,6 +367,7 @@ function RasterStage() {
   const [rendering, setRendering] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [orbiting, setOrbiting] = useState(false);
+  const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
 
   /* Preview render pipeline (single-flight, latest wins) */
@@ -340,6 +385,7 @@ function RasterStage() {
   const dragRef = useRef<DragInfo | null>(null);
   const lightDragRef = useRef<LightDragInfo | null>(null);
   const orbitDragRef = useRef<OrbitDragInfo | null>(null);
+  const marqueeDragRef = useRef<MarqueeDragInfo | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<PendingMove | null>(null);
   const pendingLightRef = useRef<PendingLightPatch | null>(null);
@@ -551,10 +597,16 @@ function RasterStage() {
     if (orbit) {
       releasePointerCapture(frameRef.current, orbit.pointerId);
     }
+    const marqueeDrag = marqueeDragRef.current;
+    marqueeDragRef.current = null;
+    setMarquee(null);
+    if (marqueeDrag) {
+      releasePointerCapture(frameRef.current, marqueeDrag.pointerId);
+    }
   }, []);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) {
+    if (event.button !== 0 && event.button !== 2) {
       return;
     }
     const frame = frameRef.current;
@@ -566,10 +618,29 @@ function RasterStage() {
     if (rect.width <= 0 || rect.height <= 0) {
       return;
     }
+    // Right-drag orbits the view, regardless of what sits under the pointer.
+    if (event.button === 2) {
+      event.preventDefault();
+      try {
+        frame.setPointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture is best-effort.
+      }
+      const store = useAppStore.getState();
+      orbitDragRef.current = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startYaw: store.orbit.yaw,
+        startPitch: store.orbit.pitch,
+      };
+      setOrbiting(true);
+      return;
+    }
     const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
     const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
 
-    // Light gizmos sit on top of the scene: pick them before parts / orbit.
+    // Light gizmos sit on top of the scene: pick them before parts / marquee.
     const flags = effectiveLayerFlags(current);
     const lights = (current.lights ?? []).filter(
       (light) => !flags.hiddenLights.has(light.id) && !flags.lockedLights.has(light.id),
@@ -656,21 +727,24 @@ function RasterStage() {
       setDragging(true);
       return;
     }
+    // Left-drag on the background draws a box selection instead of orbiting.
     event.preventDefault();
     try {
       frame.setPointerCapture(event.pointerId);
     } catch {
       // Pointer capture is best-effort.
     }
-    const store = useAppStore.getState();
-    orbitDragRef.current = {
+    const startX = u * LOGICAL_WIDTH;
+    const startY = v * LOGICAL_HEIGHT;
+    marqueeDragRef.current = {
       pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      startYaw: store.orbit.yaw,
-      startPitch: store.orbit.pitch,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startX,
+      startY,
+      additive: event.shiftKey,
     };
-    setOrbiting(true);
+    setMarquee({ x0: startX, y0: startY, x1: startX, y1: startY });
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -681,6 +755,18 @@ function RasterStage() {
     }
     const rect = frame.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const marqueeDrag = marqueeDragRef.current;
+    if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      setMarquee({
+        x0: marqueeDrag.startX,
+        y0: marqueeDrag.startY,
+        x1: u * LOGICAL_WIDTH,
+        y1: v * LOGICAL_HEIGHT,
+      });
       return;
     }
     const lightDrag = lightDragRef.current;
@@ -813,6 +899,59 @@ function RasterStage() {
     pendingMoveRef.current = null;
     const pendingLight = pendingLightRef.current;
     pendingLightRef.current = null;
+    const marqueeDrag = marqueeDragRef.current;
+    if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
+      marqueeDragRef.current = null;
+      setMarquee(null);
+      releasePointerCapture(frameRef.current, event.pointerId);
+      const frame = frameRef.current;
+      const current = useAppStore.getState().project;
+      const cam = metaRef.current?.camera ?? null;
+      if (frame && current) {
+        const rect = frame.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const moved =
+            Math.hypot(
+              event.clientX - marqueeDrag.startClientX,
+              event.clientY - marqueeDrag.startClientY,
+            ) >= MARQUEE_CLICK_THRESHOLD_PX;
+          const store = useAppStore.getState();
+          if (!moved) {
+            if (!marqueeDrag.additive) {
+              store.select({ kind: "enclosure" });
+            }
+          } else {
+            const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+            const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+            const box: MarqueeBox = {
+              x0: marqueeDrag.startX,
+              y0: marqueeDrag.startY,
+              x1: u * LOGICAL_WIDTH,
+              y1: v * LOGICAL_HEIGHT,
+            };
+            const hitIds = cam ? partIdsInMarquee(current, cam, box) : [];
+            if (marqueeDrag.additive) {
+              const merged = [...selectionPartIds(store.selection)];
+              for (const id of hitIds) {
+                if (!merged.includes(id)) {
+                  merged.push(id);
+                }
+              }
+              if (merged.length > 0) {
+                store.select({ kind: "parts", ids: merged });
+              }
+            } else {
+              store.select(
+                hitIds.length > 0
+                  ? { kind: "parts", ids: hitIds }
+                  : { kind: "enclosure" },
+              );
+            }
+          }
+        }
+      }
+      return;
+    }
     releasePointerCapture(frameRef.current, event.pointerId);
     const orbit = orbitDragRef.current;
     if (orbit && orbit.pointerId === event.pointerId) {
@@ -857,12 +996,16 @@ function RasterStage() {
   const frameH = frameW / PREVIEW_ASPECT;
 
   const layerFlags = effectiveLayerFlags(project);
-  /* Selection ring projects the part anchor in the 3D view. */
-  let ring: { cx: number; cy: number; r: number } | null = null;
-  if (selection.kind === "part") {
-    const part = project.parts.find((candidate) => candidate.id === selection.id);
-    if (part && meta?.camera && !layerFlags.hiddenParts.has(part.id)) {
-      const cam = meta.camera;
+  /* Selection rings project the selected part anchors in the 3D view. */
+  const rings: { id: number; cx: number; cy: number; r: number }[] = [];
+  const selectedPartIds = selectionPartIds(selection);
+  if (selectedPartIds.length > 0 && meta?.camera) {
+    const cam = meta.camera;
+    for (const id of selectedPartIds) {
+      const part = project.parts.find((candidate) => candidate.id === id);
+      if (!part || layerFlags.hiddenParts.has(part.id)) {
+        continue;
+      }
       const { center, radius } = partAnchorWorld(part, project.enclosure);
       const c = projectCamera(cam, center);
       const edge = projectCamera(cam, [
@@ -871,14 +1014,15 @@ function RasterStage() {
         center[2] + cam.right[2] * radius,
       ]);
       if (c && edge) {
-        ring = {
+        rings.push({
+          id: part.id,
           cx: c.u * LOGICAL_WIDTH,
           cy: c.v * LOGICAL_HEIGHT,
           r: Math.max(
             8,
             Math.hypot((edge.u - c.u) * LOGICAL_WIDTH, (edge.v - c.v) * LOGICAL_HEIGHT),
           ),
-        };
+        });
       }
     }
   }
@@ -947,34 +1091,39 @@ function RasterStage() {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerEnd}
           onPointerCancel={handlePointerEnd}
+          onContextMenu={(event) => event.preventDefault()}
         >
           <canvas ref={canvasRef} className="stage-canvas" />
 
-          {ring && (
+          {rings.length > 0 && (
             <svg
               className="stage-ring"
               viewBox={`0 0 ${LOGICAL_WIDTH} ${LOGICAL_HEIGHT}`}
               preserveAspectRatio="none"
               aria-hidden="true"
             >
-              <circle
-                className="stage-ring-halo"
-                cx={ring.cx}
-                cy={ring.cy}
-                r={ring.r}
-                fill="none"
-                stroke="#0b0e13"
-                strokeWidth={4}
-              />
-              <circle
-                className="stage-ring-line"
-                cx={ring.cx}
-                cy={ring.cy}
-                r={ring.r}
-                fill="none"
-                stroke="#f4f7fb"
-                strokeWidth={1.75}
-              />
+              {rings.map((ring) => (
+                <g key={ring.id}>
+                  <circle
+                    className="stage-ring-halo"
+                    cx={ring.cx}
+                    cy={ring.cy}
+                    r={ring.r}
+                    fill="none"
+                    stroke="#0b0e13"
+                    strokeWidth={4}
+                  />
+                  <circle
+                    className="stage-ring-line"
+                    cx={ring.cx}
+                    cy={ring.cy}
+                    r={ring.r}
+                    fill="none"
+                    stroke="#f4f7fb"
+                    strokeWidth={1.75}
+                  />
+                </g>
+              ))}
             </svg>
           )}
 
@@ -997,6 +1146,8 @@ function RasterStage() {
           )}
 
           {guideProjector && <SnapGuides guides={guides} project={guideProjector} />}
+
+          {marquee && <SelectionMarquee box={marquee} />}
 
           {frameW > 0 && visibleAssets.length > 0 && (
             <div className="stage-labels" aria-hidden="true">

@@ -22,6 +22,8 @@ import {
   INDICATOR_STYLE_OPTIONS,
   INSPECTOR_EXPORT_DESKTOP_ONLY,
   INSPECTOR_EXPORT_LABEL,
+  INSPECTOR_MULTI_HINT,
+  INSPECTOR_MULTI_TITLE,
   INSPECTOR_PART_HINT,
   INSPECTOR_PRESET_CUSTOM,
   INSPECTOR_TITLE,
@@ -1284,6 +1286,25 @@ export function InspectorPanel() {
     content = part ? <PartInspector part={part} /> : <EnclosureInspector />;
     selectedRef = part ? { kind: "part", id: part.id } : null;
     ownLocked = part?.locked ?? false;
+  } else if (selection.kind === "parts") {
+    key = `parts-${selection.ids.join("-")}`;
+    const count = selection.ids.length;
+    content = (
+      <div className="inspector-content">
+        <div className="inspector-head">
+          <span className="inspector-tile">
+            <IconBox size={20} />
+          </span>
+          <div className="inspector-head-main">
+            <span className="inspector-title">{INSPECTOR_MULTI_TITLE}</span>
+            <span className="inspector-sub">{count} parts selected</span>
+          </div>
+        </div>
+        <Section title={INSPECTOR_MULTI_TITLE}>
+          <div className="inspector-hint">{INSPECTOR_MULTI_HINT}</div>
+        </Section>
+      </div>
+    );
   } else if (selection.kind === "label") {
     const label = project.labels.find((candidate) => candidate.id === selection.id);
     key = `label-${selection.id}`;

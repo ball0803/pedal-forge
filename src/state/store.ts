@@ -112,6 +112,19 @@ function validSelection(selection: Selection, project: Project): Selection {
       ? selection
       : { kind: "enclosure" };
   }
+  if (selection.kind === "parts") {
+    const existing = new Set(project.parts.map((part) => part.id));
+    const ids: number[] = [];
+    for (const id of selection.ids) {
+      if (existing.has(id) && !ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+    if (ids.length === 0) {
+      return { kind: "enclosure" };
+    }
+    return ids.length === 1 ? { kind: "part", id: ids[0] } : { kind: "parts", ids };
+  }
   if (selection.kind === "label") {
     return project.labels.some((label) => label.id === selection.id)
       ? selection
@@ -182,6 +195,8 @@ function selectionAfterAction(
     case "deletePart":
       if (selection.kind === "part" && selection.id === action.id) {
         next = { kind: "enclosure" };
+      } else if (selection.kind === "parts" && selection.ids.includes(action.id)) {
+        next = { kind: "parts", ids: selection.ids.filter((id) => id !== action.id) };
       }
       break;
     case "deleteLabel":

@@ -272,6 +272,7 @@ export interface Preflight {
 
 export type Selection =
   | { kind: "part"; id: number }
+  | { kind: "parts"; ids: number[] }
   | { kind: "label"; id: number }
   | { kind: "light"; id: number }
   | { kind: "enclosure" };

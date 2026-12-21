@@ -23,7 +23,11 @@ import {
   partScale,
 } from "@/lib/partGeometry";
 import { snapPartMove, snapThresholdMm, type SnapGuide } from "@/lib/snapping";
-import { effectiveLayerFlags, labelsInDrawOrder } from "@/lib/layers";
+import {
+  effectiveLayerFlags,
+  labelsInDrawOrder,
+  selectionPartIds,
+} from "@/lib/layers";
 import {
   CANVAS_FAST_LABEL,
   CANVAS_HINT_FAST_IDLE,
@@ -57,6 +61,7 @@ import {
 } from "@/lib/types";
 import { useAppStore } from "@/state/store";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
+import { SelectionMarquee, type MarqueeBox } from "./SelectionMarquee";
 import { SnapGuides } from "./SnapGuides";
 import { IconButton } from "./ui";
 import { IconMinus, IconPlus, IconX } from "./icons";
@@ -64,6 +69,8 @@ import { IconMinus, IconPlus, IconX } from "./icons";
 const WHEEL_ZOOM_STEP = 0.1;
 const VIEWPORT_MARGIN = 48;
 const MIN_FRAME_WIDTH = 160;
+/** Pointer travel below this many pixels counts as a click, not a box drag. */
+const MARQUEE_CLICK_THRESHOLD_PX = 4;
 const FACE_CX = LOGICAL_WIDTH / 2;
 const FACE_CY = LOGICAL_HEIGHT / 2;
 
@@ -145,6 +152,30 @@ function pickFast(
     }
   }
   return best ? best.id : null;
+}
+
+/** Visible, unlocked parts whose fast-layout centre falls inside a box-selection rectangle. */
+function fastPartIdsInMarquee(project: Project, box: MarqueeBox): number[] {
+  const enc = project.enclosure;
+  const ppm = topPpm(enc);
+  const flags = effectiveLayerFlags(project);
+  const minX = Math.min(box.x0, box.x1);
+  const maxX = Math.max(box.x0, box.x1);
+  const minY = Math.min(box.y0, box.y1);
+  const maxY = Math.max(box.y0, box.y1);
+  const ids: number[] = [];
+  for (const part of project.parts) {
+    if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
+      continue;
+    }
+    const xMm = part.kind === "Jack" ? partCenterX(part, enc) : part.x;
+    const px = FACE_CX + xMm * ppm;
+    const py = FACE_CY + part.z * ppm;
+    if (px >= minX && px <= maxX && py >= minY && py <= maxY) {
+      ids.push(part.id);
+    }
+  }
+  return ids;
 }
 
 function darkenRgb(rgb: Rgb, factor: number): Rgb {
@@ -298,6 +329,17 @@ interface PendingMove {
   guides: SnapGuide[];
 }
 
+interface FastMarqueeDragInfo {
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  /** Start corner in logical preview coordinates. */
+  startX: number;
+  startY: number;
+  /** Shift-held drag adds the enclosed parts to the current selection. */
+  additive: boolean;
+}
+
 interface FastLightDragInfo {
   id: number;
   mode: "move" | "aim";
@@ -329,6 +371,7 @@ export function FastStage() {
 
   const dragRef = useRef<FastDragInfo | null>(null);
   const lightDragRef = useRef<FastLightDragInfo | null>(null);
+  const marqueeDragRef = useRef<FastMarqueeDragInfo | null>(null);
   const pendingLightRef = useRef<{ id: number; patch: LightPatch } | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<PendingMove | null>(null);
@@ -339,6 +382,7 @@ export function FastStage() {
   const [fitW, setFitW] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState<DragPosition | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [pendingCommit, setPendingCommit] = useState<DragPosition | null>(null);
   const [artSrc, setArtSrc] = useState<string | null>(null);
@@ -364,6 +408,11 @@ export function FastStage() {
       if (lightDrag) {
         lightDragRef.current = null;
         releasePointerCapture(frameRef.current, lightDrag.pointerId);
+      }
+      const marqueeDrag = marqueeDragRef.current;
+      if (marqueeDrag) {
+        marqueeDragRef.current = null;
+        releasePointerCapture(frameRef.current, marqueeDrag.pointerId);
       }
     };
   }, []);
@@ -631,11 +680,47 @@ export function FastStage() {
       setDragging(true);
       return;
     }
+    // Left-drag on the background draws a box selection.
     event.preventDefault();
-    useAppStore.getState().select({ kind: "enclosure" });
+    try {
+      frame.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    const startX = u * LOGICAL_WIDTH;
+    const startY = v * LOGICAL_HEIGHT;
+    marqueeDragRef.current = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startX,
+      startY,
+      additive: event.shiftKey,
+    };
+    setMarquee({ x0: startX, y0: startY, x1: startX, y1: startY });
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const marqueeDrag = marqueeDragRef.current;
+    if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
+      const frame = frameRef.current;
+      if (!frame) {
+        return;
+      }
+      const rect = frame.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      setMarquee({
+        x0: marqueeDrag.startX,
+        y0: marqueeDrag.startY,
+        x1: u * LOGICAL_WIDTH,
+        y1: v * LOGICAL_HEIGHT,
+      });
+      return;
+    }
     const lightDrag = lightDragRef.current;
     if (lightDrag && lightDrag.pointerId === event.pointerId) {
       const frame = frameRef.current;
@@ -758,6 +843,58 @@ export function FastStage() {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
+    }
+    const marqueeDrag = marqueeDragRef.current;
+    if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
+      marqueeDragRef.current = null;
+      setMarquee(null);
+      releasePointerCapture(frameRef.current, event.pointerId);
+      const frame = frameRef.current;
+      const current = useAppStore.getState().project;
+      if (frame && current) {
+        const rect = frame.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const moved =
+            Math.hypot(
+              event.clientX - marqueeDrag.startClientX,
+              event.clientY - marqueeDrag.startClientY,
+            ) >= MARQUEE_CLICK_THRESHOLD_PX;
+          const store = useAppStore.getState();
+          if (!moved) {
+            if (!marqueeDrag.additive) {
+              store.select({ kind: "enclosure" });
+            }
+          } else {
+            const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+            const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+            const box: MarqueeBox = {
+              x0: marqueeDrag.startX,
+              y0: marqueeDrag.startY,
+              x1: u * LOGICAL_WIDTH,
+              y1: v * LOGICAL_HEIGHT,
+            };
+            const hitIds = fastPartIdsInMarquee(current, box);
+            if (marqueeDrag.additive) {
+              const merged = [...selectionPartIds(store.selection)];
+              for (const id of hitIds) {
+                if (!merged.includes(id)) {
+                  merged.push(id);
+                }
+              }
+              if (merged.length > 0) {
+                store.select({ kind: "parts", ids: merged });
+              }
+            } else {
+              store.select(
+                hitIds.length > 0
+                  ? { kind: "parts", ids: hitIds }
+                  : { kind: "enclosure" },
+              );
+            }
+          }
+        }
+      }
+      return;
     }
     const lightDrag = lightDragRef.current;
     if (lightDrag && lightDrag.pointerId === event.pointerId) {
@@ -1476,18 +1613,20 @@ export function FastStage() {
     }
   });
 
-  let ring: { cx: number; cy: number; r: number } | null = null;
-  if (selection.kind === "part") {
-    const part = project.parts.find((candidate) => candidate.id === selection.id);
-    if (part && !layerFlags.hiddenParts.has(part.id)) {
-      const pos = positionOf(part);
-      const overlay = partOverlay({ ...part, x: pos.x, z: pos.z }, enc, ppm);
-      ring = {
-        cx: overlay.u * LOGICAL_WIDTH,
-        cy: overlay.v * LOGICAL_HEIGHT,
-        r: overlay.r_rel * LOGICAL_WIDTH,
-      };
+  const rings: { id: number; cx: number; cy: number; r: number }[] = [];
+  for (const id of selectionPartIds(selection)) {
+    const part = project.parts.find((candidate) => candidate.id === id);
+    if (!part || layerFlags.hiddenParts.has(part.id)) {
+      continue;
     }
+    const pos = positionOf(part);
+    const overlay = partOverlay({ ...part, x: pos.x, z: pos.z }, enc, ppm);
+    rings.push({
+      id: part.id,
+      cx: overlay.u * LOGICAL_WIDTH,
+      cy: overlay.v * LOGICAL_HEIGHT,
+      r: overlay.r_rel * LOGICAL_WIDTH,
+    });
   }
 
   const visibleLabels = labelsInDrawOrder(project)
@@ -1508,7 +1647,10 @@ export function FastStage() {
     : [];
 
   const hint =
-    selection.kind === "part" || selection.kind === "label" || selection.kind === "light"
+    selection.kind === "part" ||
+    selection.kind === "parts" ||
+    selection.kind === "label" ||
+    selection.kind === "light"
       ? CANVAS_HINT_FAST_SELECTED
       : CANVAS_HINT_FAST_IDLE;
   const fastLights = (project.lights ?? []).filter(
@@ -1632,8 +1774,8 @@ export function FastStage() {
 
             {partNodes}
 
-            {ring && (
-              <>
+            {rings.map((ring) => (
+              <g key={ring.id}>
                 <circle
                   cx={ring.cx}
                   cy={ring.cy}
@@ -1650,8 +1792,8 @@ export function FastStage() {
                   stroke="#f4f7fb"
                   strokeWidth={1.75}
                 />
-              </>
-            )}
+              </g>
+            ))}
 
             {fastLights.map((light: Light) => (
               <LightGizmo
@@ -1667,6 +1809,8 @@ export function FastStage() {
             guides={guides}
             project={(x, z) => ({ x: FACE_CX + x * ppm, y: FACE_CY + z * ppm })}
           />
+
+          {marquee && <SelectionMarquee box={marquee} />}
 
           {frameW > 0 && visibleLabels.length > 0 && (
             <div className="stage-labels" aria-hidden="true">

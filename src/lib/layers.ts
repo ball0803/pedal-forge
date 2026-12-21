@@ -70,11 +70,30 @@ export function layerNodeRef(node: LayerNode): LayerRef {
   return { kind: node.kind, id: node.id };
 }
 
-export function selectionLayerRef(selection: Selection): LayerRef | null {
+/** Every layer node addressed by a selection (empty for the enclosure). */
+export function selectionLayerRefs(selection: Selection): LayerRef[] {
   if (selection.kind === "enclosure") {
-    return null;
+    return [];
   }
-  return { kind: selection.kind, id: selection.id };
+  if (selection.kind === "parts") {
+    return selection.ids.map((id) => ({ kind: "part", id }));
+  }
+  return [{ kind: selection.kind, id: selection.id }];
+}
+
+export function selectionLayerRef(selection: Selection): LayerRef | null {
+  return selectionLayerRefs(selection)[0] ?? null;
+}
+
+/** Part ids addressed by a selection, in selection order. */
+export function selectionPartIds(selection: Selection): number[] {
+  if (selection.kind === "part") {
+    return [selection.id];
+  }
+  if (selection.kind === "parts") {
+    return selection.ids;
+  }
+  return [];
 }
 
 /* Tree lookup -------------------------------------------------------------- */
@@ -353,11 +372,12 @@ export function isRefLocked(flags: LayerFlags, ref: LayerRef): boolean {
 }
 
 export function isSelectionLocked(project: Project, selection: Selection): boolean {
-  const ref = selectionLayerRef(selection);
-  if (!ref) {
+  const refs = selectionLayerRefs(selection);
+  if (refs.length === 0) {
     return false;
   }
-  return isRefLocked(effectiveLayerFlags(project), ref);
+  const flags = effectiveLayerFlags(project);
+  return refs.some((ref) => isRefLocked(flags, ref));
 }
 
 /* Label draw order -------------------------------------------------------- */

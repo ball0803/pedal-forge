@@ -122,6 +122,7 @@ export function commandDisabledReason(id: CommandId, ctx: CommandContext): strin
       return ctx.canRedo ? null : "Nothing to redo";
     case "edit.duplicate":
       return ctx.selection.kind === "part" ||
+        ctx.selection.kind === "parts" ||
         ctx.selection.kind === "label" ||
         ctx.selection.kind === "light"
         ? null
@@ -149,7 +150,7 @@ export function currentCommandContext(): CommandContext {
 
 export const ZOOM_STEP = 0.15;
 
-/** Deletes the selected part, label or scene light through a core action. */
+/** Deletes the selected part(s), label or scene light through a core action. */
 export function deleteSelection(): void {
   const state = useAppStore.getState();
   const selection = state.selection;
@@ -158,6 +159,10 @@ export function deleteSelection(): void {
   }
   if (selection.kind === "part") {
     void state.dispatch({ type: "deletePart", id: selection.id });
+  } else if (selection.kind === "parts") {
+    for (const id of selection.ids) {
+      void state.dispatch({ type: "deletePart", id });
+    }
   } else if (selection.kind === "label") {
     void state.dispatch({ type: "deleteLabel", id: selection.id });
   } else if (selection.kind === "light") {
@@ -200,6 +205,10 @@ export function runCommand(id: CommandId): void {
     case "edit.duplicate":
       if (state.selection.kind === "part") {
         void state.dispatch({ type: "duplicatePart", id: state.selection.id });
+      } else if (state.selection.kind === "parts") {
+        for (const id of state.selection.ids) {
+          void state.dispatch({ type: "duplicatePart", id });
+        }
       } else if (state.selection.kind === "label") {
         void state.dispatch({ type: "duplicateLabel", id: state.selection.id });
       } else if (state.selection.kind === "light") {

@@ -320,6 +320,73 @@ describe("FastStage", () => {
     });
   });
 
+  describe("box selection", () => {
+    const rect = {
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      toJSON: () => ({}),
+    } as DOMRect;
+
+    function client(worldX: number, worldZ: number): { clientX: number; clientY: number } {
+      const ppm = topPpm(makeProject().enclosure);
+      return {
+        clientX: rect.left + (0.5 + (worldX * ppm) / LOGICAL_WIDTH) * rect.width,
+        clientY: rect.top + (0.5 + (worldZ * ppm) / LOGICAL_HEIGHT) * rect.height,
+      };
+    }
+
+    function frameOf(view: ReturnType<typeof render>): HTMLElement {
+      return view.container.querySelector(".stage-frame") as HTMLElement;
+    }
+
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
+    });
+
+    it("selects every part inside a left-drag marquee", () => {
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const start = client(-25, -20);
+      const end = client(25, 35);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...start });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...end });
+      expect(view.container.querySelector(".stage-marquee")).not.toBeNull();
+      fireEvent.pointerUp(frame, { pointerId: 1, ...end });
+
+      expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
+      expect(view.container.querySelector(".stage-marquee")).toBeNull();
+    });
+
+    it("normalises a marquee that encloses one part to a single part selection", () => {
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const start = client(-15, 15);
+      const end = client(15, 45);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...start });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...end });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...end });
+
+      expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 2 });
+    });
+
+    it("clears the selection when a background click does not drag", () => {
+      useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const point = client(-25, -20);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...point });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...point });
+
+      expect(useAppStore.getState().selection).toEqual({ kind: "enclosure" });
+    });
+  });
+
   describe("smart snapping", () => {
     const rect = {
       x: 0,

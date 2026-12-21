@@ -56,7 +56,7 @@ import {
   layerColor,
   layerRefKey,
   layerRefsEqual,
-  selectionLayerRef,
+  selectionLayerRefs,
   type LayerFlags,
 } from "@/lib/layers";
 import type {
@@ -280,7 +280,7 @@ function itemCountLabel(count: number): string {
 export function LayersPanel({ project }: { project: Project }) {
   const selection = useAppStore((s) => s.selection);
   const flags: LayerFlags = effectiveLayerFlags(project);
-  const selRef = selectionLayerRef(selection);
+  const selRefs = selectionLayerRefs(selection);
 
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -322,13 +322,18 @@ export function LayersPanel({ project }: { project: Project }) {
     if (!current) {
       return;
     }
-    const ref = selectionLayerRef(selection);
-    if (!ref) {
+    const refs = selectionLayerRefs(selection);
+    if (refs.length === 0) {
       return;
     }
-    const collapsed = ancestorGroupIds(current.layers, ref).filter(
-      (id) => findGroup(current.layers, id)?.collapsed,
-    );
+    const collapsed = new Set<number>();
+    for (const ref of refs) {
+      for (const id of ancestorGroupIds(current.layers, ref)) {
+        if (findGroup(current.layers, id)?.collapsed) {
+          collapsed.add(id);
+        }
+      }
+    }
     for (const id of collapsed) {
       void useAppStore
         .getState()
@@ -685,7 +690,7 @@ export function LayersPanel({ project }: { project: Project }) {
   ): ReactNode => {
     const ref = info.ref;
     const key = layerRefKey(ref);
-    const selected = selRef !== null && layerRefsEqual(selRef, ref);
+    const selected = selRefs.some((selectedRef) => layerRefsEqual(selectedRef, ref));
     const effectivelyHidden = inheritedHidden || !info.ownVisible;
     const effectivelyLocked = inheritedLocked || info.ownLocked;
     const isEditing = editing !== null && layerRefsEqual(editing.ref, ref);
