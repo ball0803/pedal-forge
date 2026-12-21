@@ -495,6 +495,28 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
             }
         }
     }
+    ensure_rgb(project.background.color, "background.color")?;
+    ensure_finite(project.background.shadow, "background.shadow")?;
+    project.background.shadow = project.background.shadow.clamp(0.0, 1.0);
+    if let Some(gradient) = project.background.gradient.clone() {
+        match crate::actions::normalize_gradient(&gradient) {
+            Ok(normalized) => project.background.gradient = Some(normalized),
+            Err(_) => project.background.gradient = None,
+        }
+    }
+    if let Some(image) = project.background.image.clone() {
+        let valid = art::valid_file_name(&image.file)
+            && image.width > 0
+            && image.height > 0
+            && image.width as u64 * image.height as u64 <= art::MAX_ART_PIXELS;
+        if !valid {
+            project.background.image = None;
+        } else if let Some(current) = project.background.image.as_mut() {
+            if !matches!(current.rotation, 0 | 90 | 180 | 270) {
+                current.rotation = 0;
+            }
+        }
+    }
     for (i, part) in project.parts.iter_mut().enumerate() {
         let what = format!("parts[{i}]");
         ensure_finite(part.x, &format!("{what}.x"))?;

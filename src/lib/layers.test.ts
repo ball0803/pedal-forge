@@ -12,6 +12,7 @@ import {
   lockedAncestorGroupId,
 } from "./layers";
 import type { Label, LayerNode, Part, Project } from "./types";
+import { DEFAULT_BACKGROUND } from "./background";
 
 function makePart(id: number, overrides: Partial<Part> = {}): Part {
   return {
@@ -124,6 +125,7 @@ function makeProject(): Project {
       color: [0.5, 0.5, 0.5],
       screws: true,
     },
+    background: { ...DEFAULT_BACKGROUND },
     parts: [makePart(1), makePart(2, { visible: false })],
     labels: [makeLabel(3, "TOP"), makeLabel(4, "BOTTOM")],
     lights: [],

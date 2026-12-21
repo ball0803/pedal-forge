@@ -10,7 +10,8 @@ use std::sync::Arc;
 use crate::art::{self, DecodedArt};
 use crate::components::{self, CompRole};
 use crate::model::{
-    srgb_to_linear, ArtFit, EnclosureMaterial, Finish, LightKind, Part, PartKind, Project,
+    srgb_to_linear, ArtFit, BackgroundGradient, EnclosureMaterial, Finish, GradientKind,
+    GradientStop, LightKind, Part, PartKind, Project,
 };
 use crate::cycles::px_per_mm;
 
@@ -43,6 +44,45 @@ pub struct ArtLayer {
     pub rotation: u16,
 }
 
+/// Bilinear sample of a decoded PNG at clamped image UV (0..1, v down).
+/// Returns sRGB RGB (0..1) and alpha (0..1).
+fn bilinear_sample(tex: &DecodedArt, u: f32, v: f32) -> ([f32; 3], f32) {
+    let u = u.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let w = tex.width as f32;
+    let h = tex.height as f32;
+    let x = u * w - 0.5;
+    let y = v * h - 0.5;
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let tx = x - x0 as f32;
+    let ty = y - y0 as f32;
+    let max_x = tex.width as i32 - 1;
+    let max_y = tex.height as i32 - 1;
+    let texel = |xi: i32, yi: i32| -> [f32; 4] {
+        let px = xi.clamp(0, max_x) as usize;
+        let py = yi.clamp(0, max_y) as usize;
+        let i = (py * tex.width as usize + px) * 4;
+        [
+            tex.rgba[i] as f32 / 255.0,
+            tex.rgba[i + 1] as f32 / 255.0,
+            tex.rgba[i + 2] as f32 / 255.0,
+            tex.rgba[i + 3] as f32 / 255.0,
+        ]
+    };
+    let c00 = texel(x0, y0);
+    let c10 = texel(x0 + 1, y0);
+    let c01 = texel(x0, y0 + 1);
+    let c11 = texel(x0 + 1, y0 + 1);
+    let mut out = [0.0f32; 4];
+    for k in 0..4 {
+        let top = c00[k] + (c10[k] - c00[k]) * tx;
+        let bottom = c01[k] + (c11[k] - c01[k]) * tx;
+        out[k] = top + (bottom - top) * ty;
+    }
+    ([out[0], out[1], out[2]], out[3])
+}
+
 impl ArtLayer {
     fn sample(&self, face_uv: [f32; 2]) -> Option<([f32; 3], f32)> {
         let uv = art::image_uv(
@@ -60,42 +100,8 @@ impl ArtLayer {
         if !(-eps..=1.0 + eps).contains(&u) || !(-eps..=1.0 + eps).contains(&v) {
             return None;
         }
-        let u = u.clamp(0.0, 1.0);
-        let v = v.clamp(0.0, 1.0);
-        let tex = &self.tex;
-        let w = tex.width as f32;
-        let h = tex.height as f32;
-        let x = u * w - 0.5;
-        let y = v * h - 0.5;
-        let x0 = x.floor() as i32;
-        let y0 = y.floor() as i32;
-        let tx = x - x0 as f32;
-        let ty = y - y0 as f32;
-        let max_x = tex.width as i32 - 1;
-        let max_y = tex.height as i32 - 1;
-        let texel = |xi: i32, yi: i32| -> [f32; 4] {
-            let px = xi.clamp(0, max_x) as usize;
-            let py = yi.clamp(0, max_y) as usize;
-            let i = (py * tex.width as usize + px) * 4;
-            [
-                tex.rgba[i] as f32 / 255.0,
-                tex.rgba[i + 1] as f32 / 255.0,
-                tex.rgba[i + 2] as f32 / 255.0,
-                tex.rgba[i + 3] as f32 / 255.0,
-            ]
-        };
-        let c00 = texel(x0, y0);
-        let c10 = texel(x0 + 1, y0);
-        let c01 = texel(x0, y0 + 1);
-        let c11 = texel(x0 + 1, y0 + 1);
-        let mut out = [0.0f32; 4];
-        for k in 0..4 {
-            let top = c00[k] + (c10[k] - c00[k]) * tx;
-            let bottom = c01[k] + (c11[k] - c01[k]) * tx;
-            out[k] = top + (bottom - top) * ty;
-        }
-        let lin = srgb_to_linear([out[0], out[1], out[2]]);
-        Some((lin, out[3]))
+        let (srgb, alpha) = bilinear_sample(&self.tex, u, v);
+        Some((srgb_to_linear(srgb), alpha))
     }
 }
 
@@ -115,17 +121,118 @@ pub struct PreviewLight {
     pub spot_inner_cos: f32,
 }
 
+/// Gradient paint prepared for the normalized backdrop/floor frame.
+#[derive(Clone)]
+pub struct PreparedGradient {
+    pub kind: GradientKind,
+    pub angle: f32,
+    /// Sorted, clamped sRGB stops (2..=8).
+    pub stops: Vec<GradientStop>,
+}
+
+impl PreparedGradient {
+    fn from_model(g: &BackgroundGradient) -> Option<Self> {
+        let mut stops: Vec<GradientStop> = g
+            .stops
+            .iter()
+            .filter(|s| s.position.is_finite() && s.color.iter().all(|c| c.is_finite()))
+            .map(|s| GradientStop {
+                position: s.position.clamp(0.0, 100.0),
+                color: [
+                    s.color[0].clamp(0.0, 1.0),
+                    s.color[1].clamp(0.0, 1.0),
+                    s.color[2].clamp(0.0, 1.0),
+                ],
+            })
+            .take(8)
+            .collect();
+        if stops.len() < 2 {
+            return None;
+        }
+        stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+        Some(PreparedGradient {
+            kind: g.kind,
+            angle: if g.angle.is_finite() { g.angle } else { 180.0 },
+            stops,
+        })
+    }
+
+    /// Samples the gradient at normalized frame coordinates (u right, v down).
+    fn sample(&self, u: f32, v: f32) -> [f32; 3] {
+        let t = match self.kind {
+            GradientKind::Linear => {
+                let a = self.angle.to_radians();
+                let (sin_a, cos_a) = a.sin_cos();
+                let denom = (sin_a.abs() + cos_a.abs()).max(1e-5);
+                let raw = 0.5 + ((u - 0.5) * sin_a + (v - 0.5) * (-cos_a)) / denom;
+                raw.clamp(0.0, 1.0)
+            }
+            GradientKind::Radial => {
+                let d = ((u - 0.5) * (u - 0.5) + (v - 0.5) * (v - 0.5)).sqrt();
+                (d / (0.5_f32).sqrt()).clamp(0.0, 1.0)
+            }
+        } * 100.0;
+        let first = &self.stops[0];
+        if t <= first.position {
+            return first.color;
+        }
+        let last = &self.stops[self.stops.len() - 1];
+        if t >= last.position {
+            return last.color;
+        }
+        for pair in self.stops.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if t <= b.position {
+                let span = b.position - a.position;
+                if span <= 1e-6 {
+                    return b.color;
+                }
+                let k = (t - a.position) / span;
+                return [
+                    a.color[0] + (b.color[0] - a.color[0]) * k,
+                    a.color[1] + (b.color[1] - a.color[1]) * k,
+                    a.color[2] + (b.color[2] - a.color[2]) * k,
+                ];
+            }
+        }
+        last.color
+    }
+}
+
+/// Prepared backdrop + studio floor parameters for the analytic background fill.
+/// The decoded background image is shared via `Arc`, so cloning a `Scene` stays cheap.
+#[derive(Clone)]
+pub struct Backdrop {
+    pub color: [f32; 3],
+    pub gradient: Option<PreparedGradient>,
+    pub image: Option<Arc<DecodedArt>>,
+    pub image_fit: ArtFit,
+    pub image_rotation: u16,
+    pub floor: bool,
+    pub shadow: f32,
+    pub enc_w: f32,
+    pub enc_d: f32,
+    pub enc_h: f32,
+}
+
 #[derive(Clone)]
 pub struct Scene {
     pub tris: Vec<Tri>,
     pub mats: Vec<Mat>,
     pub art: Option<ArtLayer>,
     pub lights: Vec<PreviewLight>,
+    pub backdrop: Backdrop,
 }
 
 impl Scene {
-    fn new() -> Self {
-        Scene { tris: Vec::with_capacity(32_000), mats: Vec::new(), art: None, lights: Vec::new() }
+    fn new(backdrop: Backdrop) -> Self {
+        Scene {
+            tris: Vec::with_capacity(32_000),
+            mats: Vec::new(),
+            art: None,
+            lights: Vec::new(),
+            backdrop,
+        }
     }
 
     fn mat(&mut self, m: Mat) -> u16 {
@@ -1433,8 +1540,32 @@ fn scale_tris(tris: &mut [Tri], pivot: [f32; 3], s: f32) {
     }
 }
 
+fn build_backdrop(project: &Project) -> Backdrop {
+    let bg = &project.background;
+    let mut image = None;
+    let mut image_fit = ArtFit::Cover;
+    let mut image_rotation = 0;
+    if let Some(art_ref) = &bg.image {
+        image_fit = art_ref.fit;
+        image_rotation = art_ref.rotation;
+        image = art::load(&art_ref.file);
+    }
+    Backdrop {
+        color: bg.color,
+        gradient: bg.gradient.as_ref().and_then(PreparedGradient::from_model),
+        image,
+        image_fit,
+        image_rotation,
+        floor: bg.floor,
+        shadow: bg.shadow.clamp(0.0, 1.0),
+        enc_w: project.enclosure.w,
+        enc_d: project.enclosure.d,
+        enc_h: project.enclosure.h,
+    }
+}
+
 pub fn build_scene(project: &Project) -> Scene {
-    let mut scene = Scene::new();
+    let mut scene = Scene::new(build_backdrop(project));
     let flags = crate::layers::effective_flags(project);
     scene.lights = preview_lights(project, &flags);
     build_enclosure(&mut scene, project);
@@ -1683,6 +1814,43 @@ fn env_color(r: [f32; 3]) -> [f32; 3] {
     c
 }
 
+/// Unit direction from `pos` toward a scene light and its attenuation.
+/// Mirrors the Cycles scale (100 mm = 1 Blender unit) and light kind shaping.
+fn scene_light_at(light: &PreviewLight, pos: [f32; 3]) -> Option<([f32; 3], f32)> {
+    if light.kind == LightKind::Sun {
+        return Some((scale(light.dir, -1.0), light.power * 0.3));
+    }
+    let dvec = sub(light.pos, pos);
+    let dist = len(dvec);
+    if dist < 1e-3 {
+        return None;
+    }
+    let to_l = scale(dvec, 1.0 / dist);
+    let dbu = (dist / 100.0).max(0.04);
+    let mut a = 0.22 * light.power / (4.0 * std::f32::consts::PI * dbu * dbu);
+    let from_light = scale(to_l, -1.0);
+    match light.kind {
+        LightKind::Point => {}
+        LightKind::Spot => {
+            let cos_a = dot(light.dir, from_light);
+            let t = ((cos_a - light.spot_cos)
+                / (light.spot_inner_cos - light.spot_cos).max(1e-5))
+                .clamp(0.0, 1.0);
+            a *= t * t * (3.0 - 2.0 * t);
+        }
+        LightKind::Area => {
+            let facing = dot(light.dir, from_light).clamp(0.0, 1.0);
+            a *= facing.sqrt();
+        }
+        LightKind::Sun => unreachable!(),
+    }
+    if a <= 0.0 {
+        None
+    } else {
+        Some((to_l, a))
+    }
+}
+
 fn shade(
     scene: &Scene,
     mat_id: u16,
@@ -1760,35 +1928,8 @@ fn shade(
     // to the fixed studio rig above. Without lights this loop is a no-op.
     for light in &scene.lights {
         let lc = light.color;
-        let (to_light, atten) = if light.kind == LightKind::Sun {
-            (scale(light.dir, -1.0), light.power * 0.3)
-        } else {
-            let dvec = sub(light.pos, pos);
-            let dist = len(dvec);
-            if dist < 1e-3 {
-                continue;
-            }
-            let to_l = scale(dvec, 1.0 / dist);
-            // Same scale as the Cycles scene: 100 mm = 1 Blender unit.
-            let dbu = (dist / 100.0).max(0.04);
-            let mut a = 0.22 * light.power / (4.0 * std::f32::consts::PI * dbu * dbu);
-            let from_light = scale(to_l, -1.0);
-            match light.kind {
-                LightKind::Point => {}
-                LightKind::Spot => {
-                    let cos_a = dot(light.dir, from_light);
-                    let t = ((cos_a - light.spot_cos)
-                        / (light.spot_inner_cos - light.spot_cos).max(1e-5))
-                        .clamp(0.0, 1.0);
-                    a *= t * t * (3.0 - 2.0 * t);
-                }
-                LightKind::Area => {
-                    let facing = dot(light.dir, from_light).clamp(0.0, 1.0);
-                    a *= facing.sqrt();
-                }
-                LightKind::Sun => unreachable!(),
-            }
-            (to_l, a)
+        let Some((to_light, atten)) = scene_light_at(light, pos) else {
+            continue;
         };
         if atten <= 0.0 {
             continue;
@@ -1824,6 +1965,283 @@ fn tonemap(c: f32) -> u8 {
     let a = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
     let g = a.clamp(0.0, 1.0).powf(1.0 / 2.2);
     (g * 255.0 + 0.5) as u8
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = edge1 - edge0;
+    if span.abs() < 1e-9 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / span).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn srgb_to_byte(c: f32) -> u8 {
+    (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Paint colour (sRGB 0..1) at normalized frame coordinates (u right, v down).
+fn paint_at(b: &Backdrop, u: f32, v: f32) -> [f32; 3] {
+    match &b.gradient {
+        Some(g) => g.sample(u, v),
+        None => b.color,
+    }
+}
+
+/// Background colour (sRGB 0..1) for a pixel, before any floor shading.
+fn background_srgb(b: &Backdrop, x: usize, y: usize, w: usize, h: usize) -> [f32; 3] {
+    let u = (x as f32 + 0.5) / w as f32;
+    let v = (y as f32 + 0.5) / h as f32;
+    let fallback = paint_at(b, u, v);
+    if let Some(tex) = &b.image {
+        let uv = art::image_uv(
+            u,
+            v,
+            w as f32,
+            h as f32,
+            tex.width as f32,
+            tex.height as f32,
+            b.image_fit,
+            b.image_rotation,
+        );
+        let eps = 1e-4;
+        if (-eps..=1.0 + eps).contains(&uv[0]) && (-eps..=1.0 + eps).contains(&uv[1]) {
+            let (img, alpha) = bilinear_sample(tex, uv[0], uv[1]);
+            let a = alpha.clamp(0.0, 1.0);
+            return [
+                fallback[0] + (img[0] - fallback[0]) * a,
+                fallback[1] + (img[1] - fallback[1]) * a,
+                fallback[2] + (img[2] - fallback[2]) * a,
+            ];
+        }
+    }
+    fallback
+}
+
+/// Builds a world-space camera ray for pixel centre (u, v) in 0..1.
+/// Returns (origin, unit direction).
+#[inline]
+fn pixel_ray(cam: &PreviewCam, u: f32, v: f32) -> ([f32; 3], [f32; 3]) {
+    let nx = 2.0 * u - 1.0;
+    let ny = 1.0 - 2.0 * v;
+    if cam.ortho {
+        let origin = add(
+            cam.origin,
+            add(
+                scale(cam.right, nx * cam.ortho_half_w),
+                scale(cam.up, ny * cam.ortho_half_h),
+            ),
+        );
+        (origin, cam.fwd)
+    } else {
+        let dir = norm(add(
+            cam.fwd,
+            add(
+                scale(cam.right, nx * cam.tan_w),
+                scale(cam.up, ny * cam.tan_h),
+            ),
+        ));
+        (cam.origin, dir)
+    }
+}
+
+#[inline]
+fn ray_hits_box(o: [f32; 3], d: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
+    let mut tmin = 0.0_f32;
+    let mut tmax = f32::INFINITY;
+    for axis in 0..3 {
+        if d[axis].abs() < 1e-8 {
+            if o[axis] < min[axis] || o[axis] > max[axis] {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / d[axis];
+            let mut t1 = (min[axis] - o[axis]) * inv;
+            let mut t2 = (max[axis] - o[axis]) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            if t1 > tmin {
+                tmin = t1;
+            }
+            if t2 < tmax {
+                tmax = t2;
+            }
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    tmax > 0.0 && tmin <= tmax
+}
+
+/// Soft cast-shadow visibility (0..1) for a floor point toward a light.
+/// Averages 5 taps around the enclosure AABB.
+#[inline]
+fn floor_visibility(
+    light_dir: [f32; 3],
+    p: [f32; 3],
+    bmin: [f32; 3],
+    bmax: [f32; 3],
+    shadow: f32,
+) -> f32 {
+    if shadow <= 0.0 || light_dir[1] <= 0.0 {
+        return 1.0;
+    }
+    let ref_up = if light_dir[1].abs() < 0.95 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let tu = norm(cross(light_dir, ref_up));
+    let tv = cross(light_dir, tu);
+    let radius = 5.0_f32;
+    let mut hits = 0u32;
+    if ray_hits_box(p, light_dir, bmin, bmax) {
+        hits += 1;
+    }
+    for (su, sv) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let o = add(p, add(scale(tu, radius * su), scale(tv, radius * sv)));
+        if ray_hits_box(o, light_dir, bmin, bmax) {
+            hits += 1;
+        }
+    }
+    let occlusion = hits as f32 / 5.0;
+    1.0 - shadow * (1.0 - occlusion)
+}
+
+/// Linear-lit studio floor colour at a world-space point on the plane y = 0.
+fn shade_floor(scene: &Scene, p: [f32; 3]) -> [f32; 3] {
+    let b = &scene.backdrop;
+    let hw = b.enc_w * 0.5;
+    let hd = b.enc_d * 0.5;
+    let max_dim = b.enc_w.max(b.enc_d);
+    let face_u = if max_dim > 1e-4 {
+        0.5 + p[0] / (2.0 * max_dim)
+    } else {
+        0.5
+    };
+    let face_v = if max_dim > 1e-4 {
+        0.5 + p[2] / (2.0 * max_dim)
+    } else {
+        0.5
+    };
+    let mut base = srgb_to_linear(paint_at(b, face_u, face_v));
+    if let Some(tex) = &b.image {
+        if max_dim > 1e-4 {
+            let uv = art::image_uv(
+                face_u,
+                face_v,
+                2.0 * max_dim,
+                2.0 * max_dim,
+                tex.width as f32,
+                tex.height as f32,
+                b.image_fit,
+                b.image_rotation,
+            );
+            let eps = 1e-4;
+            if (-eps..=1.0 + eps).contains(&uv[0]) && (-eps..=1.0 + eps).contains(&uv[1]) {
+                let (img, alpha) = bilinear_sample(tex, uv[0], uv[1]);
+                let img = srgb_to_linear(img);
+                let a = alpha.clamp(0.0, 1.0);
+                base = [
+                    base[0] + (img[0] - base[0]) * a,
+                    base[1] + (img[1] - base[1]) * a,
+                    base[2] + (img[2] - base[2]) * a,
+                ];
+            }
+        }
+    }
+    let bmin = [-hw, 0.0, -hd];
+    let bmax = [hw, b.enc_h, hd];
+
+    // Hemisphere ambient + contact AO around the enclosure footprint.
+    let mut amb = 0.35 * (0.5 + 0.5 * 1.0);
+    let dx = (p[0].abs() - hw).max(0.0);
+    let dz = (p[2].abs() - hd).max(0.0);
+    let d_out = (dx * dx + dz * dz).sqrt();
+    let contact = smoothstep(0.0, 18.0, d_out);
+    amb *= 0.35 + 0.65 * contact;
+    let mut col = [base[0] * amb, base[1] * amb, base[2] * amb];
+
+    // Fixed studio rig (same constants and intensities as `shade`).
+    let rig = [
+        (norm(KEY_DIR), KEY_COL, 2.2_f32),
+        (norm(FILL_DIR), FILL_COL, 0.8),
+        (norm(RIM_DIR), RIM_COL, 1.0),
+    ];
+    for (ld, lc, li) in rig {
+        let nl = ld[1].max(0.0);
+        if nl <= 0.0 {
+            continue;
+        }
+        let vis = floor_visibility(ld, p, bmin, bmax, b.shadow);
+        let k = li * nl * vis;
+        col[0] += base[0] * lc[0] * k;
+        col[1] += base[1] * lc[1] * k;
+        col[2] += base[2] * lc[2] * k;
+    }
+
+    // Scene lights, reusing the same kind/attenuation shaping as `shade`.
+    for light in &scene.lights {
+        let Some((to_light, atten)) = scene_light_at(light, p) else {
+            continue;
+        };
+        if atten <= 0.0 {
+            continue;
+        }
+        let nl = to_light[1].max(0.0);
+        if nl <= 0.0 {
+            continue;
+        }
+        let vis = floor_visibility(to_light, p, bmin, bmax, b.shadow);
+        let k = atten * nl * vis;
+        col[0] += base[0] * light.color[0] * k;
+        col[1] += base[1] * light.color[1] * k;
+        col[2] += base[2] * light.color[2] * k;
+    }
+    col
+}
+
+/// Shaded floor pixel to blend over the backdrop, or `None` if the ray misses
+/// the floor or lands outside the radial studio pool.
+#[inline]
+fn floor_pixel(scene: &Scene, cam: &PreviewCam, u: f32, v: f32) -> Option<([f32; 3], f32)> {
+    if cam.top || !scene.backdrop.floor {
+        return None;
+    }
+    let max_dim = scene.backdrop.enc_w.max(scene.backdrop.enc_d);
+    if max_dim <= 1e-4 {
+        return None;
+    }
+    let (origin, dir) = pixel_ray(cam, u, v);
+    if dir[1] >= -1e-6 {
+        return None;
+    }
+    let t = -origin[1] / dir[1];
+    if t <= 0.0 {
+        return None;
+    }
+    let p = add(origin, scale(dir, t));
+    let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
+    let r_in = 0.55 * max_dim;
+    let r_out = 1.0 * max_dim;
+    if r >= r_out {
+        return None;
+    }
+    let alpha = 1.0 - smoothstep(r_in, r_out, r);
+    if alpha <= 0.0 {
+        return None;
+    }
+    let lin = shade_floor(scene, [p[0], 0.0, p[2]]);
+    let srgb = [
+        tonemap(lin[0]) as f32 / 255.0,
+        tonemap(lin[1]) as f32 / 255.0,
+        tonemap(lin[2]) as f32 / 255.0,
+    ];
+    Some((srgb, alpha))
 }
 
 // ----------------------------------------------------------------------------- rasterizer
@@ -1914,6 +2332,7 @@ fn row_span(edge: &[[f64; 3]; 3], minx: usize, maxx: usize, fy: f64) -> Option<(
 #[allow(clippy::too_many_arguments)]
 fn raster_rows(
     scene: &Scene,
+    cam: &PreviewCam,
     scene_tris: &[Tri],
     proj: &[ProjTri],
     order: &[u32],
@@ -1926,21 +2345,27 @@ fn raster_rows(
     fb: &mut [u8],
     zbuf: &mut [f32],
 ) {
-    // Background: dark studio gradient (identical to the single-threaded fill).
-    let denom = h.max(1) - 1;
+    // Background: project-driven backdrop plus analytic studio floor. Drawn
+    // before triangles so the pedal geometry naturally covers it.
     zbuf.fill(f32::INFINITY);
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
     for r in 0..(row_end - row_start) {
         let y = row_start + r;
-        let t = y as f32 / denom as f32;
-        let red = (22.0 + (10.0 - 22.0) * t) as u8;
-        let green = (26.0 + (12.0 - 26.0) * t) as u8;
-        let blue = (34.0 + (18.0 - 34.0) * t) as u8;
         let off = r * w * 4;
         for x in 0..w {
+            let mut bg = background_srgb(&scene.backdrop, x, y, w, h);
+            if let Some((floor, alpha)) =
+                floor_pixel(scene, cam, (x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf)
+            {
+                bg[0] += (floor[0] - bg[0]) * alpha;
+                bg[1] += (floor[1] - bg[1]) * alpha;
+                bg[2] += (floor[2] - bg[2]) * alpha;
+            }
             let i = off + x * 4;
-            fb[i] = red;
-            fb[i + 1] = green;
-            fb[i + 2] = blue;
+            fb[i] = srgb_to_byte(bg[0]);
+            fb[i + 1] = srgb_to_byte(bg[1]);
+            fb[i + 2] = srgb_to_byte(bg[2]);
             fb[i + 3] = 255;
         }
     }
@@ -2160,6 +2585,7 @@ fn render_cam_into(
     if threads <= 1 || proj.is_empty() {
         raster_rows(
             &scene,
+            &cam,
             &scene.tris,
             &proj,
             &order,
@@ -2194,6 +2620,7 @@ fn render_cam_into(
                 let fb_ref = &fb_ptr;
                 let z_ref = &z_ptr;
                 let scene_ref = &scene;
+                let cam_ref = &cam;
                 let proj_ref = &proj;
                 let order_ref = &order;
                 scope.spawn(move || loop {
@@ -2220,6 +2647,7 @@ fn render_cam_into(
                     };
                     raster_rows(
                         scene_ref,
+                        cam_ref,
                         &scene_ref.tris,
                         proj_ref,
                         order_ref,
@@ -2242,7 +2670,7 @@ fn render_cam_into(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{default_project, Light, LightKind};
+    use crate::model::{default_project, EnclosureArt, Light, LightKind};
 
     #[test]
     fn orthographic_projection_is_parallel_and_changes_the_frame() {
@@ -2344,5 +2772,162 @@ mod tests {
         off.lights[0].enabled = false;
         let (off_px, _) = render(&off, 128, 94, true);
         assert_eq!(base_px, off_px, "disabled lights are ignored by the preview");
+    }
+
+    fn rgb_at(px: &[u8], w: usize, x: usize, y: usize) -> [u8; 3] {
+        let i = (y * w + x) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    }
+
+    #[test]
+    fn solid_background_fills_rendered_pixels() {
+        let mut p = default_project();
+        p.background.floor = false;
+        p.background.color = [0.8, 0.2, 0.1];
+        let (px, _) = render(&p, 32, 24, false);
+        assert_eq!(rgb_at(&px, 32, 0, 0), [204, 51, 26]);
+        assert_eq!(rgb_at(&px, 32, 31, 23), [204, 51, 26]);
+    }
+
+    #[test]
+    fn default_background_is_a_uniform_solid_colour() {
+
+        let def = default_project();
+        let (dpx, _) = render(&def, 16, 16, false);
+        assert_eq!(rgb_at(&dpx, 16, 0, 0), [22, 26, 34]);
+        assert_eq!(rgb_at(&dpx, 16, 0, 15), [22, 26, 34]);
+    }
+
+    #[test]
+    fn floor_and_shadow_change_the_3d_preview() {
+        let mut base = default_project();
+        base.background.floor = true;
+        base.background.shadow = 0.0;
+        let (with_floor, _, _) = render_ex_orbit(&base, 160, 120, true, 0.0, 72.0, true);
+        let mut no_floor = base.clone();
+        no_floor.background.floor = false;
+        let (without_floor, _, _) = render_ex_orbit(&no_floor, 160, 120, true, 0.0, 72.0, true);
+        assert_ne!(with_floor, without_floor, "the studio floor should be visible");
+
+        let mut full_shadow = base.clone();
+        full_shadow.background.shadow = 1.0;
+        let (shaded, _, _) = render_ex_orbit(&full_shadow, 160, 120, true, 0.0, 72.0, true);
+        assert_ne!(with_floor, shaded, "cast shadow strength should change the floor");
+        let darker = (0..160 * 120).any(|i| {
+            let o = i * 4;
+            let lum_a = with_floor[o] as u32 + with_floor[o + 1] as u32 + with_floor[o + 2] as u32;
+            let lum_b = shaded[o] as u32 + shaded[o + 1] as u32 + shaded[o + 2] as u32;
+            lum_b < lum_a
+        });
+        assert!(darker, "shadow=1 should darken at least one floor pixel");
+
+        // Top view skips the floor but still renders the configurable backdrop.
+        let (top_floor, _) = render(&base, 64, 48, false);
+        let (top_no_floor, _) = render(&no_floor, 64, 48, false);
+        assert_eq!(top_floor, top_no_floor);
+    }
+
+    #[test]
+    fn image_background_with_missing_file_falls_back_to_colour() {
+        let mut p = default_project();
+        p.background.floor = false;
+        p.background.color = [0.2, 0.4, 0.6];
+        p.background.image = Some(EnclosureArt {
+            file: "missing-preview-background-test-file.png".into(),
+            name: "missing.png".into(),
+            width: 4,
+            height: 4,
+            fit: ArtFit::Cover,
+            rotation: 0,
+            wrap_sides: false,
+        });
+        let (px, _) = render(&p, 16, 16, false);
+        assert_eq!(rgb_at(&px, 16, 0, 0), [51, 102, 153]);
+        assert_eq!(rgb_at(&px, 16, 0, 15), [51, 102, 153]);
+    }
+
+    fn test_gradient(kind: crate::model::GradientKind, angle: f32, stops: Vec<([f32; 3], f32)>) -> crate::model::BackgroundGradient {
+        crate::model::BackgroundGradient {
+            kind,
+            angle,
+            stops: stops
+                .into_iter()
+                .map(|(color, position)| crate::model::GradientStop { position, color })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn linear_gradient_backdrop_varies_top_to_bottom() {
+        let mut p = default_project();
+        p.background.floor = false;
+        p.background.gradient = Some(test_gradient(
+            crate::model::GradientKind::Linear,
+            180.0,
+            vec![([1.0, 0.0, 0.0], 0.0), ([0.0, 0.0, 1.0], 100.0)],
+        ));
+        let (px, _) = render(&p, 32, 24, false);
+        let top = rgb_at(&px, 32, 0, 0);
+        let bottom = rgb_at(&px, 32, 0, 23);
+        assert_ne!(top, bottom, "linear gradient 180° should change from top to bottom");
+        assert!(top[0] > 240 && top[2] < 16, "top pixel should be near the first stop: {top:?}");
+        assert!(bottom[2] > 240 && bottom[0] < 16, "bottom pixel should be near the last stop: {bottom:?}");
+
+        // Rotating to 90° makes the gradient vary left-to-right instead.
+        p.background.gradient = Some(test_gradient(
+            crate::model::GradientKind::Linear,
+            90.0,
+            vec![([1.0, 0.0, 0.0], 0.0), ([0.0, 0.0, 1.0], 100.0)],
+        ));
+        let (px, _) = render(&p, 32, 24, false);
+        let left = rgb_at(&px, 32, 0, 10);
+        let right = rgb_at(&px, 32, 31, 10);
+        assert!(left[0] > 240 && left[2] < 16, "left pixel should be near the first stop: {left:?}");
+        assert!(right[2] > 240 && right[0] < 16, "right pixel should be near the last stop: {right:?}");
+    }
+
+    #[test]
+    fn radial_gradient_backdrop_differs_between_centre_and_corner() {
+        let mut p = default_project();
+        p.background.floor = false;
+        p.background.gradient = Some(test_gradient(
+            crate::model::GradientKind::Radial,
+            0.0,
+            vec![([1.0, 0.0, 0.0], 0.0), ([0.0, 0.0, 1.0], 100.0)],
+        ));
+        let b = build_backdrop(&p);
+        let center = background_srgb(&b, 31, 31, 64, 64);
+        let corner = background_srgb(&b, 0, 0, 64, 64);
+        assert_ne!(center, corner, "radial gradient should differ between centre and corner");
+        assert!(center[0] > corner[0]);
+        assert!(corner[2] > center[2]);
+    }
+
+    #[test]
+    fn floor_uses_background_gradient() {
+        let mut base = default_project();
+        base.background.floor = true;
+        base.background.shadow = 0.0;
+        base.background.gradient = Some(test_gradient(
+            crate::model::GradientKind::Linear,
+            180.0,
+            vec![([1.0, 0.0, 0.0], 0.0), ([0.0, 0.0, 1.0], 100.0)],
+        ));
+        let scene_a = build_scene(&base);
+        let floor_a = shade_floor(&scene_a, [0.0, 0.0, 40.0]);
+
+        let mut changed = base.clone();
+        changed.background.gradient = Some(test_gradient(
+            crate::model::GradientKind::Linear,
+            0.0,
+            vec![([0.0, 1.0, 0.0], 0.0), ([1.0, 1.0, 0.0], 100.0)],
+        ));
+        let scene_b = build_scene(&changed);
+        let floor_b = shade_floor(&scene_b, [0.0, 0.0, 40.0]);
+        assert_ne!(floor_a, floor_b, "floor shading should sample the gradient paint");
+
+        let (px_a, _, _) = render_ex_orbit(&base, 160, 120, true, 0.0, 72.0, true);
+        let (px_b, _, _) = render_ex_orbit(&changed, 160, 120, true, 0.0, 72.0, true);
+        assert_ne!(px_a, px_b, "changing the gradient should alter gradient-lit floor pixels");
     }
 }

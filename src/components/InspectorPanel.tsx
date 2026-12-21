@@ -1,9 +1,17 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useAppStore } from "@/state/store";
 import { commandHint } from "@/lib/commands";
 import { componentDef } from "@/lib/components";
 import { ipc } from "@/lib/ipc";
+import { toErrorMessage } from "@/lib/format";
 import { lockedAncestorGroupId } from "@/lib/layers";
+import {
+  BACKGROUND_PRESETS,
+  backgroundPaintGradient,
+  backgroundSummary,
+  paintToBackgroundGradient,
+  resolveBackground,
+} from "@/lib/background";
 import {
   MATERIAL_CUSTOM,
   MATERIAL_PRESETS,
@@ -11,6 +19,22 @@ import {
   materialPreset,
 } from "@/lib/materials";
 import {
+  BACKGROUND_COLOR_HINT,
+  BACKGROUND_COLOR_LABEL,
+  BACKGROUND_FIT_OPTIONS,
+  BACKGROUND_FLOOR_LABEL,
+  BACKGROUND_IMAGE_EMPTY,
+  BACKGROUND_IMAGE_FIT_LABEL,
+  BACKGROUND_IMAGE_HINT,
+  BACKGROUND_IMAGE_IMPORT,
+  BACKGROUND_IMAGE_IMPORTING,
+  BACKGROUND_IMAGE_LOADING,
+  BACKGROUND_IMAGE_MISSING,
+  BACKGROUND_IMAGE_REMOVE,
+  BACKGROUND_IMAGE_REPLACE,
+  BACKGROUND_PRESET_LABEL,
+  BACKGROUND_SHADOW_LABEL,
+  BACKGROUND_TITLE,
   COMPONENT_EMBED_HINT,
   COMPONENT_EMBED_LABEL,
   COMPONENT_EMBED_UNIT,
@@ -40,17 +64,23 @@ import {
   MATERIAL_OPTIONS,
   MATERIAL_USES_COLOR,
   SECTION_APPEARANCE,
+  SECTION_BACKDROP,
   SECTION_ENCLOSURE,
   SECTION_GEOMETRY,
   SECTION_LIGHT,
   SECTION_PLACEMENT,
   SECTION_PROJECT,
+  SECTION_STUDIO_FLOOR,
   SECTION_TRANSFORM,
   SECTION_TYPE,
   TOGGLE_STYLE_OPTIONS,
 } from "@/lib/labels";
 import type {
   Action,
+  BackgroundGradient,
+  BackgroundPatch,
+  EnclosureArt,
+  EnclosureArtPatch,
   EnclosurePatch,
   Label,
   LabelPatch,
@@ -78,10 +108,12 @@ import {
   IconBox,
   IconCopy,
   IconFolder,
+  IconImage,
   IconLabel,
   IconLight,
   IconLock,
   IconTrash,
+  IconWarning,
   PartIcon,
 } from "./icons";
 
@@ -1336,6 +1368,241 @@ function EnclosureInspector() {
   );
 }
 
+function BackgroundInspector() {
+  const background = useAppStore((s) => resolveBackground(s.project?.background));
+  const [thumb, setThumb] = useState<string | null>(null);
+  const [thumbError, setThumbError] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const image = background.image ?? null;
+  const imageFile = image?.file ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    setThumb(null);
+    setThumbError(false);
+    if (!imageFile) {
+      return;
+    }
+    ipc
+      .artworkSrc(imageFile)
+      .then((src) => {
+        if (!cancelled) {
+          setThumb(src);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setThumbError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [imageFile]);
+
+  const setBackground = (patch: BackgroundPatch, coalesce?: string): void => {
+    void useAppStore
+      .getState()
+      .dispatch({ type: "setBackground", patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const setBackgroundGradient = (
+    gradient: BackgroundGradient | null,
+    coalesce?: string,
+  ): void => {
+    void useAppStore
+      .getState()
+      .dispatch(
+        { type: "setBackgroundGradient", gradient },
+        coalesce ? { coalesce } : undefined,
+      );
+  };
+
+  const onImport = async (): Promise<void> => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const imported = await ipc.importArtwork();
+      if (!imported) {
+        return;
+      }
+      const current = useAppStore.getState().project?.background?.image ?? null;
+      const next: EnclosureArt = current
+        ? {
+            ...imported,
+            fit: current.fit,
+            rotation: current.rotation,
+            wrap_sides: current.wrap_sides,
+          }
+        : imported;
+      await useAppStore.getState().dispatch({ type: "setBackgroundImage", art: next });
+    } catch (error) {
+      useAppStore.getState().setStatus("error", toErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateImage = (patch: EnclosureArtPatch): void => {
+    void useAppStore.getState().dispatch({ type: "updateBackgroundImage", patch });
+  };
+
+  return (
+    <div className="inspector-content">
+      <div className="inspector-head">
+        <span className="inspector-tile">
+          <IconImage size={20} />
+        </span>
+        <div className="inspector-head-main">
+          <span className="inspector-title">{BACKGROUND_TITLE}</span>
+          <span className="inspector-sub">{backgroundSummary(background)}</span>
+        </div>
+      </div>
+
+      <Section title={SECTION_BACKDROP}>
+        <div>
+          <span className="field-label">{BACKGROUND_PRESET_LABEL}</span>
+          <div
+            className="background-presets"
+            role="group"
+            aria-label={BACKGROUND_PRESET_LABEL}
+          >
+            {BACKGROUND_PRESETS.map((preset) => (
+              <Button
+                key={preset.id}
+                size="sm"
+                variant="default"
+                onClick={() => {
+                  if (background.gradient) {
+                    setBackgroundGradient(null);
+                  }
+                  setBackground({ ...preset.patch });
+                }}
+              >
+                {preset.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <ColorField
+          label={BACKGROUND_COLOR_LABEL}
+          value={background.color}
+          gradient={backgroundPaintGradient(background)}
+          onChange={(color) => setBackground({ color }, "background:color")}
+          onGradientChange={(gradient) =>
+            setBackgroundGradient(
+              paintToBackgroundGradient(gradient),
+              "background:gradient",
+            )
+          }
+        />
+        <p className="inspector-hint">{BACKGROUND_COLOR_HINT}</p>
+        {!image ? (
+          <div className="background-image-empty">
+            <p className="inspector-hint">{BACKGROUND_IMAGE_EMPTY}</p>
+            <Button
+              variant="primary"
+              icon={<IconImage size={15} />}
+              disabled={busy}
+              onClick={() => {
+                void onImport();
+              }}
+            >
+              {busy ? BACKGROUND_IMAGE_IMPORTING : BACKGROUND_IMAGE_IMPORT}
+            </Button>
+          </div>
+        ) : (
+          <>
+            <div className={thumbError ? "wrap-preview is-missing" : "wrap-preview"}>
+              {thumb ? (
+                <img
+                  src={thumb}
+                  alt={`Background image ${image.name}`}
+                  draggable={false}
+                />
+              ) : thumbError ? (
+                <span className="wrap-preview-message">
+                  <IconWarning size={16} />
+                  {BACKGROUND_IMAGE_MISSING}
+                </span>
+              ) : (
+                <span className="wrap-preview-message">{BACKGROUND_IMAGE_LOADING}</span>
+              )}
+            </div>
+            <div className="wrap-file">
+              <span className="wrap-file-name" title={image.name}>
+                {image.name}
+              </span>
+              <span className="wrap-file-dims">
+                {image.width} × {image.height} px
+              </span>
+            </div>
+            <div className="wrap-actions">
+              <Button
+                variant="default"
+                size="sm"
+                icon={<IconImage size={14} />}
+                disabled={busy}
+                onClick={() => {
+                  void onImport();
+                }}
+              >
+                {busy ? BACKGROUND_IMAGE_IMPORTING : BACKGROUND_IMAGE_REPLACE}
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<IconTrash size={14} />}
+                onClick={() => {
+                  void useAppStore
+                    .getState()
+                    .dispatch({ type: "clearBackgroundImage" });
+                }}
+              >
+                {BACKGROUND_IMAGE_REMOVE}
+              </Button>
+            </div>
+            <div className="wrap-fields">
+              <SelectField
+                label={BACKGROUND_IMAGE_FIT_LABEL}
+                value={image.fit}
+                options={BACKGROUND_FIT_OPTIONS}
+                onChange={(fit) => updateImage({ fit })}
+              />
+              <p className="wrap-hint">{BACKGROUND_IMAGE_HINT}</p>
+            </div>
+          </>
+        )}
+      </Section>
+
+      <Section title={SECTION_STUDIO_FLOOR}>
+        <Switch
+          label={BACKGROUND_FLOOR_LABEL}
+          checked={background.floor}
+          onChange={(floor) => setBackground({ floor })}
+        />
+        <InspectorSlider
+          label={BACKGROUND_SHADOW_LABEL}
+          value={Math.round(background.shadow * 100)}
+          min={0}
+          max={100}
+          step={1}
+          unit="%"
+          decimals={0}
+          coalesceKey="background:shadow"
+          build={(value) => ({
+            type: "setBackground",
+            patch: { shadow: value / 100 },
+          })}
+        />
+      </Section>
+    </div>
+  );
+}
+
 /* Inspector shell --------------------------------------------------------- */
 
 export function InspectorPanel() {
@@ -1387,6 +1654,9 @@ export function InspectorPanel() {
     content = light ? <LightInspector light={light} /> : <EnclosureInspector />;
     selectedRef = light ? { kind: "light", id: light.id } : null;
     ownLocked = light?.locked ?? false;
+  } else if (selection.kind === "background") {
+    key = "background";
+    content = <BackgroundInspector />;
   } else {
     key = "enclosure";
     content = <EnclosureInspector />;

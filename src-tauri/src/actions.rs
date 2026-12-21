@@ -11,9 +11,9 @@ use crate::components;
 use crate::cycles::px_per_mm;
 use crate::layers;
 use crate::model::{
-    brass_color, hex, ArtFit, Enclosure, EnclosureArt, EnclosureMaterial, Finish, Label, LayerGroup,
-    LayerNode, LayerRef, Light, LightKind, Part, PartKind, Project, ENCLOSURE_PRESETS,
-    MAX_COLOR_TAG,
+    brass_color, hex, ArtFit, BackgroundGradient, Enclosure, EnclosureArt, EnclosureMaterial,
+    Finish, GradientStop, Label, LayerGroup, LayerNode, LayerRef, Light, LightKind, Part, PartKind,
+    Project, ENCLOSURE_PRESETS, MAX_COLOR_TAG,
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -28,6 +28,16 @@ pub enum Action {
     UpdateEnclosureArt { patch: ArtPatch },
     /// Remove the enclosure artwork and return to the plain enclosure material.
     ClearEnclosureArt,
+    /// Update the special background / studio floor layer.
+    SetBackground { patch: BackgroundPatch },
+    /// Set or clear the background gradient paint (None = solid colour).
+    SetBackgroundGradient { gradient: Option<BackgroundGradient> },
+    /// Attach or replace the background image (PNG).
+    SetBackgroundImage { art: EnclosureArt },
+    /// Change how the background image is fitted or rotated.
+    UpdateBackgroundImage { patch: ArtPatch },
+    /// Remove the background image.
+    ClearBackgroundImage,
     AddPart { kind: PartKind },
     AddLabel,
     DuplicatePart { id: u64 },
@@ -236,6 +246,17 @@ pub struct ArtPatch {
     pub wrap_sides: Option<bool>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct BackgroundPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<f32>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Selection {
@@ -243,6 +264,7 @@ pub enum Selection {
     Label { id: u64 },
     Light { id: u64 },
     Enclosure,
+    Background,
 }
 
 // ----------------------------------------------------------------------------- helpers
@@ -682,6 +704,37 @@ fn set_enclosure(project: &mut Project, patch: &EnclosurePatch) -> Result<(), St
         clamp_all_parts(project);
     }
     Ok(())
+}
+
+fn set_background(project: &mut Project, patch: &BackgroundPatch) -> Result<(), String> {
+    let bg = &mut project.background;
+    if let Some(color) = patch.color {
+        bg.color = rgb_finite(color, "background colour")?;
+    }
+    if let Some(floor) = patch.floor {
+        bg.floor = floor;
+    }
+    if let Some(shadow) = patch.shadow {
+        bg.shadow = finite(shadow, "shadow strength")?.clamp(0.0, 1.0);
+    }
+    Ok(())
+}
+
+/// Clamps and sorts gradient stops; returns an error when fewer than two exist.
+pub fn normalize_gradient(gradient: &BackgroundGradient) -> Result<BackgroundGradient, String> {
+    let mut stops: Vec<GradientStop> = Vec::new();
+    for (i, stop) in gradient.stops.iter().enumerate() {
+        let position = finite(stop.position, &format!("gradient stop {i} position"))?.clamp(0.0, 100.0);
+        let color = rgb_finite(stop.color, &format!("gradient stop {i} colour"))?;
+        stops.push(GradientStop { position, color });
+    }
+    if stops.len() < 2 {
+        return Err("A gradient needs at least two colour stops".into());
+    }
+    stops.truncate(8);
+    stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+    let angle = finite(gradient.angle, "gradient angle")?.rem_euclid(360.0);
+    Ok(BackgroundGradient { kind: gradient.kind, angle, stops })
 }
 
 fn validate_art(art: EnclosureArt) -> Result<EnclosureArt, String> {
@@ -1289,6 +1342,37 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         }
         Action::ClearEnclosureArt => {
             next.enclosure.art = None;
+        }
+        Action::SetBackground { patch } => {
+            set_background(&mut next, patch)?;
+        }
+        Action::SetBackgroundGradient { gradient } => {
+            next.background.gradient = match gradient {
+                Some(gradient) => Some(normalize_gradient(gradient)?),
+                None => None,
+            };
+        }
+        Action::SetBackgroundImage { art } => {
+            let mut art = validate_art(art.clone())?;
+            art.wrap_sides = false;
+            next.background.image = Some(art);
+        }
+        Action::UpdateBackgroundImage { patch } => {
+            if let Some(mut art) = next.background.image.clone() {
+                if let Some(fit) = patch.fit {
+                    art.fit = fit;
+                }
+                if let Some(rotation) = patch.rotation {
+                    if !matches!(rotation, 0 | 90 | 180 | 270) {
+                        return Err("Image rotation must be 0, 90, 180 or 270 degrees".into());
+                    }
+                    art.rotation = rotation;
+                }
+                next.background.image = Some(art);
+            }
+        }
+        Action::ClearBackgroundImage => {
+            next.background.image = None;
         }
         Action::AddPart { kind } => {
             add_part(&mut next, *kind)?;
@@ -2389,6 +2473,117 @@ mod tests {
             },
         );
         assert!(noop.enclosure.art.is_none());
+    }
+
+    #[test]
+    fn background_actions_validate_and_update() {
+        let p = default_project();
+        assert!(p.background.floor);
+        assert!(p.background.image.is_none());
+
+        let next = apply_ok(
+            &p,
+            Action::SetBackground {
+                patch: BackgroundPatch {
+                    color: Some([2.0, -1.0, 0.5]),
+                    floor: Some(false),
+                    shadow: Some(4.0),
+                },
+            },
+        );
+        assert_eq!(next.background.color, [1.0, 0.0, 0.5]);
+        assert!(!next.background.floor);
+        assert_eq!(next.background.shadow, 1.0);
+
+        assert!(apply(
+            &p,
+            &Action::SetBackground {
+                patch: BackgroundPatch { shadow: Some(f32::NAN), ..Default::default() },
+            },
+        )
+        .is_err());
+
+        let art = EnclosureArt {
+            file: "art-0123456789abcdef.png".into(),
+            name: "backdrop.png".into(),
+            width: 640,
+            height: 480,
+            fit: ArtFit::Contain,
+            rotation: 0,
+            wrap_sides: true,
+        };
+        let with_image = apply_ok(&p, Action::SetBackgroundImage { art: art.clone() });
+        let stored = with_image.background.image.as_ref().unwrap();
+        assert_eq!(stored.file, art.file);
+        assert!(!stored.wrap_sides);
+
+        let refit = apply_ok(
+            &with_image,
+            Action::UpdateBackgroundImage {
+                patch: ArtPatch { fit: Some(ArtFit::Cover), rotation: Some(90), ..Default::default() },
+            },
+        );
+        let stored = refit.background.image.as_ref().unwrap();
+        assert_eq!(stored.fit, ArtFit::Cover);
+        assert_eq!(stored.rotation, 90);
+        assert!(apply(
+            &refit,
+            &Action::UpdateBackgroundImage {
+                patch: ArtPatch { rotation: Some(45), ..Default::default() },
+            },
+        )
+        .is_err());
+
+        let bad_file = EnclosureArt { file: "../evil.png".into(), ..art };
+        assert!(apply(&p, &Action::SetBackgroundImage { art: bad_file }).is_err());
+
+        let cleared = apply_ok(&refit, Action::ClearBackgroundImage);
+        assert!(cleared.background.image.is_none());
+
+        let action: Action = serde_json::from_value(json!({
+            "type": "setBackground",
+            "patch": { "color": [0.1, 0.2, 0.3], "floor": true }
+        }))
+        .unwrap();
+        assert!(matches!(
+            action,
+            Action::SetBackground { patch } if patch.color == Some([0.1, 0.2, 0.3]) && patch.floor == Some(true)
+        ));
+        assert_eq!(
+            serde_json::to_value(Selection::Background).unwrap(),
+            json!({ "kind": "background" })
+        );
+
+        // Gradient paint: sorted stops, clamped angle/colours, and clearing.
+        let gradient: BackgroundGradient = serde_json::from_value(json!({
+            "kind": "radial",
+            "angle": -90,
+            "stops": [
+                { "position": 100, "color": [2.0, 0.0, 0.0] },
+                { "position": 0, "color": [0.0, 0.5, -1.0] }
+            ]
+        }))
+        .unwrap();
+        let graded = apply_ok(&p, Action::SetBackgroundGradient { gradient: Some(gradient) });
+        let stored = graded.background.gradient.as_ref().unwrap();
+        assert_eq!(stored.kind, crate::model::GradientKind::Radial);
+        assert_eq!(stored.angle, 270.0);
+        assert_eq!(stored.stops[0].position, 0.0);
+        assert_eq!(stored.stops[0].color, [0.0, 0.5, 0.0]);
+        assert_eq!(stored.stops[1].color, [1.0, 0.0, 0.0]);
+        let cleared = apply_ok(&graded, Action::SetBackgroundGradient { gradient: None });
+        assert!(cleared.background.gradient.is_none());
+        assert!(apply(
+            &p,
+            &Action::SetBackgroundGradient {
+                gradient: Some(BackgroundGradient {
+                    kind: crate::model::GradientKind::Linear,
+                    angle: 180.0,
+                    stops: vec![],
+                }),
+            },
+        )
+        .is_err());
     }
 
     #[test]

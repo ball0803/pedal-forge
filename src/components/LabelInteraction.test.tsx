@@ -69,6 +69,13 @@ function makeProject(labels: Label[] = [makeLabel()]): Project {
       color: [0.05, 0.06, 0.08],
       screws: true,
     },
+    background: {
+      color: [22 / 255, 26 / 255, 34 / 255],
+      gradient: null,
+      image: null,
+      floor: true,
+      shadow: 0.65,
+    },
     parts: [],
     labels,
     lights: [],

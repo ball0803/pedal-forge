@@ -9,6 +9,7 @@ import {
 import clsx from "clsx";
 import { ipc } from "@/lib/ipc";
 import { commandHint, runCommand } from "@/lib/commands";
+import { backgroundImagePreserveAspect, resolveBackground } from "@/lib/background";
 import {
   clamp,
   rgbCss,
@@ -97,6 +98,10 @@ const MIN_FRAME_WIDTH = 160;
 const MARQUEE_CLICK_THRESHOLD_PX = 4;
 const FACE_CX = LOGICAL_WIDTH / 2;
 const FACE_CY = LOGICAL_HEIGHT / 2;
+const RADIAL_GRADIENT_RADIUS = (LOGICAL_WIDTH / Math.SQRT2).toFixed(2);
+const RADIAL_GRADIENT_TRANSFORM = `translate(${FACE_CX} ${FACE_CY}) scale(1 ${(
+  LOGICAL_HEIGHT / LOGICAL_WIDTH
+).toFixed(4)}) translate(${-FACE_CX} ${-FACE_CY})`;
 
 const FINISH_FILL: Record<Finish, string> = {
   Brass: "#b9975a",
@@ -230,6 +235,31 @@ function fastPartIdsInMarquee(project: Project, box: MarqueeBox): number[] {
     }
   }
   return ids;
+}
+
+function roundSvgCoordinate(value: number): number {
+  return Number(value.toFixed(3));
+}
+
+/** Matches the Rust preview's frame-space linear gradient endpoints. */
+function linearGradientCoords(angle: number): {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+} {
+  const radians = (angle * Math.PI) / 180;
+  const sin = Math.sin(radians);
+  const cos = Math.cos(radians);
+  const denom = Math.max(Math.abs(sin) + Math.abs(cos), 1e-6);
+  const dx = sin / (2 * denom);
+  const dy = cos / (2 * denom);
+  return {
+    x1: roundSvgCoordinate(FACE_CX - dx * LOGICAL_WIDTH),
+    y1: roundSvgCoordinate(FACE_CY + dy * LOGICAL_HEIGHT),
+    x2: roundSvgCoordinate(FACE_CX + dx * LOGICAL_WIDTH),
+    y2: roundSvgCoordinate(FACE_CY - dy * LOGICAL_HEIGHT),
+  };
 }
 
 function darkenRgb(rgb: Rgb, factor: number): Rgb {
@@ -492,6 +522,7 @@ export function FastStage() {
     patch: LabelPatch;
   } | null>(null);
   const [artSrc, setArtSrc] = useState<string | null>(null);
+  const [bgArtSrc, setBgArtSrc] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewFrame, setPreviewFrame] = useState<PreviewFrame | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -607,6 +638,30 @@ export function FastStage() {
       cancelled = true;
     };
   }, [artFile]);
+
+  const bgImageFile = project?.background?.image?.file ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    setBgArtSrc(null);
+    if (!bgImageFile) {
+      return;
+    }
+    loadArtworkSrc(bgImageFile)
+      .then((src) => {
+        if (!cancelled) {
+          setBgArtSrc(src);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          // Missing background image falls back to the colour backdrop.
+          setBgArtSrc(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bgImageFile]);
 
   /* Once the core confirms a moved item, stop drawing the optimistic position. */
   useEffect(() => {
@@ -1511,6 +1566,31 @@ export function FastStage() {
         ? "xMidYMid meet"
         : "none";
 
+  const background = resolveBackground(project.background);
+  const bgGradient = background.gradient ?? null;
+  const bgGradientStops = bgGradient
+    ? [...bgGradient.stops].sort((a, b) => a.position - b.position)
+    : [];
+  const bgGradientId = bgGradient
+    ? bgGradient.kind === "radial"
+      ? "fast-bg-radial"
+      : "fast-bg-linear"
+    : null;
+  const bgPaint =
+    bgGradientId !== null ? `url(#${bgGradientId})` : rgbCss(background.color);
+  const bgLinearCoords =
+    bgGradient?.kind === "linear" ? linearGradientCoords(bgGradient.angle) : null;
+  const bgImage = background.image ?? null;
+  const showBgImage = bgImage !== null && bgArtSrc !== null;
+  const bgRotation = bgImage ? ((bgImage.rotation % 360) + 360) % 360 : 0;
+  const bgSwapped = bgRotation === 90 || bgRotation === 270;
+  const bgBoxW = bgSwapped ? LOGICAL_HEIGHT : LOGICAL_WIDTH;
+  const bgBoxH = bgSwapped ? LOGICAL_WIDTH : LOGICAL_HEIGHT;
+  const bgFit = backgroundImagePreserveAspect(bgImage?.fit);
+  const showFloor = background.floor;
+  const showFloorShadow = background.floor && background.shadow > 0;
+  const floorShadowOpacity = clamp(background.shadow * 0.65, 0, 1);
+
   const screwX = enc.w / 2 - enc.corner - 2.6;
   const screwY = enc.d / 2 - enc.corner - 2.6;
   const screwPositions: readonly [number, number][] = [
@@ -2365,6 +2445,51 @@ export function FastStage() {
             aria-hidden="true"
           >
             <defs>
+              {bgGradient?.kind === "linear" && bgLinearCoords && (
+                <linearGradient
+                  id="fast-bg-linear"
+                  gradientUnits="userSpaceOnUse"
+                  x1={bgLinearCoords.x1}
+                  y1={bgLinearCoords.y1}
+                  x2={bgLinearCoords.x2}
+                  y2={bgLinearCoords.y2}
+                >
+                  {bgGradientStops.map((stop, index) => (
+                    <stop
+                      key={index}
+                      offset={`${clamp(stop.position, 0, 100)}%`}
+                      stopColor={rgbCss(stop.color)}
+                    />
+                  ))}
+                </linearGradient>
+              )}
+              {bgGradient?.kind === "radial" && (
+                <radialGradient
+                  id="fast-bg-radial"
+                  gradientUnits="userSpaceOnUse"
+                  cx={FACE_CX}
+                  cy={FACE_CY}
+                  r={RADIAL_GRADIENT_RADIUS}
+                  gradientTransform={RADIAL_GRADIENT_TRANSFORM}
+                >
+                  {bgGradientStops.map((stop, index) => (
+                    <stop
+                      key={index}
+                      offset={`${clamp(stop.position, 0, 100)}%`}
+                      stopColor={rgbCss(stop.color)}
+                    />
+                  ))}
+                </radialGradient>
+              )}
+              <filter
+                id="fast-floor-shadow"
+                x="-50%"
+                y="-50%"
+                width="200%"
+                height="200%"
+              >
+                <feGaussianBlur stdDeviation="16" />
+              </filter>
               <linearGradient id="fast-sheen" x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0%" stopColor="#ffffff" stopOpacity={0.08} />
                 <stop offset="48%" stopColor="#ffffff" stopOpacity={0} />
@@ -2374,6 +2499,58 @@ export function FastStage() {
                 <rect x={faceX} y={faceY} width={faceW} height={faceH} rx={faceRx} />
               </clipPath>
             </defs>
+
+            <rect
+              className="fast-background"
+              data-background-mode={bgGradient ? bgGradient.kind : "solid"}
+              x={0}
+              y={0}
+              width={LOGICAL_WIDTH}
+              height={LOGICAL_HEIGHT}
+              fill={bgPaint}
+            />
+            {showBgImage && bgImage && bgArtSrc && (
+              <g
+                data-background-image
+                transform={`rotate(${bgRotation} ${FACE_CX} ${FACE_CY})`}
+              >
+                <image
+                  href={bgArtSrc}
+                  x={FACE_CX - bgBoxW / 2}
+                  y={FACE_CY - bgBoxH / 2}
+                  width={bgBoxW}
+                  height={bgBoxH}
+                  preserveAspectRatio={bgFit}
+                />
+              </g>
+            )}
+            {showFloor && (
+              <rect
+                className="fast-floor"
+                x={faceX - 34}
+                y={faceY - 6}
+                width={faceW + 68}
+                height={faceH + 62}
+                rx={faceRx + 24}
+                fill={bgPaint}
+                opacity={0.55}
+                filter="url(#fast-floor-shadow)"
+              />
+            )}
+            {showFloorShadow && (
+              <rect
+                className="fast-floor-shadow"
+                data-floor-shadow
+                x={faceX + 8}
+                y={faceY + 20}
+                width={faceW}
+                height={faceH}
+                rx={faceRx}
+                fill="rgba(0, 0, 0, 0.9)"
+                opacity={floorShadowOpacity}
+                filter="url(#fast-floor-shadow)"
+              />
+            )}
 
             <rect
               x={faceX + 2}

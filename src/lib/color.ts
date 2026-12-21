@@ -214,6 +214,13 @@ export interface GradientColorStop {
   color: string;
 }
 
+/** Editable gradient paint exchanged between the picker and its hosts. */
+export interface GradientPaint {
+  mode: Exclude<PaintMode, "solid">;
+  angle: number;
+  stops: GradientColorStop[];
+}
+
 export interface GradientPreset {
   id: string;
   name: string;

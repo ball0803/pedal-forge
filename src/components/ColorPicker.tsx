@@ -34,6 +34,7 @@ import {
   svToTrianglePoint,
   writeRecentColors,
   type GradientColorStop,
+  type GradientPaint,
   type GradientPreset,
   type Hsv,
   type PaintMode,
@@ -65,6 +66,51 @@ const PAINT_MODES: readonly { value: PaintMode; label: string }[] = [
 interface GradientStop extends GradientColorStop {
   id: string;
 }
+
+function stopsFromGradientPaint(paint: GradientPaint | null | undefined): GradientStop[] {
+  if (!paint) {
+    return [];
+  }
+  return sortGradientStops(
+    paint.stops.map((stop, index) => ({
+      id: `gradient-stop-${index + 1}`,
+      position: clamp(stop.position, 0, 100),
+      color: normalizeHex(stop.color) ?? stop.color,
+    })),
+  );
+}
+
+function gradientPaintSignature(paint: GradientPaint | null): string {
+  if (!paint) {
+    return "solid";
+  }
+  const stops = sortGradientStops(paint.stops)
+    .map((stop) => {
+      const position = clamp(stop.position, 0, 100);
+      const color = normalizeHex(stop.color) ?? stop.color;
+      return `${position}:${color}`;
+    })
+    .join(",");
+  return `${paint.mode}|${paint.angle}|${stops}`;
+}
+
+function gradientPaintFromState(
+  mode: PaintMode,
+  angle: number,
+  stops: readonly GradientStop[],
+): GradientPaint | null {
+  if (mode === "solid") {
+    return null;
+  }
+  return {
+    mode,
+    angle,
+    stops: sortGradientStops(stops).map((stop) => ({
+      position: clamp(stop.position, 0, 100),
+      color: normalizeHex(stop.color) ?? stop.color,
+    })),
+  };
+}
 const PALETTE = [
   "#e3a640",
   "#f2ba57",
@@ -90,6 +136,8 @@ export interface ColorPickerProps {
   onChange: (value: Rgb) => void;
   onClose: () => void;
   anchorRef: RefObject<HTMLButtonElement | null>;
+  gradient?: GradientPaint | null;
+  onGradientChange?: (gradient: GradientPaint | null) => void;
 }
 
 function capturePointer(element: HTMLDivElement, pointerId: number): void {
@@ -167,6 +215,8 @@ export function ColorPicker({
   onChange,
   onClose,
   anchorRef,
+  gradient,
+  onGradientChange,
 }: ColorPickerProps) {
   const hexId = useId();
   const initialValueRef = useRef(value);
@@ -177,6 +227,8 @@ export function ColorPicker({
   onChangeRef.current = onChange;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onGradientChangeRef = useRef(onGradientChange);
+  onGradientChangeRef.current = onGradientChange;
 
   const hex = rgbToHex(value);
   const [history, setHistory] = useState<string[]>(() =>
@@ -186,16 +238,31 @@ export function ColorPicker({
   historyRef.current = history;
   const [draft, setDraft] = useState(hex);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
-  const [mode, setMode] = useState<PaintMode>("solid");
+  const initialStopsRef = useRef<GradientStop[] | null>(null);
+  if (initialStopsRef.current === null) {
+    initialStopsRef.current = stopsFromGradientPaint(gradient);
+  }
+  const initialStops = initialStopsRef.current ?? [];
+  const [mode, setMode] = useState<PaintMode>(() => (gradient ? gradient.mode : "solid"));
   const modeRef = useRef(mode);
   modeRef.current = mode;
-  const [gradientAngle, setGradientAngle] = useState(180);
-  const [stops, setStops] = useState<GradientStop[]>([]);
+  const [gradientAngle, setGradientAngle] = useState(() => (gradient ? gradient.angle : 180));
+  const gradientAngleRef = useRef(gradientAngle);
+  gradientAngleRef.current = gradientAngle;
+  const [stops, setStops] = useState<GradientStop[]>(initialStops);
   const stopsRef = useRef(stops);
   stopsRef.current = stops;
-  const [activeStopId, setActiveStopId] = useState<string | null>(null);
+  const [activeStopId, setActiveStopId] = useState<string | null>(
+    () => initialStops[0]?.id ?? null,
+  );
   const activeStopIdRef = useRef(activeStopId);
   activeStopIdRef.current = activeStopId;
+  const gradientSignatureRef = useRef<string | null>(null);
+  if (gradientSignatureRef.current === null) {
+    gradientSignatureRef.current = gradientPaintSignature(
+      gradientPaintFromState(mode, gradientAngle, stops),
+    );
+  }
 
   const panelRef = useRef<HTMLDivElement>(null);
   const wheelRef = useRef<HTMLDivElement>(null);
@@ -205,7 +272,7 @@ export function ColorPicker({
   const svHandleRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<"hue" | "sv" | null>(null);
   const gradientDragRef = useRef<string | null>(null);
-  const stopCounterRef = useRef(0);
+  const stopCounterRef = useRef(stops.length);
   const restoreFocusRef = useRef(true);
   const skipHexBlurRef = useRef(false);
 
@@ -232,6 +299,53 @@ export function ColorPicker({
     stopCounterRef.current += 1;
     return `gradient-stop-${stopCounterRef.current}`;
   }, []);
+
+  /* Report gradient edits back to the host exactly once per distinct state. */
+  useEffect(() => {
+    const paint = gradientPaintFromState(mode, gradientAngle, stops);
+    const signature = gradientPaintSignature(paint);
+    if (signature === gradientSignatureRef.current) {
+      return;
+    }
+    gradientSignatureRef.current = signature;
+    onGradientChangeRef.current?.(paint);
+  }, [mode, gradientAngle, stops]);
+
+  /* Follow external gradient changes (undo, preset reset) without echoing. */
+  useEffect(() => {
+    if (gradient === undefined) {
+      return;
+    }
+    const currentPaint = gradientPaintFromState(
+      modeRef.current,
+      gradientAngleRef.current,
+      stopsRef.current,
+    );
+    if (gradientPaintSignature(gradient) === gradientPaintSignature(currentPaint)) {
+      return;
+    }
+    const nextMode: PaintMode = gradient ? gradient.mode : "solid";
+    const nextAngle = gradient ? gradient.angle : gradientAngleRef.current;
+    const nextStops = gradient
+      ? sortGradientStops(
+          gradient.stops.map((stop) => ({
+            id: createStopId(),
+            position: clamp(stop.position, 0, 100),
+            color: normalizeHex(stop.color) ?? stop.color,
+          })),
+        )
+      : [];
+    const nextActive = nextStops[0]?.id ?? null;
+    gradientSignatureRef.current = gradientPaintSignature(gradient);
+    modeRef.current = nextMode;
+    setMode(nextMode);
+    gradientAngleRef.current = nextAngle;
+    setGradientAngle(nextAngle);
+    stopsRef.current = nextStops;
+    setStops(nextStops);
+    activeStopIdRef.current = nextActive;
+    setActiveStopId(nextActive);
+  }, [gradient, createStopId]);
 
   /* Keep the most recent colour at the top, including the one the picker
      opened with, and persist the list between sessions. */

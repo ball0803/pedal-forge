@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { clamp, formatNumber, hexToRgb, rgbCss, rgbToHex } from "@/lib/format";
+import { gradientCss, type GradientPaint } from "@/lib/color";
 import type { Rgb } from "@/lib/types";
 import { ColorPicker } from "./ColorPicker";
 import { IconChevronDown, IconX } from "./icons";
@@ -519,6 +520,8 @@ export interface ColorFieldProps {
   label: string;
   value: Rgb;
   onChange: (value: Rgb) => void;
+  gradient?: GradientPaint | null;
+  onGradientChange?: (gradient: GradientPaint | null) => void;
   disabled?: boolean;
   title?: string;
   className?: string;
@@ -528,6 +531,8 @@ export const ColorField = memo(function ColorField({
   label,
   value,
   onChange,
+  gradient,
+  onGradientChange,
   disabled = false,
   title,
   className,
@@ -572,7 +577,11 @@ export const ColorField = memo(function ColorField({
           ref={swatchRef}
           type="button"
           className="color-swatch"
-          style={{ backgroundColor: rgbCss(value) }}
+          style={
+            gradient
+              ? { background: gradientCss(gradient.stops, gradient.mode, gradient.angle) }
+              : { backgroundColor: rgbCss(value) }
+          }
           disabled={disabled}
           aria-label={`${label} picker`}
           aria-haspopup="dialog"
@@ -619,6 +628,8 @@ export const ColorField = memo(function ColorField({
           label={label}
           value={value}
           onChange={onChange}
+          gradient={gradient}
+          onGradientChange={onGradientChange}
           onClose={() => setPickerOpen(false)}
           anchorRef={swatchRef}
         />

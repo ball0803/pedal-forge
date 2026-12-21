@@ -3,10 +3,33 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { ColorField } from "@/components/ui";
 import { rgbToHex } from "@/lib/format";
-import { readRecentColors, writeRecentColors } from "@/lib/color";
+import {
+  readRecentColors,
+  writeRecentColors,
+  type GradientPaint,
+} from "@/lib/color";
 import type { Rgb } from "@/lib/types";
 
 const INITIAL: Rgb = [0.5, 0.25, 0.75];
+
+const LINEAR_GRADIENT: GradientPaint = {
+  mode: "linear",
+  angle: 180,
+  stops: [
+    { position: 0, color: "#ff0000" },
+    { position: 50, color: "#00ff00" },
+    { position: 100, color: "#0000ff" },
+  ],
+};
+
+const EXTERNAL_RADIAL: GradientPaint = {
+  mode: "radial",
+  angle: 45,
+  stops: [
+    { position: 0, color: "#ffffff" },
+    { position: 100, color: "#000000" },
+  ],
+};
 
 function Harness({ label = "Colour", initial = INITIAL }: { label?: string; initial?: Rgb }) {
   const [value, setValue] = useState<Rgb>(initial);
@@ -14,6 +37,39 @@ function Harness({ label = "Colour", initial = INITIAL }: { label?: string; init
     <>
       <ColorField label={label} value={value} onChange={setValue} />
       <output data-testid="value">{rgbToHex(value)}</output>
+    </>
+  );
+}
+
+function GradientHarness({
+  initialGradient = null,
+  onGradientChange,
+}: {
+  initialGradient?: GradientPaint | null;
+  onGradientChange?: (gradient: GradientPaint | null) => void;
+}) {
+  const [value, setValue] = useState<Rgb>(INITIAL);
+  const [gradient, setGradient] = useState<GradientPaint | null>(initialGradient);
+  return (
+    <>
+      <ColorField
+        label="Colour"
+        value={value}
+        onChange={setValue}
+        gradient={gradient}
+        onGradientChange={(next) => {
+          setGradient(next);
+          onGradientChange?.(next);
+        }}
+      />
+      <output data-testid="value">{rgbToHex(value)}</output>
+      <output data-testid="gradient">{JSON.stringify(gradient)}</output>
+      <button type="button" onClick={() => setGradient(null)}>
+        External solid
+      </button>
+      <button type="button" onClick={() => setGradient(EXTERNAL_RADIAL)}>
+        External radial
+      </button>
     </>
   );
 }
@@ -203,6 +259,192 @@ describe("ColorPicker", () => {
     fireEvent.click(remove);
     expect(within(rail).getAllByRole("slider")).toHaveLength(2);
     expect(remove.disabled).toBe(true);
+  });
+
+  it("initializes from a gradient prop and emits edits through onGradientChange", () => {
+    const onGradientChange = vi.fn();
+    const view = render(
+      <GradientHarness
+        initialGradient={LINEAR_GRADIENT}
+        onGradientChange={onGradientChange}
+      />,
+    );
+    const dialog = openPicker(view);
+    const linear = within(dialog).getByRole("button", { name: "Linear" });
+    expect(linear.getAttribute("aria-pressed")).toBe("true");
+
+    const rail = within(dialog).getByRole("group", { name: "Gradient stops" });
+    let handles = within(rail).getAllByRole("slider");
+    expect(handles).toHaveLength(3);
+    expect(handles[0].getAttribute("aria-valuetext")).toBe("0% · #ff0000");
+    expect(handles[1].getAttribute("aria-valuetext")).toBe("50% · #00ff00");
+    expect(handles[2].getAttribute("aria-valuetext")).toBe("100% · #0000ff");
+    const rotate = within(dialog).getByRole("button", {
+      name: "Rotate gradient 90 degrees",
+    }) as HTMLButtonElement;
+    expect(rotate.textContent).toContain("180°");
+    expect(onGradientChange).not.toHaveBeenCalled();
+
+    // Recolouring the active stop emits hex stops without internal ids.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use palette colour #d94f55" }));
+    expect(view.getByTestId("value").textContent).toBe("#d94f55");
+    expect(onGradientChange).toHaveBeenCalledTimes(1);
+    expect(onGradientChange).toHaveBeenLastCalledWith({
+      mode: "linear",
+      angle: 180,
+      stops: [
+        { position: 0, color: "#d94f55" },
+        { position: 50, color: "#00ff00" },
+        { position: 100, color: "#0000ff" },
+      ],
+    });
+    const emitted = onGradientChange.mock.calls[0][0] as GradientPaint;
+    for (const stop of emitted.stops) {
+      expect(Object.keys(stop).sort()).toEqual(["color", "position"]);
+    }
+
+    rail.getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 28,
+        bottom: 100,
+        width: 28,
+        height: 100,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    // Adding and moving a stop emits sorted stops on every step.
+    fireEvent.pointerDown(rail, { clientX: 14, clientY: 25, button: 0, pointerId: 31 });
+    expect((onGradientChange.mock.calls.at(-1)?.[0] as GradientPaint).stops).toHaveLength(4);
+    expect(
+      (onGradientChange.mock.calls.at(-1)?.[0] as GradientPaint).stops.map(
+        (stop) => stop.position,
+      ),
+    ).toEqual([0, 25, 50, 100]);
+    fireEvent.pointerMove(rail, { clientX: 14, clientY: 40, pointerId: 31 });
+    expect(
+      (onGradientChange.mock.calls.at(-1)?.[0] as GradientPaint).stops.map(
+        (stop) => stop.position,
+      ),
+    ).toEqual([0, 40, 50, 100]);
+    fireEvent.pointerUp(rail, { clientX: 14, clientY: 40, pointerId: 31 });
+
+    handles = within(rail).getAllByRole("slider");
+    const activeHandle = handles.find((handle) => handle.className.includes("is-active"));
+    expect(activeHandle).toBeTruthy();
+    fireEvent.keyDown(activeHandle as HTMLElement, { key: "Delete" });
+    expect((onGradientChange.mock.calls.at(-1)?.[0] as GradientPaint).stops).toHaveLength(3);
+
+    // Presets, rotation and mode switches all report the new paint.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Brass gradient" }));
+    expect(onGradientChange).toHaveBeenLastCalledWith({
+      mode: "linear",
+      angle: 180,
+      stops: [
+        { position: 0, color: "#f2ba57" },
+        { position: 50, color: "#e3a640" },
+        { position: 100, color: "#5f3f12" },
+      ],
+    });
+    fireEvent.click(rotate);
+    expect(onGradientChange).toHaveBeenLastCalledWith({
+      mode: "linear",
+      angle: 270,
+      stops: [
+        { position: 0, color: "#f2ba57" },
+        { position: 50, color: "#e3a640" },
+        { position: 100, color: "#5f3f12" },
+      ],
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Radial" }));
+    expect(onGradientChange).toHaveBeenLastCalledWith({
+      mode: "radial",
+      angle: 270,
+      stops: [
+        { position: 0, color: "#f2ba57" },
+        { position: 50, color: "#e3a640" },
+        { position: 100, color: "#5f3f12" },
+      ],
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Solid" }));
+    expect(onGradientChange).toHaveBeenLastCalledWith(null);
+    const callsAfterSolid = onGradientChange.mock.calls.length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Solid" }));
+    expect(onGradientChange).toHaveBeenCalledTimes(callsAfterSolid);
+  });
+
+  it("syncs external gradient prop changes without echoing", () => {
+    const onGradientChange = vi.fn();
+    const view = render(
+      <GradientHarness
+        initialGradient={LINEAR_GRADIENT}
+        onGradientChange={onGradientChange}
+      />,
+    );
+    const dialog = openPicker(view);
+    expect(within(dialog).getByRole("button", { name: "Linear" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "External solid" }));
+    expect(within(dialog).getByRole("button", { name: "Solid" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(within(dialog).queryByRole("group", { name: "Gradient stops" })).toBeNull();
+    expect(onGradientChange).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByRole("button", { name: "External radial" }));
+    expect(within(dialog).getByRole("button", { name: "Radial" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    const rail = within(dialog).getByRole("group", { name: "Gradient stops" });
+    const handles = within(rail).getAllByRole("slider");
+    expect(handles).toHaveLength(2);
+    expect(handles[0].getAttribute("aria-valuetext")).toBe("0% · #ffffff");
+    expect(handles[1].getAttribute("aria-valuetext")).toBe("100% · #000000");
+    const rotate = within(dialog).getByRole("button", {
+      name: "Rotate gradient 90 degrees",
+    }) as HTMLButtonElement;
+    expect(rotate.textContent).toContain("45°");
+    expect(rotate.disabled).toBe(true);
+    expect(onGradientChange).not.toHaveBeenCalled();
+  });
+
+  it("starts controlled pickers solid and emits mode switches once", () => {
+    const onGradientChange = vi.fn();
+    const view = render(
+      <GradientHarness initialGradient={null} onGradientChange={onGradientChange} />,
+    );
+    const dialog = openPicker(view);
+    expect(within(dialog).getByRole("button", { name: "Solid" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(onGradientChange).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Linear" }));
+    expect(onGradientChange).toHaveBeenCalledTimes(1);
+    const paint = onGradientChange.mock.calls[0][0] as GradientPaint;
+    expect(paint.mode).toBe("linear");
+    expect(paint.angle).toBe(180);
+    expect(paint.stops.map((stop) => stop.position)).toEqual([0, 100]);
+    expect(paint.stops[0].color).toBe("#8040bf");
+    for (const stop of paint.stops) {
+      expect(Object.keys(stop).sort()).toEqual(["color", "position"]);
+    }
+    expect(view.getByTestId("value").textContent).toBe("#8040bf");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Solid" }));
+    expect(onGradientChange).toHaveBeenCalledTimes(2);
+    expect(onGradientChange.mock.calls[1][0]).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Solid" }));
+    expect(onGradientChange).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use palette colour #e3a640" }));
+    expect(view.getByTestId("value").textContent).toBe("#e3a640");
+    expect(onGradientChange).toHaveBeenCalledTimes(2);
   });
 
   it("changes hue, saturation and value from the keyboard", () => {

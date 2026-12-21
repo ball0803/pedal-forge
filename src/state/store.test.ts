@@ -28,6 +28,7 @@ vi.mock("@/lib/ipc", () => ({
 import { ipc } from "@/lib/ipc";
 import { runCommand } from "@/lib/commands";
 import { DEFAULT_ORBIT } from "@/lib/format";
+import { DEFAULT_BACKGROUND } from "@/lib/background";
 import {
   COALESCE_WINDOW_MS,
   MAX_BAKE_LOG,
@@ -132,6 +133,7 @@ function makeProject(): Project {
       color: [0.05, 0.06, 0.08],
       screws: true,
     },
+    background: { ...DEFAULT_BACKGROUND },
     parts: [
       makeKnob(1),
       makeKnob(2, { kind: "Footswitch", name: "Footswitch", size: 0 }),

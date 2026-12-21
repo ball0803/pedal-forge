@@ -118,6 +118,43 @@ export interface Enclosure {
   art?: EnclosureArt | null;
 }
 
+/** Direction of a background paint gradient. */
+export type GradientKind = "linear" | "radial";
+
+/** One colour stop of the background gradient (position 0..100, sRGB 0..1). */
+export interface GradientStop {
+  position: number;
+  color: Rgb;
+}
+
+/**
+ * Gradient paint for the background layer. Shares the backdrop and floor;
+ * angles use CSS degrees (180 = top to bottom, 90 = left to right).
+ */
+export interface BackgroundGradient {
+  kind: GradientKind;
+  angle: number;
+  stops: GradientStop[];
+}
+
+/**
+ * The special Photoshop-style background layer: a studio backdrop behind the
+ * pedal plus an optional floor that catches the pedal's cast shadow. Backdrop
+ * and floor share one colour, gradient or imported image.
+ */
+export interface Background {
+  /** Fallback studio colour shared by the backdrop and the floor (sRGB 0..1). */
+  color: Rgb;
+  /** Optional gradient paint; takes precedence over `color`. */
+  gradient?: BackgroundGradient | null;
+  /** Optional imported PNG; when present it replaces the paint and textures the floor. */
+  image?: EnclosureArt | null;
+  /** Draw a studio floor beneath the pedal that receives cast shadows. */
+  floor: boolean;
+  /** Cast shadow strength, 0..1. */
+  shadow: number;
+}
+
 export interface Label {
   id: number;
   text: string;
@@ -222,6 +259,8 @@ export interface Project {
   next_id: number;
   name: string;
   enclosure: Enclosure;
+  /** Special background layer (backdrop + studio floor). */
+  background: Background;
   parts: Part[];
   labels: Label[];
   /** Scene lights (not part of the pedal geometry). */
@@ -275,7 +314,8 @@ export type Selection =
   | { kind: "parts"; ids: number[] }
   | { kind: "label"; id: number }
   | { kind: "light"; id: number }
-  | { kind: "enclosure" };
+  | { kind: "enclosure" }
+  | { kind: "background" };
 
 export interface PartPatch {
   name?: string;
@@ -347,6 +387,12 @@ export interface EnclosureArtPatch {
   wrap_sides?: boolean;
 }
 
+export interface BackgroundPatch {
+  color?: Rgb;
+  floor?: boolean;
+  shadow?: number;
+}
+
 export type Action =
   | { type: "setProjectName"; name: string }
   | { type: "applyPreset"; preset: string }
@@ -354,6 +400,11 @@ export type Action =
   | { type: "setEnclosureArt"; art: EnclosureArt }
   | { type: "updateEnclosureArt"; patch: EnclosureArtPatch }
   | { type: "clearEnclosureArt" }
+  | { type: "setBackground"; patch: BackgroundPatch }
+  | { type: "setBackgroundGradient"; gradient: BackgroundGradient | null }
+  | { type: "setBackgroundImage"; art: EnclosureArt }
+  | { type: "updateBackgroundImage"; patch: EnclosureArtPatch }
+  | { type: "clearBackgroundImage" }
   | { type: "addPart"; kind: PartKind }
   | { type: "addLabel" }
   | { type: "duplicatePart"; id: number }

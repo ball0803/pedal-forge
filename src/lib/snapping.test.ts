@@ -7,6 +7,7 @@ import {
   type SnapOptions,
 } from "./snapping";
 import type { Enclosure, Part, Project } from "./types";
+import { DEFAULT_BACKGROUND } from "./background";
 
 const ENCLOSURE: Enclosure = {
   preset: "1590B",
@@ -63,6 +64,7 @@ function makeProject(parts: Part[]): Project {
     next_id: parts.length + 1,
     name: "Snap test",
     enclosure: ENCLOSURE,
+    background: { ...DEFAULT_BACKGROUND },
     parts,
     labels: [],
     lights: [],

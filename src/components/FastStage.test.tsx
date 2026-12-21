@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { topPpm } from "@/lib/format";
+import { DEFAULT_BACKGROUND } from "@/lib/background";
 import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
@@ -94,6 +95,7 @@ function makeProject(): Project {
       color: [0.05, 0.06, 0.08],
       screws: true,
     },
+    background: { ...DEFAULT_BACKGROUND },
     parts: [
       makeKnob(1),
       makeKnob(2, { kind: "Footswitch", name: "Footswitch", size: 0, x: 0, z: 30 }),
@@ -197,6 +199,176 @@ describe("FastStage", () => {
 
     expect(view.container.querySelectorAll("[data-part-id]")).toHaveLength(2);
     expect(mocked.renderPreview).not.toHaveBeenCalled();
+  });
+
+  it("renders a single-colour backdrop shared by the studio floor", () => {
+    const project = makeProject();
+    project.background = {
+      ...DEFAULT_BACKGROUND,
+      color: [0.8, 0.2, 0.1],
+      floor: true,
+      shadow: 0.5,
+    };
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+    const rect = view.container.querySelector(".fast-background") as SVGRectElement | null;
+    expect(rect).toBeTruthy();
+    expect(rect?.getAttribute("fill")).toBe("rgb(204, 51, 26)");
+    expect(rect?.getAttribute("width")).toBe(String(LOGICAL_WIDTH));
+    expect(rect?.getAttribute("height")).toBe(String(LOGICAL_HEIGHT));
+    expect(rect?.getAttribute("x")).toBe("0");
+    expect(rect?.getAttribute("y")).toBe("0");
+    const floor = view.container.querySelector(".fast-floor") as SVGRectElement | null;
+    expect(floor?.getAttribute("fill")).toBe("rgb(204, 51, 26)");
+    expect(view.container.querySelector("[data-floor-shadow]")).not.toBeNull();
+    expect(view.container.querySelector("#fast-bg-linear")).toBeNull();
+    expect(view.container.querySelector("#fast-bg-radial")).toBeNull();
+  });
+
+  it("renders a linear gradient backdrop shared by the studio floor", () => {
+    const project = makeProject();
+    project.background = {
+      ...DEFAULT_BACKGROUND,
+      color: [0.8, 0.2, 0.1],
+      gradient: {
+        kind: "linear",
+        angle: 180,
+        stops: [
+          { position: 100, color: [0, 0, 1] },
+          { position: 0, color: [1, 0, 0] },
+        ],
+      },
+      floor: true,
+      shadow: 0.5,
+    };
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+
+    const gradient = view.container.querySelector("#fast-bg-linear");
+    expect(gradient).not.toBeNull();
+    expect(gradient?.getAttribute("gradientUnits")).toBe("userSpaceOnUse");
+    const stops = Array.from(gradient?.querySelectorAll("stop") ?? []);
+    expect(stops).toHaveLength(2);
+    expect(stops[0].getAttribute("offset")).toBe("0%");
+    expect(stops[0].getAttribute("stop-color")).toBe("rgb(255, 0, 0)");
+    expect(stops[1].getAttribute("offset")).toBe("100%");
+    expect(stops[1].getAttribute("stop-color")).toBe("rgb(0, 0, 255)");
+    expect(Number(gradient?.getAttribute("x1"))).toBe(512);
+    expect(Number(gradient?.getAttribute("y1"))).toBe(0);
+    expect(Number(gradient?.getAttribute("x2"))).toBe(512);
+    expect(Number(gradient?.getAttribute("y2"))).toBe(750);
+
+    const rect = view.container.querySelector(".fast-background") as SVGRectElement | null;
+    expect(rect?.getAttribute("fill")).toBe("url(#fast-bg-linear)");
+    expect(rect?.getAttribute("data-background-mode")).toBe("linear");
+    const floor = view.container.querySelector(".fast-floor") as SVGRectElement | null;
+    expect(floor?.getAttribute("fill")).toBe("url(#fast-bg-linear)");
+    expect(view.container.querySelector("[data-floor-shadow]")).not.toBeNull();
+    expect(view.container.querySelector("#fast-bg-radial")).toBeNull();
+  });
+
+  it("renders a radial gradient backdrop with frame-space ellipse mapping", () => {
+    const project = makeProject();
+    project.background = {
+      ...DEFAULT_BACKGROUND,
+      gradient: {
+        kind: "radial",
+        angle: 45,
+        stops: [
+          { position: 0, color: [1, 1, 0] },
+          { position: 100, color: [0, 0, 1] },
+        ],
+      },
+      floor: true,
+      shadow: 0.65,
+    };
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+
+    const gradient = view.container.querySelector("#fast-bg-radial");
+    expect(gradient).not.toBeNull();
+    expect(gradient?.getAttribute("gradientUnits")).toBe("userSpaceOnUse");
+    expect(gradient?.getAttribute("cx")).toBe("512");
+    expect(gradient?.getAttribute("cy")).toBe("375");
+    expect(gradient?.getAttribute("r")).toBe("724.08");
+    expect(gradient?.getAttribute("gradientTransform")).toBe(
+      "translate(512 375) scale(1 0.7324) translate(-512 -375)",
+    );
+    const stops = Array.from(gradient?.querySelectorAll("stop") ?? []);
+    expect(stops).toHaveLength(2);
+    expect(stops[0].getAttribute("offset")).toBe("0%");
+    expect(stops[0].getAttribute("stop-color")).toBe("rgb(255, 255, 0)");
+    expect(stops[1].getAttribute("offset")).toBe("100%");
+    expect(stops[1].getAttribute("stop-color")).toBe("rgb(0, 0, 255)");
+
+    const rect = view.container.querySelector(".fast-background") as SVGRectElement | null;
+    expect(rect?.getAttribute("fill")).toBe("url(#fast-bg-radial)");
+    expect(rect?.getAttribute("data-background-mode")).toBe("radial");
+    const floor = view.container.querySelector(".fast-floor") as SVGRectElement | null;
+    expect(floor?.getAttribute("fill")).toBe("url(#fast-bg-radial)");
+    expect(view.container.querySelector("[data-floor-shadow]")).not.toBeNull();
+    expect(view.container.querySelector("#fast-bg-linear")).toBeNull();
+  });
+
+  it("hides the floor and floor shadow when the floor is off", () => {
+    const project = makeProject();
+    project.background = {
+      ...DEFAULT_BACKGROUND,
+      color: [0.8, 0.2, 0.1],
+      floor: false,
+      shadow: 0.65,
+    };
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+    const rect = view.container.querySelector(".fast-background") as SVGRectElement | null;
+    expect(rect?.getAttribute("fill")).toBe("rgb(204, 51, 26)");
+    expect(view.container.querySelector(".fast-floor")).toBeNull();
+    expect(view.container.querySelector("[data-floor-shadow]")).toBeNull();
+  });
+
+  it("renders the background image with its fit mode", async () => {
+    const project = makeProject();
+    project.background = {
+      ...DEFAULT_BACKGROUND,
+      gradient: {
+        kind: "linear",
+        angle: 180,
+        stops: [
+          { position: 0, color: [1, 0, 0] },
+          { position: 100, color: [0, 0, 1] },
+        ],
+      },
+      floor: false,
+      image: {
+        file: "studio-bg.png",
+        name: "studio-bg.png",
+        width: 1600,
+        height: 900,
+        fit: "Contain",
+        rotation: 0,
+        wrap_sides: false,
+      },
+    };
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+    await waitFor(() => {
+      expect(view.container.querySelector("[data-background-image]")).not.toBeNull();
+    });
+    const image = view.container.querySelector(
+      "[data-background-image] image",
+    ) as SVGImageElement | null;
+    expect(image?.getAttribute("preserveAspectRatio")).toBe("xMidYMid meet");
+    expect(image?.getAttribute("width")).toBe(String(LOGICAL_WIDTH));
+    expect(image?.getAttribute("height")).toBe(String(LOGICAL_HEIGHT));
+    expect(mocked.artworkSrc).toHaveBeenCalledWith("studio-bg.png");
+    const rect = view.container.querySelector(".fast-background") as SVGRectElement | null;
+    expect(rect?.getAttribute("fill")).toBe("url(#fast-bg-linear)");
+    const layers = Array.from(
+      view.container.querySelectorAll(".fast-background, [data-background-image]"),
+    );
+    expect(
+      layers.map((layer) => (layer.classList.contains("fast-background") ? "paint" : "image")),
+    ).toEqual(["paint", "image"]);
   });
 
   it("skips hidden parts and labels in the fast layout", () => {

@@ -38,9 +38,11 @@ import {
   LAYERS_UNGROUP,
   LAYERS_UNLOCK,
   LIGHT_KIND_LABELS,
+  OUTLINE_BACKGROUND,
   OUTLINE_EMPTY_LABEL_TEXT,
   OUTLINE_ENCLOSURE,
 } from "@/lib/labels";
+import { backgroundSummary, resolveBackground } from "@/lib/background";
 import {
   LAYER_COLOR_LABELS,
   LAYER_COLOR_SWATCHES,
@@ -78,6 +80,7 @@ import {
   IconEyeOff,
   IconFolder,
   IconFolderPlus,
+  IconImage,
   IconLabel,
   IconLight,
   IconLock,
@@ -310,7 +313,7 @@ export function LayersPanel({ project }: { project: Project }) {
 
   /* Reveal the selected layer when it is picked on the canvas while its group is collapsed. */
   useEffect(() => {
-    if (selection.kind === "enclosure") {
+    if (selection.kind === "enclosure" || selection.kind === "background") {
       lastRevealedSelection.current = selection;
       return;
     }
@@ -1079,9 +1082,13 @@ export function LayersPanel({ project }: { project: Project }) {
   };
 
   const rootNodes = renderNodes(project.layers, 0, false, false);
-  const totalItems = project.parts.length + project.labels.length + (project.lights?.length ?? 0) + 1;
+  const totalItems =
+    project.parts.length + project.labels.length + (project.lights?.length ?? 0) + 2;
   const enclosure = project.enclosure;
   const enclosureSelected = selection.kind === "enclosure";
+  const background = resolveBackground(project.background);
+  const backgroundSelected = selection.kind === "background";
+  const backgroundSub = backgroundSummary(background);
 
   return (
     <section className="dock layers-card" aria-label={LAYERS_TITLE}>
@@ -1151,6 +1158,34 @@ export function LayersPanel({ project }: { project: Project }) {
             <span className="layer-sub">
               {shortPresetName(enclosure.preset)} · {formatEnclosureDims(enclosure)}
             </span>
+          </span>
+        </div>
+        <div
+          role="button"
+          aria-pressed={backgroundSelected}
+          tabIndex={0}
+          className={clsx(
+            "layer-row",
+            "layer-row--background",
+            backgroundSelected && "is-selected",
+          )}
+          title={`${OUTLINE_BACKGROUND} — ${backgroundSub}`}
+          onClick={() => useAppStore.getState().select({ kind: "background" })}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              useAppStore.getState().select({ kind: "background" });
+            }
+          }}
+        >
+          <span className="layer-chevron-spacer" aria-hidden="true" />
+          <span className="layer-color" aria-hidden="true" />
+          <span className="layer-icon">
+            <IconImage size={16} />
+          </span>
+          <span className="layer-main layer-main--stack">
+            <span className="layer-title">{OUTLINE_BACKGROUND}</span>
+            <span className="layer-sub">{backgroundSub}</span>
           </span>
         </div>
       </div>

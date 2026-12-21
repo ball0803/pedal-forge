@@ -380,12 +380,102 @@ pub enum LayerNode {
     Light { id: u64 },
 }
 
+fn default_bg_color() -> [f32; 3] {
+    [22.0 / 255.0, 26.0 / 255.0, 34.0 / 255.0]
+}
+fn default_bg_shadow() -> f32 {
+    0.65
+}
+
+/// Direction of a background paint gradient.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum GradientKind {
+    Linear,
+    Radial,
+}
+
+fn default_gradient_kind() -> GradientKind {
+    GradientKind::Linear
+}
+fn default_gradient_angle() -> f32 {
+    180.0
+}
+fn default_gradient_stops() -> Vec<GradientStop> {
+    vec![
+        GradientStop { position: 0.0, color: default_bg_color() },
+        GradientStop { position: 100.0, color: [10.0 / 255.0, 12.0 / 255.0, 18.0 / 255.0] },
+    ]
+}
+
+/// One colour stop of the background gradient (CSS-style, sRGB 0..1).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GradientStop {
+    /// Position along the gradient, 0..100.
+    #[serde(default)]
+    pub position: f32,
+    /// Stop colour, sRGB 0..1.
+    #[serde(default)]
+    pub color: [f32; 3],
+}
+
+/// Gradient paint for the background layer; shares the backdrop and floor.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BackgroundGradient {
+    #[serde(default = "default_gradient_kind")]
+    pub kind: GradientKind,
+    /// CSS degrees (180 = top to bottom, 90 = left to right); ignored for radial.
+    #[serde(default = "default_gradient_angle")]
+    pub angle: f32,
+    /// Sorted colour stops, 2..=8 entries.
+    #[serde(default = "default_gradient_stops")]
+    pub stops: Vec<GradientStop>,
+}
+
+/// The special Photoshop-style background layer: a studio backdrop behind the
+/// pedal plus an optional floor that catches its cast shadow. Backdrop and
+/// floor share one colour, one gradient or one imported image.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Background {
+    /// Fallback studio colour shared by the backdrop and the floor (sRGB 0..1).
+    #[serde(default = "default_bg_color")]
+    pub color: [f32; 3],
+    /// Optional gradient paint; takes precedence over `color`.
+    #[serde(default)]
+    pub gradient: Option<BackgroundGradient>,
+    /// Optional imported PNG; when present it replaces the paint and textures
+    /// the studio floor (managed artwork file).
+    #[serde(default)]
+    pub image: Option<EnclosureArt>,
+    /// Draw a studio floor beneath the pedal that receives cast shadows.
+    #[serde(default = "default_true")]
+    pub floor: bool,
+    /// Cast shadow strength, 0 (none) .. 1 (full).
+    #[serde(default = "default_bg_shadow")]
+    pub shadow: f32,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Background {
+            color: default_bg_color(),
+            gradient: None,
+            image: None,
+            floor: true,
+            shadow: default_bg_shadow(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Project {
     pub schema_version: u32,
     pub next_id: u64,
     pub name: String,
     pub enclosure: Enclosure,
+    /// Special background layer (backdrop + studio floor).
+    #[serde(default)]
+    pub background: Background,
     pub parts: Vec<Part>,
     pub labels: Vec<Label>,
     /// Scene lights (not part of the pedal geometry).
@@ -674,6 +764,7 @@ pub fn default_project() -> Project {
             screws: true,
             art: None,
         },
+        background: Background::default(),
         parts,
         labels,
         lights,

@@ -1209,7 +1209,232 @@ def setup_cycles(scene, samples, hdri, transparent, width, height):
         scene.cycles.device = "CPU"
 
 
-def setup_world_and_lights(scene, hdri_path, enc):
+def _bg_color(value, default):
+    try:
+        return [float(value[0]), float(value[1]), float(value[2])]
+    except Exception:
+        return list(default)
+
+
+def _safe_float(value, default):
+    try:
+        v = float(value)
+        if not math.isfinite(v):
+            return default
+        return v
+    except Exception:
+        return default
+
+
+def normalize_gradient(gradient):
+    """Normalizes a background gradient; returns None when fewer than 2 stops."""
+    if not isinstance(gradient, dict):
+        return None
+    raw_stops = gradient.get("stops")
+    if not isinstance(raw_stops, list):
+        return None
+    stops = []
+    for raw in raw_stops:
+        if len(stops) >= 8:
+            break
+        if not isinstance(raw, dict):
+            continue
+        try:
+            pos = _safe_float(raw.get("position", 0.0), None)
+            if pos is None:
+                continue
+            color = raw.get("color")
+            if not isinstance(color, (list, tuple)) or len(color) < 3:
+                continue
+            c = [_safe_float(color[i], None) for i in range(3)]
+            if any(v is None for v in c):
+                continue
+        except Exception:
+            continue
+        stops.append({
+            "position": max(0.0, min(100.0, pos)),
+            "color": c,
+        })
+    if len(stops) < 2:
+        return None
+    stops.sort(key=lambda s: s["position"])
+    kind = gradient.get("kind", "linear")
+    if kind not in ("linear", "radial"):
+        kind = "linear"
+    angle = _safe_float(gradient.get("angle", 180.0), 180.0) % 360.0
+    return {
+        "kind": kind,
+        "angle": angle,
+        "stops": stops,
+    }
+
+
+def normalize_background(background):
+    """Applies the same defaults as the Rust Background model so old specs work."""
+    bg = background if isinstance(background, dict) else {}
+    shadow = bg.get("shadow", 0.65)
+    try:
+        shadow = max(0.0, min(1.0, float(shadow)))
+    except Exception:
+        shadow = 0.65
+    return {
+        "color": _bg_color(
+            bg.get("color", bg.get("top", bg.get("floor_color"))),
+            [22.0 / 255.0, 26.0 / 255.0, 34.0 / 255.0],
+        ),
+        "gradient": normalize_gradient(bg.get("gradient")),
+        "image": bg.get("image") if isinstance(bg.get("image"), dict) else None,
+        "floor": bool(bg.get("floor", True)),
+        "shadow": shadow,
+    }
+
+
+def _math_node(nt, operation, a=None, b=None, clamp=False):
+    """Creates a scalar ShaderNodeMath and returns its value output socket."""
+    node = nt.nodes.new("ShaderNodeMath")
+    node.operation = operation
+    node.use_clamp = clamp
+    for idx, value in enumerate((a, b)):
+        if value is None:
+            continue
+        if isinstance(value, (int, float)):
+            node.inputs[idx].default_value = float(value)
+        else:
+            nt.links.new(value, node.inputs[idx])
+    return node.outputs[0]
+
+
+def build_gradient_nodes(nt, gradient, u_socket, v_down_socket):
+    """Builds gradient nodes matching the FastStage SVG math and returns the Color output.
+
+    `u_socket` is 0..1 left-to-right; `v_down_socket` is 0..1 top-to-bottom.
+    """
+    kind = gradient.get("kind", "linear")
+    if kind == "radial":
+        du = _math_node(nt, "SUBTRACT", u_socket, 0.5)
+        dv = _math_node(nt, "SUBTRACT", v_down_socket, 0.5)
+        x2 = _math_node(nt, "MULTIPLY", du, du)
+        y2 = _math_node(nt, "MULTIPLY", dv, dv)
+        dist = _math_node(nt, "SQRT", _math_node(nt, "ADD", x2, y2))
+        t_socket = _math_node(nt, "DIVIDE", dist, math.sqrt(0.5), clamp=True)
+    else:
+        angle = math.radians(_safe_float(gradient.get("angle", 180.0), 180.0) % 360.0)
+        sin_a = math.sin(angle)
+        cos_a = math.cos(angle)
+        denom = max(abs(sin_a) + abs(cos_a), 1e-5)
+        du = _math_node(nt, "SUBTRACT", u_socket, 0.5)
+        dv = _math_node(nt, "SUBTRACT", v_down_socket, 0.5)
+        term_u = _math_node(nt, "MULTIPLY", du, sin_a)
+        term_v = _math_node(nt, "MULTIPLY", dv, -cos_a)
+        num = _math_node(nt, "ADD", term_u, term_v)
+        t_socket = _math_node(
+            nt, "ADD", _math_node(nt, "DIVIDE", num, denom), 0.5, clamp=True
+        )
+
+    stops = gradient.get("stops") or []
+    entries = []
+    first = stops[0]
+    last = stops[-1]
+    if first["position"] > 0.0:
+        entries.append((0.0, first["color"]))
+    for stop in stops:
+        pos = max(0.0, min(100.0, float(stop["position"]))) / 100.0
+        entries.append((pos, stop["color"]))
+    if last["position"] < 100.0:
+        entries.append((1.0, last["color"]))
+
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation = "LINEAR"
+    cr = ramp.color_ramp
+    first_lin = srgb_to_linear(entries[0][1])
+    last_lin = srgb_to_linear(entries[-1][1])
+    cr.elements[0].position = entries[0][0]
+    cr.elements[0].color = (first_lin[0], first_lin[1], first_lin[2], 1.0)
+    cr.elements[1].position = entries[-1][0]
+    cr.elements[1].color = (last_lin[0], last_lin[1], last_lin[2], 1.0)
+    for pos, color in entries[1:-1]:
+        lin = srgb_to_linear(color)
+        el = cr.elements.new(pos)
+        el.color = (lin[0], lin[1], lin[2], 1.0)
+    nt.links.new(t_socket, ramp.inputs["Fac"])
+    return ramp.outputs["Color"]
+
+
+def setup_camera_background(nt, bg_cam, background):
+    """Drives the low-noise world colour seen by camera rays (backdrop only)."""
+    bg = normalize_background(background)
+    lin = srgb_to_linear(bg["color"])
+    image = bg["image"]
+    if image and image.get("path") and os.path.isfile(image["path"]):
+        # Mirror art::image_uv for the export frame aspect (1024x750). Window
+        # coordinates are y-up; image_uv works in v-down face coordinates and
+        # returns v-down image UVs, so flip both when setting up the nodes.
+        face_w = 1024.0 / 750.0
+        face_d = 1.0
+        img_w = float(image.get("width") or 1)
+        img_h = float(image.get("height") or 1)
+        fit = image.get("fit", "Cover")
+        rotation = int(image.get("rotation", 0)) % 360
+
+        def window_to_image_uv(u, y):
+            iu, iv = art_image_uv(u, 1.0 - y, face_w, face_d, img_w, img_h, fit, rotation)
+            return (iu, 1.0 - iv)
+
+        q00 = window_to_image_uv(0.0, 0.0)
+        q10 = window_to_image_uv(1.0, 0.0)
+        q01 = window_to_image_uv(0.0, 1.0)
+        ax = (q10[0] - q00[0], q10[1] - q00[1])
+        ay = (q01[0] - q00[0], q01[1] - q00[1])
+        if rotation == 90:
+            rot_z = math.radians(90.0)
+            sx, sy = ax[1], -ay[0]
+        elif rotation == 180:
+            rot_z = math.radians(180.0)
+            sx, sy = -ax[0], -ay[1]
+        elif rotation == 270:
+            rot_z = math.radians(270.0)
+            sx, sy = -ax[1], ay[0]
+        else:
+            rot_z = 0.0
+            sx, sy = ax[0], ay[1]
+
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mapping = nt.nodes.new("ShaderNodeMapping")
+        mapping.vector_type = "POINT"
+        mapping.inputs["Location"].default_value = (q00[0], q00[1], 0.0)
+        mapping.inputs["Rotation"].default_value = (0.0, 0.0, rot_z)
+        mapping.inputs["Scale"].default_value = (sx, sy, 1.0)
+        nt.links.new(tc.outputs["Window"], mapping.inputs["Vector"])
+        try:
+            img = bpy.data.images.load(image["path"], check_existing=True)
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.image = img
+            tex.extension = "CLIP"
+            tex.interpolation = "Linear"
+            nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
+            mix = nt.nodes.new("ShaderNodeMixRGB")
+            mix.blend_type = "MIX"
+            mix.inputs["Fac"].default_value = 1.0
+            mix.inputs["Color1"].default_value = (lin[0], lin[1], lin[2], 1.0)
+            nt.links.new(tex.outputs["Color"], mix.inputs["Color2"])
+            nt.links.new(tex.outputs["Alpha"], mix.inputs["Fac"])
+            nt.links.new(mix.outputs["Color"], bg_cam.inputs["Color"])
+            return
+        except Exception as e:
+            print("Background image load failed:", e)
+    if bg.get("gradient"):
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(tc.outputs["Window"], sep.inputs["Vector"])
+        u_socket = sep.outputs["X"]
+        v_down_socket = _math_node(nt, "SUBTRACT", 1.0, sep.outputs["Y"])
+        color_socket = build_gradient_nodes(nt, bg["gradient"], u_socket, v_down_socket)
+        nt.links.new(color_socket, bg_cam.inputs["Color"])
+        return
+    bg_cam.inputs["Color"].default_value = (lin[0], lin[1], lin[2], 1.0)
+
+
+def setup_world_and_lights(scene, hdri_path, enc, background=None):
     world = bpy.data.worlds.new("world")
     scene.world = world
     world.use_nodes = True
@@ -1229,6 +1454,7 @@ def setup_world_and_lights(scene, hdri_path, enc):
     nt.links.new(env.outputs["Color"], bg_env.inputs["Color"])
     bg_cam.inputs["Color"].default_value = (0.025, 0.03, 0.045, 1.0)
     bg_cam.inputs["Strength"].default_value = 1.0
+    setup_camera_background(nt, bg_cam, background)
     nt.links.new(lp.outputs["Is Camera Ray"], mix.inputs["Fac"])
     nt.links.new(bg_env.outputs["Background"], mix.inputs[1])
     nt.links.new(bg_cam.outputs["Background"], mix.inputs[2])
@@ -1252,6 +1478,221 @@ def setup_world_and_lights(scene, hdri_path, enc):
     area("key_softbox", (-0.65, -0.55, 0.85), (0.85, 0.55), 38.0, (1.0, 0.96, 0.9))
     area("fill_softbox", (0.75, -0.3, 0.55), (0.45, 0.7), 14.0, (0.86, 0.92, 1.0))
     area("rim_strip", (0.2, 0.75, 0.65), (0.8, 0.18), 20.0, (1.0, 0.97, 0.92))
+
+
+def build_studio_floor(scene, enc, background=None):
+    """Adds the soft radial studio floor that receives cast shadows (hero only)."""
+    bg = normalize_background(background)
+    if not bg["floor"]:
+        return None
+    w = float(enc.get("w", 60.5))
+    d = float(enc.get("d", 112.0))
+    max_dim = max(w, d)
+    r_in = 0.55 * max_dim * S
+    r_out = 1.0 * max_dim * S
+    z = -0.0002  # just below the enclosure base (app y=0 maps to Blender z=0)
+
+    me = bpy.data.meshes.new("studio_floor")
+    me.from_pydata(
+        [(-r_out, -r_out, z), (r_out, -r_out, z), (r_out, r_out, z), (-r_out, r_out, z)],
+        [],
+        [(0, 1, 2, 3)],
+    )
+    me.update()
+    ob = bpy.data.objects.new("studio_floor", me)
+    scene.collection.objects.link(ob)
+
+    mat = bpy.data.materials.new("studio_floor")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    transparent = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+
+    lin = srgb_to_linear(bg["color"])
+    set_in(bsdf, ["Base Color"], (lin[0], lin[1], lin[2], 1.0))
+    set_in(bsdf, ["Metallic"], 0.0)
+    set_in(bsdf, ["Roughness"], 0.7)
+    set_in(bsdf, ["Specular IOR Level", "Specular"], 0.15)
+    image = bg["image"]
+    base_set = False
+    if image and image.get("path") and os.path.isfile(image["path"]):
+        try:
+            img_w = float(image.get("width") or 1)
+            img_h = float(image.get("height") or 1)
+            fit = image.get("fit", "Cover")
+            rotation = int(image.get("rotation", 0)) % 360
+            def floor_to_image_uv(u, y):
+                iu, iv = art_image_uv(u, 1.0 - y, 1.0, 1.0, img_w, img_h, fit, rotation)
+                return (iu, 1.0 - iv)
+            q00 = floor_to_image_uv(0.0, 0.0)
+            q10 = floor_to_image_uv(1.0, 0.0)
+            q01 = floor_to_image_uv(0.0, 1.0)
+            ax = (q10[0] - q00[0], q10[1] - q00[1])
+            ay = (q01[0] - q00[0], q01[1] - q00[1])
+            if rotation == 90:
+                rot_z = math.radians(90.0)
+                sx, sy = ax[1], -ay[0]
+            elif rotation == 180:
+                rot_z = math.radians(180.0)
+                sx, sy = -ax[0], -ay[1]
+            elif rotation == 270:
+                rot_z = math.radians(270.0)
+                sx, sy = -ax[1], ay[0]
+            else:
+                rot_z = 0.0
+                sx, sy = ax[0], ay[1]
+            tc = nt.nodes.new("ShaderNodeTexCoord")
+            norm = nt.nodes.new("ShaderNodeMapping")
+            norm.vector_type = "POINT"
+            norm.inputs["Location"].default_value = (0.5, 0.5, 0.0)
+            norm.inputs["Scale"].default_value = (
+                1.0 / (2.0 * r_out),
+                1.0 / (2.0 * r_out),
+                1.0,
+            )
+            nt.links.new(tc.outputs["Object"], norm.inputs["Vector"])
+            mapping = nt.nodes.new("ShaderNodeMapping")
+            mapping.vector_type = "POINT"
+            mapping.inputs["Location"].default_value = (q00[0], q00[1], 0.0)
+            mapping.inputs["Rotation"].default_value = (0.0, 0.0, rot_z)
+            mapping.inputs["Scale"].default_value = (sx, sy, 1.0)
+            nt.links.new(norm.outputs["Vector"], mapping.inputs["Vector"])
+            img = bpy.data.images.load(image["path"], check_existing=True)
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.image = img
+            tex.extension = "CLIP"
+            tex.interpolation = "Linear"
+            nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
+            img_mix = nt.nodes.new("ShaderNodeMixRGB")
+            img_mix.blend_type = "MIX"
+            img_mix.inputs["Fac"].default_value = 1.0
+            img_mix.inputs["Color1"].default_value = (lin[0], lin[1], lin[2], 1.0)
+            nt.links.new(tex.outputs["Color"], img_mix.inputs["Color2"])
+            nt.links.new(tex.outputs["Alpha"], img_mix.inputs["Fac"])
+            nt.links.new(img_mix.outputs["Color"], bsdf.inputs["Base Color"])
+            base_set = True
+        except Exception as e:
+            print("Floor image load failed:", e)
+    if not base_set and bg.get("gradient"):
+        tc_grad = nt.nodes.new("ShaderNodeTexCoord")
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(tc_grad.outputs["Object"], sep.inputs["Vector"])
+        inv_2r = 1.0 / (2.0 * r_out)
+        u_socket = _math_node(
+            nt, "ADD", _math_node(nt, "MULTIPLY", sep.outputs["X"], inv_2r), 0.5
+        )
+        # Plane local y maps to -app z, so v_down = -y / (2*r_out) + 0.5.
+        v_down_socket = _math_node(
+            nt, "ADD", _math_node(nt, "MULTIPLY", sep.outputs["Y"], -inv_2r), 0.5
+        )
+        color_socket = build_gradient_nodes(
+            nt, bg["gradient"], u_socket, v_down_socket
+        )
+        nt.links.new(color_socket, bsdf.inputs["Base Color"])
+
+    # Radial pool: opaque inside R_in, fading to transparent at R_out.
+    texco = nt.nodes.new("ShaderNodeTexCoord")
+    length = nt.nodes.new("ShaderNodeVectorMath")
+    length.operation = "LENGTH"
+    nt.links.new(texco.outputs["Object"], length.inputs[0])
+    fade = nt.nodes.new("ShaderNodeMapRange")
+    fade.clamp = True
+    fade.interpolation_type = "LINEAR"
+    fade.inputs["From Min"].default_value = r_in
+    fade.inputs["From Max"].default_value = r_out
+    fade.inputs["To Min"].default_value = 0.0
+    fade.inputs["To Max"].default_value = 1.0
+    nt.links.new(length.outputs["Value"], fade.inputs["Value"])
+
+    # Shadow strength: shadow rays see the floor at opacity `shadow`
+    # (shadow=1 full opaque shadow, shadow=0 transparent to shadow rays).
+    lp = nt.nodes.new("ShaderNodeLightPath")
+    one_minus_shadow = nt.nodes.new("ShaderNodeMath")
+    one_minus_shadow.operation = "SUBTRACT"
+    one_minus_shadow.use_clamp = True
+    one_minus_shadow.inputs[0].default_value = 1.0
+    one_minus_shadow.inputs[1].default_value = bg["shadow"]
+    shadow_trans = nt.nodes.new("ShaderNodeMath")
+    shadow_trans.operation = "MULTIPLY"
+    nt.links.new(lp.outputs["Is Shadow Ray"], shadow_trans.inputs[0])
+    nt.links.new(one_minus_shadow.outputs[0], shadow_trans.inputs[1])
+
+    inv_fade = nt.nodes.new("ShaderNodeMath")
+    inv_fade.operation = "SUBTRACT"
+    inv_fade.inputs[0].default_value = 1.0
+    nt.links.new(fade.outputs["Result"], inv_fade.inputs[1])
+    extra = nt.nodes.new("ShaderNodeMath")
+    extra.operation = "MULTIPLY"
+    nt.links.new(shadow_trans.outputs[0], extra.inputs[0])
+    nt.links.new(inv_fade.outputs[0], extra.inputs[1])
+    fac = nt.nodes.new("ShaderNodeMath")
+    fac.operation = "ADD"
+    fac.use_clamp = True
+    nt.links.new(fade.outputs["Result"], fac.inputs[0])
+    nt.links.new(extra.outputs[0], fac.inputs[1])
+
+    nt.links.new(fac.outputs[0], mix.inputs["Fac"])
+    nt.links.new(bsdf.outputs["BSDF"], mix.inputs[1])
+    nt.links.new(transparent.outputs["BSDF"], mix.inputs[2])
+    nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    ob.data.materials.append(mat)
+    return ob
+
+
+def apply_floor_shadow_strength(scene, floor, background=None):
+    """Makes cast floor shadows respect the `shadow` strength in Cycles.
+
+    The floor material's Is Shadow Ray transparency handles shadow rays that
+    actually hit the floor, but a light's shadow onto the floor is blocked by
+    the pedal. So for direct lights we split each light (using light linking)
+    into one light for the rest of the scene at full energy, plus two floor-only
+    lights: a shadow-casting copy at `shadow` and an unshadowed fill copy at
+    `1 - shadow`. Lit areas keep the same total energy while shadowed floor
+    points receive the unshadowed share.
+    """
+    bg = normalize_background(background)
+    shadow = bg["shadow"]
+    if floor is None or shadow >= 0.999:
+        return
+    try:
+        bpy.context.view_layer.update()
+    except Exception:
+        pass
+    floor_coll = bpy.data.collections.new("floor_receivers")
+    floor_coll.objects.link(floor)
+    others_coll = bpy.data.collections.new("non_floor_receivers")
+    for ob in scene.objects:
+        if ob is floor:
+            continue
+        if ob.type in ("MESH", "CURVE", "FONT", "SURFACE", "META"):
+            others_coll.objects.link(ob)
+    for ob in [o for o in scene.objects if o.type == "LIGHT"]:
+        ld = ob.data
+        if not ld.use_shadow or ld.energy <= 0.0:
+            continue
+        energy = ld.energy
+        ob.light_linking.receiver_collection = others_coll
+        if shadow > 0.0005:
+            b_data = ld.copy()
+            b_data.name = ld.name + "_floor_shadow"
+            b_data.energy = energy * shadow
+            b_data.use_shadow = True
+            b_ob = bpy.data.objects.new(ob.name + "_floor_shadow", b_data)
+            scene.collection.objects.link(b_ob)
+            b_ob.matrix_world = ob.matrix_world.copy()
+            b_ob.light_linking.receiver_collection = floor_coll
+        if shadow < 0.9995:
+            c_data = ld.copy()
+            c_data.name = ld.name + "_floor_fill"
+            c_data.energy = energy * (1.0 - shadow)
+            c_data.use_shadow = False
+            c_ob = bpy.data.objects.new(ob.name + "_floor_fill", c_data)
+            scene.collection.objects.link(c_ob)
+            c_ob.matrix_world = ob.matrix_world.copy()
+            c_ob.light_linking.receiver_collection = floor_coll
 
 
 def light_direction(yaw_deg, pitch_deg):
@@ -1382,7 +1823,13 @@ def main():
     enc = spec["enclosure"]
     w, d, h = enc["w"], enc["d"], enc["h"]
     ppm = px_per_mm(w, d)
-    setup_world_and_lights(scene, args["hdri"], enc)
+    background = spec.get("background")
+    floor = build_studio_floor(scene, enc, background)
+    if floor is not None:
+        # Faceplate and all sprite/filmstrip renders are transparent PNGs and
+        # must not include the floor; it is shown again for the hero render.
+        floor.hide_render = True
+    setup_world_and_lights(scene, args["hdri"], enc, background)
     add_scene_lights(scene, spec.get("lights", []))
     log("Scene built (%d parts)" % len(parts_meta))
 
@@ -1492,6 +1939,9 @@ def main():
         log("sprites for %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
 
     # ---------------- hero ----------------
+    if floor is not None:
+        floor.hide_render = False
+        apply_floor_shadow_strength(scene, floor, background)
     setup_cycles(scene, samples=128, hdri=args["hdri"], transparent=False, width=1200, height=900)
     configure_asset_camera(cam, w, d, h, 1200.0 / 900.0, projection)
     set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)

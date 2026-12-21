@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type { BakeEvent, Bootstrap, Project } from "@/lib/types";
+import { DEFAULT_BACKGROUND } from "@/lib/background";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -44,6 +45,7 @@ function makeProject(): Project {
       color: [0.1, 0.1, 0.12],
       screws: true,
     },
+    background: { ...DEFAULT_BACKGROUND },
     parts: [],
     labels: [],
     lights: [],

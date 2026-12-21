@@ -70,9 +70,9 @@ export function layerNodeRef(node: LayerNode): LayerRef {
   return { kind: node.kind, id: node.id };
 }
 
-/** Every layer node addressed by a selection (empty for the enclosure). */
+/** Every layer node addressed by a selection (empty for special rows). */
 export function selectionLayerRefs(selection: Selection): LayerRef[] {
-  if (selection.kind === "enclosure") {
+  if (selection.kind === "enclosure" || selection.kind === "background") {
     return [];
   }
   if (selection.kind === "parts") {

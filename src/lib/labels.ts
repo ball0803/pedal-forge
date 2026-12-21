@@ -240,6 +240,40 @@ export const WRAP_ROTATION_OPTIONS: readonly { value: number; label: string }[] 
   { value: 270, label: "270° clockwise" },
 ];
 
+/* Background layer ------------------------------------------------------- */
+
+export const BACKGROUND_TITLE = "Background";
+export const OUTLINE_BACKGROUND = BACKGROUND_TITLE;
+export const SECTION_BACKDROP = "Backdrop";
+export const SECTION_STUDIO_FLOOR = "Studio floor";
+export const BACKGROUND_COLOR_LABEL = "Colour";
+export const BACKGROUND_COLOR_HINT =
+  "Solid colour, linear or radial gradient shared by the backdrop and studio floor; images take precedence.";
+export const BACKGROUND_PRESET_LABEL = "Studio look";
+export const BACKGROUND_FLOOR_LABEL = "Studio floor";
+export const BACKGROUND_SHADOW_LABEL = "Cast shadow";
+export const BACKGROUND_SUMMARY_COLOR = "Colour";
+export const BACKGROUND_SUMMARY_GRADIENT = "Gradient";
+export const BACKGROUND_SUMMARY_IMAGE = "Image";
+export const BACKGROUND_SUMMARY_FLOOR = "Studio floor";
+export const BACKGROUND_SUMMARY_NO_FLOOR = "No floor";
+export const BACKGROUND_IMAGE_EMPTY =
+  "Import a PNG to replace the colour backdrop and texture the studio floor.";
+export const BACKGROUND_IMAGE_IMPORT = "Import PNG…";
+export const BACKGROUND_IMAGE_IMPORTING = "Importing…";
+export const BACKGROUND_IMAGE_REPLACE = "Replace";
+export const BACKGROUND_IMAGE_REMOVE = "Remove";
+export const BACKGROUND_IMAGE_MISSING = "Background image missing";
+export const BACKGROUND_IMAGE_LOADING = "Loading…";
+export const BACKGROUND_IMAGE_FIT_LABEL = "Fit";
+export const BACKGROUND_IMAGE_HINT =
+  "The image replaces the colour backdrop and textures the studio floor. Transparent pixels show the colour backdrop.";
+export const BACKGROUND_FIT_OPTIONS: readonly { value: ArtFit; label: string }[] = [
+  { value: "Cover", label: "Cover · fill frame, crop" },
+  { value: "Contain", label: "Contain · show whole image" },
+  { value: "Stretch", label: "Stretch · fill frame" },
+];
+
 /* Canvas hints ----------------------------------------------------------- */
 
 export const CANVAS_HINT_3D =

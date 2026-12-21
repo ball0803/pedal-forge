@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type { Part, PreviewFrame, Project } from "@/lib/types";
+import { DEFAULT_BACKGROUND } from "@/lib/background";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -69,6 +70,7 @@ function makeProject(): Project {
       color: [0.05, 0.06, 0.08],
       screws: true,
     },
+    background: { ...DEFAULT_BACKGROUND },
     parts: [
       makeKnob(1),
       makeKnob(2, { kind: "Footswitch", name: "Footswitch", size: 0, x: 0, z: 30 }),

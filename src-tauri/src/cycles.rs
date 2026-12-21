@@ -355,6 +355,38 @@ pub fn spec_json_with_projection(
             "height": art.height,
         }))
     });
+    let bg = &project.background;
+    let bg_image = bg.image.as_ref().and_then(|art| {
+        let path = crate::art::resolve_path(&art.file)?;
+        let fit = match art.fit {
+            crate::model::ArtFit::Cover => "Cover",
+            crate::model::ArtFit::Contain => "Contain",
+            crate::model::ArtFit::Stretch => "Stretch",
+        };
+        Some(serde_json::json!({
+            "path": path.to_string_lossy(),
+            "fit": fit,
+            "rotation": art.rotation,
+            "width": art.width,
+            "height": art.height,
+        }))
+    });
+    let bg_gradient = bg.gradient.as_ref().map(|g| {
+        let kind = match g.kind {
+            crate::model::GradientKind::Linear => "linear",
+            crate::model::GradientKind::Radial => "radial",
+        };
+        let stops: Vec<serde_json::Value> = g
+            .stops
+            .iter()
+            .map(|s| serde_json::json!({ "position": s.position, "color": s.color }))
+            .collect();
+        serde_json::json!({
+            "kind": kind,
+            "angle": g.angle,
+            "stops": stops,
+        })
+    });
     serde_json::json!({
         "name": project.name,
         "projection": projection.as_str(),
@@ -363,6 +395,13 @@ pub fn spec_json_with_projection(
             "corner": project.enclosure.corner, "material": mat,
             "color": project.enclosure.color, "screws": project.enclosure.screws,
             "art": art,
+        },
+        "background": {
+            "color": bg.color,
+            "gradient": bg_gradient,
+            "floor": bg.floor,
+            "shadow": bg.shadow,
+            "image": bg_image,
         },
         "parts": parts,
         "labels": labels,
@@ -957,6 +996,84 @@ mod tests {
         let spec = spec_json(&p);
         assert_eq!(spec["parts"].as_array().unwrap().len(), p.parts.len() - 1);
         assert!(spec["labels"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn spec_includes_background_defaults_and_resolved_image() {
+        let mut p = default_project();
+        let spec = spec_json(&p);
+        let bg = &spec["background"];
+        assert!(bg.get("mode").is_none());
+        assert!(bg.get("top").is_none());
+        assert!(bg.get("bottom").is_none());
+        assert!(bg.get("floor_color").is_none());
+        assert_eq!(bg["floor"], true);
+        assert!((bg["shadow"].as_f64().unwrap() - 0.65).abs() < 1e-6);
+        let color = bg["color"].as_array().unwrap();
+        assert!((color[0].as_f64().unwrap() - 22.0 / 255.0).abs() < 1e-6);
+        assert!((color[1].as_f64().unwrap() - 26.0 / 255.0).abs() < 1e-6);
+        assert!((color[2].as_f64().unwrap() - 34.0 / 255.0).abs() < 1e-6);
+        assert!(bg["image"].is_null());
+        assert!(bg["gradient"].is_null());
+
+        p.background.gradient = Some(crate::model::BackgroundGradient {
+            kind: crate::model::GradientKind::Radial,
+            angle: 135.0,
+            stops: vec![
+                crate::model::GradientStop { position: 0.0, color: [0.8, 0.2, 0.1] },
+                crate::model::GradientStop { position: 100.0, color: [0.1, 0.2, 0.9] },
+            ],
+        });
+        let with_gradient = spec_json(&p);
+        let gradient = &with_gradient["background"]["gradient"];
+        assert_eq!(gradient["kind"], "radial");
+        assert!((gradient["angle"].as_f64().unwrap() - 135.0).abs() < 1e-6);
+        let stops = gradient["stops"].as_array().unwrap();
+        assert_eq!(stops.len(), 2);
+        assert!((stops[0]["position"].as_f64().unwrap() - 0.0).abs() < 1e-6);
+        assert_eq!(stops[0]["color"].as_array().unwrap().len(), 3);
+        assert!((stops[0]["color"][0].as_f64().unwrap() - 0.8).abs() < 1e-6);
+        assert!((stops[1]["position"].as_f64().unwrap() - 100.0).abs() < 1e-6);
+        assert!((stops[1]["color"][2].as_f64().unwrap() - 0.9).abs() < 1e-6);
+
+        // A managed image that is missing resolves to null.
+        p.background.image = Some(crate::model::EnclosureArt {
+            file: "art-definitely-missing-bg.png".into(),
+            name: "backdrop.png".into(),
+            width: 320,
+            height: 200,
+            fit: crate::model::ArtFit::Contain,
+            rotation: 90,
+            wrap_sides: false,
+        });
+        let missing = spec_json(&p);
+        assert!(missing["background"]["image"].is_null());
+
+        // An existing managed image includes its absolute path and placement.
+        let file_name = format!("art-pf-bgtest-{}.png", std::process::id());
+        p.background.image.as_mut().unwrap().file = file_name.clone();
+        let mut resolved = false;
+        for _ in 0..80 {
+            let dir = crate::art::artwork_dir();
+            let _ = fs::create_dir_all(&dir);
+            let file_path = dir.join(&file_name);
+            let _ = fs::write(&file_path, b"png");
+            let spec = spec_json(&p);
+            if let Some(path) = spec["background"]["image"]["path"].as_str() {
+                assert!(Path::new(path).is_file());
+                assert_eq!(spec["background"]["image"]["fit"], "Contain");
+                assert_eq!(spec["background"]["image"]["rotation"], 90);
+                assert_eq!(spec["background"]["image"]["width"], 320);
+                assert_eq!(spec["background"]["image"]["height"], 200);
+                let _ = fs::remove_file(&file_path);
+                let _ = fs::remove_file(path);
+                resolved = true;
+                break;
+            }
+            let _ = fs::remove_file(&file_path);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(resolved, "background image path did not resolve");
     }
 }
 

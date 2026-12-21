@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Label, Part, Project } from "@/lib/types";
+import { DEFAULT_BACKGROUND } from "@/lib/background";
 import { createInitialData, useAppStore, type AppState } from "@/state/store";
 import { LayersPanel } from "./LayersPanel";
 
@@ -74,6 +75,7 @@ function makeProject(): Project {
       color: [0.5, 0.5, 0.5],
       screws: true,
     },
+    background: { ...DEFAULT_BACKGROUND },
     parts: [makePart(1, { name: "Drive" }), makePart(2, { name: "Tone", locked: true })],
     labels: [makeLabel(3, { text: "GAIN" })],
     lights: [],
@@ -210,5 +212,38 @@ describe("LayersPanel", () => {
     render(<LayersPanel project={makeProject()} />);
     fireEvent.click(screen.getByRole("button", { name: "New group" }));
     expect(dispatch).toHaveBeenCalledWith({ type: "addLayerGroup", parent: null });
+  });
+
+  it("renders the pinned Background row below Enclosure and selects it", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    const base = container.querySelector(".layers-base") as HTMLElement;
+    const rows = base.querySelectorAll(".layer-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].classList.contains("layer-row--enclosure")).toBe(true);
+    const backgroundRow = rows[1] as HTMLElement;
+    expect(backgroundRow.classList.contains("layer-row--background")).toBe(true);
+    expect(backgroundRow.textContent).toContain("Background");
+    expect(backgroundRow.textContent).toContain("Colour · Studio floor");
+    expect(backgroundRow.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(backgroundRow);
+    expect(select).toHaveBeenCalledWith({ kind: "background" });
+
+    select.mockClear();
+    fireEvent.keyDown(backgroundRow, { key: "Enter" });
+    expect(select).toHaveBeenCalledWith({ kind: "background" });
+  });
+
+  it("summarises a colour backdrop without a studio floor", () => {
+    const project = makeProject();
+    project.background = {
+      ...DEFAULT_BACKGROUND,
+      floor: false,
+    };
+    const { container } = render(<LayersPanel project={project} />);
+    const backgroundRow = container.querySelector(".layer-row--background") as HTMLElement;
+    expect(backgroundRow.textContent).toContain("Colour · No floor");
+    fireEvent.keyDown(backgroundRow, { key: " " });
+    expect(select).toHaveBeenCalledWith({ kind: "background" });
   });
 });
