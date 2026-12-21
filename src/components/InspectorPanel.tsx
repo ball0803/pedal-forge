@@ -292,6 +292,7 @@ function PartInspector({ part }: { part: Part }) {
   const componentSelectable =
     part.kind === "Knob" ||
     part.kind === "Toggle" ||
+    part.kind === "Led" ||
     part.kind === "Footswitch" ||
     part.kind === "Slider";
 
@@ -604,17 +605,32 @@ function PartInspector({ part }: { part: Part }) {
 
         {part.kind === "Led" && (
           <>
-            <InspectorSlider
-              label="Size"
-              value={part.size}
-              min={4}
-              max={12}
-              step={0.5}
-              unit="mm"
-              decimals={1}
-              coalesceKey={`part:${id}:size`}
-              build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
-            />
+            {!hasComponent && (
+              <InspectorSlider
+                label="Size"
+                value={part.size}
+                min={4}
+                max={12}
+                step={0.5}
+                unit="mm"
+                decimals={1}
+                coalesceKey={`part:${id}:size`}
+                build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
+              />
+            )}
+            {hasComponent && (
+              <InspectorSlider
+                label="Scale"
+                value={Math.round(part.scale * 100)}
+                min={50}
+                max={200}
+                step={1}
+                unit="%"
+                decimals={0}
+                coalesceKey={`part:${id}:scale`}
+                build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+              />
+            )}
             <Switch label="Lit" checked={part.on} onChange={(on) => update({ on })} />
           </>
         )}
@@ -643,6 +659,7 @@ function PartInspector({ part }: { part: Part }) {
 
         {(part.kind === "Knob" ||
           part.kind === "Toggle" ||
+          part.kind === "Led" ||
           part.kind === "Footswitch" ||
           part.kind === "Slider" ||
           part.kind === "Asset") && (
@@ -744,6 +761,12 @@ function PartInspector({ part }: { part: Part }) {
               value={part.aux_color}
               onChange={(aux_color) => update({ aux_color }, `part:${id}:aux_color`)}
             />
+            <SelectField
+              label="Hardware finish"
+              value={part.finish}
+              options={FINISH_OPTIONS}
+              onChange={(finish) => update({ finish })}
+            />
           </>
         )}
 
@@ -787,6 +810,15 @@ function PartInspector({ part }: { part: Part }) {
               color={part.color}
               metallic={part.color_metallic}
               roughness={part.color_roughness}
+              update={update}
+            />
+            <MaterialControls
+              label="Pointer colour"
+              partId={id}
+              field="aux"
+              color={part.aux_color}
+              metallic={part.aux_metallic}
+              roughness={part.aux_roughness}
               update={update}
             />
             <SelectField

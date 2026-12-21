@@ -106,7 +106,7 @@ const SLIDER_GROOVE_HALF_L: f32 = 26.0;
 
 pub fn slider_spec(component_id: &str) -> Option<SliderSpec> {
     let (cap_half_w, cap_half_l, top_z) = match component_id {
-        "slidepot-60mm-akai" => (6.425, 9.5, 14.6),
+        "slidepot-60mm-akai" => (9.5, 6.425, 14.6),
         "slidepot-60mm-alps" => (6.5, 12.3, 10.42),
         "slidepot-60mm-grove" => (5.115, 10.765, 12.0),
         "slidepot-60mm-bouton" => (7.5, 13.5, 11.61),
@@ -245,7 +245,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
     },
     ComponentDef {
         id: "momentary-footswitch",
-        label: "Momentary footswitch",
+        label: "Momentary footswitch cover",
         kind: PartKind::Footswitch,
         diameter: 0.0,
         default_embed: 0.0,
@@ -253,10 +253,107 @@ pub const COMPONENTS: &[ComponentDef] = &[
         indicator_top_z: 0.0,
         indicator_top_radius: 0.0,
         meshes: &[
-            mesh("footswitch_momentary_body.pfb", CompRole::Metal, 0.0, false, false),
-            mesh("footswitch_momentary_nut.pfb", CompRole::Metal, 0.0, false, false),
-            mesh("footswitch_momentary_plunger.pfb", CompRole::Metal, 0.0, false, true),
-            mesh("footswitch_momentary_cap.pfb", CompRole::BodyColor, 0.0, false, true),
+            mesh("footswitch_cover_bottom.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("footswitch_cover_cover.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("footswitch_cover_head.pfb", CompRole::BodyColor, 0.0, false, true),
+        ],
+    },
+    ComponentDef {
+        id: "led-bezel-round-5mm",
+        label: "Round 5 mm LED housing",
+        kind: PartKind::Led,
+        diameter: 9.5,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("led_bezel_round_5mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("led_bezel_round_5mm_lens.pfb", CompRole::Accent, 0.0, false, false),
+        ],
+    },
+    ComponentDef {
+        id: "led-bezel-round-3mm",
+        label: "Round 3 mm LED housing",
+        kind: PartKind::Led,
+        diameter: 6.4,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("led_bezel_round_3mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("led_bezel_round_3mm_lens.pfb", CompRole::Accent, 0.0, false, false),
+        ],
+    },
+    ComponentDef {
+        id: "led-bezel-domed-5mm",
+        label: "Domed 5 mm LED housing",
+        kind: PartKind::Led,
+        diameter: 9.9,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("led_bezel_domed_5mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("led_bezel_domed_5mm_lens.pfb", CompRole::Accent, 0.0, false, false),
+        ],
+    },
+    ComponentDef {
+        id: "led-bezel-square-5mm",
+        label: "Square 5 mm LED housing",
+        kind: PartKind::Led,
+        diameter: 10.5,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("led_bezel_square_5mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("led_bezel_square_5mm_lens.pfb", CompRole::Accent, 0.0, false, false),
+        ],
+    },
+    ComponentDef {
+        id: "led-bezel-square-3mm",
+        label: "Square 3 mm LED housing",
+        kind: PartKind::Led,
+        diameter: 8.0,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("led_bezel_square_3mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("led_bezel_square_3mm_lens.pfb", CompRole::Accent, 0.0, false, false),
+        ],
+    },
+    ComponentDef {
+        id: "led-holder-plastic-5mm",
+        label: "Raised 5 mm LED holder",
+        kind: PartKind::Led,
+        diameter: 9.2,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("led_holder_plastic_5mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("led_holder_plastic_5mm_lens.pfb", CompRole::Accent, 0.0, false, false),
+        ],
+    },
+    ComponentDef {
+        id: "led-bezel-hex-5mm",
+        label: "Hex 5 mm LED housing",
+        kind: PartKind::Led,
+        diameter: 10.6,
+        default_embed: 0.0,
+        default_indicator: 0,
+        indicator_top_z: 0.0,
+        indicator_top_radius: 0.0,
+        meshes: &[
+            mesh("led_bezel_hex_5mm_body.pfb", CompRole::Metal, 0.0, false, false),
+            mesh("led_bezel_hex_5mm_lens.pfb", CompRole::Accent, 0.0, false, false),
         ],
     },
     ComponentDef {
@@ -272,6 +369,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
             mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
             slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
             slider_mesh("fader_cap_alps.pfb", CompRole::BodyColor),
+            slider_mesh("fader_cap_alps_pointer.pfb", CompRole::Accent),
         ],
     },
     ComponentDef {
@@ -287,6 +385,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
             mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
             slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
             slider_mesh("fader_cap_akai.pfb", CompRole::BodyColor),
+            slider_mesh("fader_cap_akai_pointer.pfb", CompRole::Accent),
         ],
     },
     ComponentDef {
@@ -302,6 +401,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
             mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
             slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
             slider_mesh("fader_cap_grove.pfb", CompRole::BodyColor),
+            slider_mesh("fader_cap_grove_pointer.pfb", CompRole::Accent),
         ],
     },
     ComponentDef {
@@ -317,6 +417,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
             mesh("slidepot_60mm_body.pfb", CompRole::Metal, 0.0, false, false),
             slider_mesh("slidepot_60mm_lever.pfb", CompRole::Metal),
             slider_mesh("fader_cap_bouton.pfb", CompRole::BodyColor),
+            slider_mesh("fader_cap_bouton_pointer.pfb", CompRole::Accent),
         ],
     },
 ];
@@ -336,12 +437,26 @@ pub fn part_scale(p: &Part) -> f32 {
 
 /// Outer size in mm used for frame sizing, clamping and layout metadata.
 pub fn part_size(p: &Part) -> f32 {
-    if p.kind == PartKind::Knob {
+    if matches!(p.kind, PartKind::Knob | PartKind::Led) {
         if let Some(d) = component_def(&p.component) {
             return d.diameter * part_scale(p);
         }
     }
     p.size
+}
+
+/// Highest point of a component's meshes above its mounting plane (mm, unscaled).
+pub fn component_top_z(def: &ComponentDef) -> f32 {
+    def.meshes
+        .iter()
+        .map(|m| {
+            let top = load_mesh(m.file)
+                .iter()
+                .map(|t| t.p[0][2].max(t.p[1][2]).max(t.p[2][2]))
+                .fold(f32::NEG_INFINITY, f32::max);
+            m.z_offset + top
+        })
+        .fold(0.0, f32::max)
 }
 
 /// Placement footprint of a slider in mm (scaled): spans the cap over its full travel.
@@ -429,10 +544,21 @@ mod tests {
         assert!(component_def("3pdt-footswitch").is_some());
         assert!(component_def("3pdt-nut-footswitch").is_some());
         assert!(component_def("momentary-footswitch").is_some());
+        for id in [
+            "led-bezel-round-5mm",
+            "led-bezel-round-3mm",
+            "led-bezel-domed-5mm",
+            "led-bezel-square-5mm",
+            "led-bezel-square-3mm",
+            "led-holder-plastic-5mm",
+            "led-bezel-hex-5mm",
+        ] {
+            assert!(component_def(id).is_some(), "{id}");
+        }
         assert_eq!(components_for(PartKind::Knob).len(), 3);
         assert_eq!(components_for(PartKind::Footswitch).len(), 4);
         assert_eq!(components_for(PartKind::Slider).len(), 4);
-        assert_eq!(components_for(PartKind::Led).len(), 0);
+        assert_eq!(components_for(PartKind::Led).len(), 7);
         assert!(component_def(DEFAULT_SLIDER_COMPONENT).is_some());
         for c in components_for(PartKind::Slider) {
             let spec = slider_spec(c.id).expect("slider spec");
@@ -443,6 +569,11 @@ mod tests {
             assert!(spec.groove_half_l < 27.0);
             assert!(c.meshes.iter().any(|m| m.slides));
             assert!(c.meshes.iter().any(|m| !m.slides), "slider body should be static");
+            assert!(
+                c.meshes.iter().any(|m| m.slides && matches!(m.role, CompRole::Accent)),
+                "{} must carry the pointer-colour mesh",
+                c.id
+            );
         }
     }
 }

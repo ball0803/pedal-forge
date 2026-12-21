@@ -46,7 +46,7 @@ describe("HardwareModelGrid", () => {
   });
 
   it("gives the built-in card line art for the part kind", () => {
-    for (const kind of ["Knob", "Toggle", "Footswitch"] as const) {
+    for (const kind of ["Knob", "Toggle", "Led", "Footswitch"] as const) {
       cleanup();
       render(<HardwareModelGrid kind={kind} value="" onChange={() => undefined} />);
       const builtIn = screen.getByRole("radio", { name: COMPONENT_BUILTIN_LABEL });
@@ -95,6 +95,23 @@ describe("HardwareModelGrid", () => {
     const radios = within(group).getAllByRole("radio");
     expect(radios).toHaveLength(componentsFor("Footswitch").length + 1);
     expect(radios[1]).toBe(screen.getByRole("radio", { name: "3PDT LED footswitch" }));
+
+    cleanup();
+    render(<HardwareModelGrid kind="Led" value="" onChange={() => undefined} />);
+    const ledGroup = screen.getByRole("radiogroup", { name: COMPONENT_MODEL_LABEL });
+    const ledRadios = within(ledGroup).getAllByRole("radio");
+    const ledModels = componentsFor("Led");
+    expect(ledModels.length).toBeGreaterThanOrEqual(7);
+    expect(ledRadios).toHaveLength(ledModels.length + 1);
+    expect(ledRadios[0]).toBe(
+      within(ledGroup).getByRole("radio", { name: COMPONENT_BUILTIN_LABEL }),
+    );
+    for (const option of ledModels) {
+      expect(within(ledGroup).getByRole("radio", { name: option.label })).toBeTruthy();
+    }
+    expect(
+      within(ledGroup).getByRole("radio", { name: "Square 5 mm LED housing" }),
+    ).toBeTruthy();
   });
 
   it("has blueprint art for every registered component model", () => {

@@ -1225,13 +1225,25 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
         rough: p.color_roughness.clamp(0.0, 1.0),
         emissive: None,
     });
-    let accent_base = srgb_to_linear(p.aux_color);
-    let accent = scene.mat(Mat {
-        base: accent_base,
-        metallic: p.aux_metallic.clamp(0.0, 1.0),
-        rough: p.aux_roughness.clamp(0.0, 1.0),
-        emissive: if p.on { Some((accent_base, 1.2)) } else { None },
-    });
+    let accent = if p.kind == PartKind::Led {
+        // LED lens: dark off colour until lit, then the LED colour glows.
+        let led = srgb_to_linear(p.color);
+        let off = srgb_to_linear(p.aux_color);
+        scene.mat(Mat {
+            base: if p.on { led } else { off },
+            metallic: 0.0,
+            rough: 0.16,
+            emissive: if p.on { Some((led, 4.0)) } else { None },
+        })
+    } else {
+        let accent_base = srgb_to_linear(p.aux_color);
+        scene.mat(Mat {
+            base: accent_base,
+            metallic: p.aux_metallic.clamp(0.0, 1.0),
+            rough: p.aux_roughness.clamp(0.0, 1.0),
+            emissive: if p.on { Some((accent_base, 1.2)) } else { None },
+        })
+    };
     let cap_plain = p.kind == PartKind::Footswitch && !p.cap_top_color;
     // sink the model's panel plane 0.04 mm below the enclosure surface: avoids coplanar
     // z-fighting and keeps hidden body faces under the panel

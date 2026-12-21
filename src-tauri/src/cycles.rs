@@ -176,7 +176,15 @@ pub fn sprite_metrics(
             let top = if comp.is_some() { 17.9 * scale } else { 13.2 * scale };
             (part.x, part.z, 14.2 * scale, top)
         }
-        PartKind::Led => (part.x, part.z, part.size * 0.66, part.size * 1.45),
+        PartKind::Led => {
+            if let Some(def) = comp {
+                let r = def.diameter * scale * 0.5 * 1.15;
+                let top = crate::components::component_top_z(def) * scale + 0.5;
+                (part.x, part.z, r, top)
+            } else {
+                (part.x, part.z, part.size * 0.66, part.size * 1.45)
+            }
+        }
         PartKind::Slider => return None,
         _ => return None,
     };
@@ -253,6 +261,7 @@ pub fn spec_json_with_projection(
                 .map(|d| match d.kind {
                     PartKind::Knob => "knob",
                     PartKind::Toggle => "toggle",
+                    PartKind::Led => "led",
                     PartKind::Footswitch => "footswitch",
                     PartKind::Slider => "slider",
                     _ => "",

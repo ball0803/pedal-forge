@@ -875,6 +875,12 @@ def build_component(p, top, comps_dir):
         if role == "BodyColor":
             return body_mat
         if role == "Accent":
+            if kind == "led":
+                if on:
+                    deep = tuple(c * 0.32 for c in color)
+                    return make_material("comp_led_on_" + str(color), deep, metallic=0.0, roughness=0.5, coat=0.0,
+                                         emission=deep, emission_strength=1.8)
+                return MATS.simple("comp_led_off_" + str(aux), aux, metallic=0.0, roughness=0.16, coat=0.7)
             if on:
                 deep = tuple(c * 0.34 for c in aux)
                 return make_material("comp_accent_on_%s_%s_%s" % (aux, am, ar), deep, metallic=0.0, roughness=ar, coat=0.0,
@@ -1002,6 +1008,10 @@ def build_component(p, top, comps_dir):
             "slide_travel": slide_travel,
             "static_objs": static_objs,
         }
+    if kind == "led":
+        lens_on = role_mat("Accent", on=True)
+        lens_off = role_mat("Accent", on=False)
+        return root, {"objs": objs, "lens": ring_objs, "on_mat": lens_on, "off_mat": lens_off}
     if kind == "footswitch":
         press_travel = 1.2 * s
         if cap_root is not None and p.get("on", False):

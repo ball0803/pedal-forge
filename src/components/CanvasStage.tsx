@@ -255,7 +255,8 @@ function partAnchorWorld(part: Part, enc: Enclosure): { center: Vec3; radius: nu
   } else if (part.kind === "Toggle") {
     radius = 8 * scale;
   } else if (part.kind === "Led") {
-    radius = 8;
+    const def = part.component ? componentDef(part.component) : undefined;
+    radius = def ? Math.max(8, (def.diameter * scale) / 2) : 8;
   } else if (part.kind === "Asset") {
     radius = (Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5) + 2;
   } else if (part.kind === "Slider") {

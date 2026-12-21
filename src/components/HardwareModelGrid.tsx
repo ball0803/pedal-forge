@@ -93,6 +93,20 @@ function BuiltInArt({ kind }: { kind: PartKind }) {
         </>
       );
       break;
+    case "Led":
+      drawing = (
+        <>
+          <path className="hardware-art-dash" d="M52 78 A28 9 0 0 1 108 78" />
+          <path d="M52 73 V78 M108 73 V78 M108 78 A28 9 0 0 1 52 78" />
+          <ellipse cx="80" cy="73" rx="28" ry="9" />
+          <ellipse cx="80" cy="70" rx="20" ry="6.4" />
+          <path d="M64 67 V58 M96 67 V58" />
+          <path d="M64 58 C64 40 96 40 96 58" />
+          <ellipse cx="80" cy="58" rx="16" ry="5.2" />
+          <path d="M71 51 A10 3.2 0 0 1 82 48" />
+        </>
+      );
+      break;
     default:
       break;
   }

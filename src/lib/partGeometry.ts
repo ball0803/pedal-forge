@@ -26,6 +26,17 @@ export function knobDiameter(
   return part.size;
 }
 
+/** Outer diameter of a component LED housing; the built-in LED uses its Size. */
+export function ledDiameter(
+  part: Pick<Part, "component" | "size" | "scale">,
+): number {
+  if (part.component) {
+    const diameter = componentDef(part.component)?.diameter ?? part.size;
+    return diameter * partScale(part);
+  }
+  return part.size;
+}
+
 /** Horizontal centre in millimetres: jacks sit on the enclosure side walls. */
 export function partCenterX(
   part: Pick<Part, "kind" | "x" | "side">,
@@ -65,11 +76,13 @@ export function clampPartPosition(
         z: segmentClamp(z, -ed * 0.5 + 10 * s, ed * 0.5 - 10 * s),
       };
     }
-    case "Led":
+    case "Led": {
+      const m = part.component ? Math.max((ledDiameter(part) * 0.5) + 1, 6) : 6;
       return {
-        x: segmentClamp(x, -ew * 0.5 + 6, ew * 0.5 - 6),
-        z: segmentClamp(z, -ed * 0.5 + 6, ed * 0.5 - 6),
+        x: segmentClamp(x, -ew * 0.5 + m, ew * 0.5 - m),
+        z: segmentClamp(z, -ed * 0.5 + m, ed * 0.5 - m),
       };
+    }
     case "Footswitch": {
       const s = partScale(part);
       return {
@@ -119,7 +132,7 @@ export function partHalfExtents(part: Part): { hx: number; hz: number } {
     case "Toggle":
       return { hx: 8 * s, hz: 8 * s };
     case "Led": {
-      const r = Math.max(part.size, 8) * 0.6;
+      const r = part.component ? ledDiameter(part) * 0.5 : Math.max(part.size, 8) * 0.6;
       return { hx: r, hz: r };
     }
     case "Jack":

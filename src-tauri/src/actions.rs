@@ -302,8 +302,13 @@ pub fn clamp_part(enc: &Enclosure, part: &mut Part) {
             part.z = segment_clamp(part.z, -ed * 0.5 + 10.0 * s, ed * 0.5 - 10.0 * s);
         }
         PartKind::Led => {
-            part.x = segment_clamp(part.x, -ew * 0.5 + 6.0, ew * 0.5 - 6.0);
-            part.z = segment_clamp(part.z, -ed * 0.5 + 6.0, ed * 0.5 - 6.0);
+            let m = if part.component.is_empty() {
+                6.0
+            } else {
+                (components::part_size(part) * 0.5 + 1.0).max(6.0)
+            };
+            part.x = segment_clamp(part.x, -ew * 0.5 + m, ew * 0.5 - m);
+            part.z = segment_clamp(part.z, -ed * 0.5 + m, ed * 0.5 - m);
         }
         PartKind::Footswitch => {
             let s = part.scale.clamp(0.5, 2.0);
@@ -595,7 +600,7 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             style: 0,
             finish: Finish::Nickel,
             color: hex(0x24262a),
-            aux_color: hex(0xd8d0bd),
+            aux_color: hex(0xf4f1ea),
             on: false,
             side: 0,
             value: 0.5,
@@ -1587,7 +1592,13 @@ pub fn pick(project: &Project, u: f32, v: f32) -> Option<Selection> {
                     PartKind::Footswitch => 14.0 * s,
                     PartKind::Jack => 12.0,
                     PartKind::Toggle => 8.0 * s,
-                    PartKind::Led => 8.0,
+                    PartKind::Led => {
+                        if part.component.is_empty() {
+                            8.0
+                        } else {
+                            (components::part_size(part) * 0.5).max(8.0)
+                        }
+                    }
                     PartKind::Asset => part.size * part.asset_aspect.max(1.0) * 0.5 + 2.0,
                     PartKind::Slider => 0.0,
                 };
@@ -2178,6 +2189,30 @@ mod tests {
             let p4 = apply_ok(&p, Action::SetComponent { id: 6, component: component.into() });
             assert_eq!(p4.parts.iter().find(|x| x.id == 6).unwrap().component, component);
         }
+        // LED id 4 -> LED housing models; fixed model size comes from the housing
+        for component in [
+            "led-bezel-round-5mm",
+            "led-bezel-round-3mm",
+            "led-bezel-domed-5mm",
+            "led-bezel-square-5mm",
+            "led-bezel-square-3mm",
+            "led-holder-plastic-5mm",
+            "led-bezel-hex-5mm",
+        ] {
+            let p_led = apply_ok(&p, Action::SetComponent { id: 4, component: component.into() });
+            let led = p_led.parts.iter().find(|x| x.id == 4).unwrap();
+            assert_eq!(led.component, component);
+            let def = components::component_def(component).unwrap();
+            assert_eq!(components::part_size(led), def.diameter);
+        }
+        let p_sq = apply_ok(&p, Action::SetComponent { id: 4, component: "led-bezel-square-5mm".into() });
+        let spec_sq = crate::cycles::spec_json(&p_sq);
+        let led_sq = spec_sq["parts"].as_array().unwrap().iter().find(|x| x["kind"] == "Led").unwrap();
+        assert_eq!(led_sq["component_kind"], "led");
+        assert_eq!(led_sq["size"], 10.5);
+        let led_roles: Vec<&str> = led_sq["component_meshes"].as_array().unwrap().iter()
+            .map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(led_roles, vec!["Metal", "Accent"]);
 
         // Wrong kind, unknown id and non-componentable kinds are rejected.
         assert!(apply(&p, &Action::SetComponent { id: 1, component: "mts-102-a2".into() }).is_err());

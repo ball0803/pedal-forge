@@ -202,12 +202,17 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   - `3pdt-led-footswitch` — 3PDT LED footswitch (body, threaded bushing, LED ring, metal plunger cap with an optional coloured top insert) — Footswitch; the cap presses 1.2 mm and the ring lights when on.
   - `3pdt-footswitch` — 3PDT footswitch (conical collar, threaded bushing, plunger shaft and knurled coloured cap) — Footswitch; the cap presses 1.2 mm.
   - `3pdt-nut-footswitch` — 3PDT footswitch with a hex mounting nut and smooth plunger cap — Footswitch; the cap presses 1.2 mm.
-  - `momentary-footswitch` — Momentary footswitch with an M12x1 hex nut, threaded bushing and smooth coloured plunger cap — Footswitch; the plunger presses 1.2 mm.
-  - `slidepot-60mm-*` — 60 mm B103 linear slide potentiometer with an **integral fader cap** (one Slider part, never a separate cap): `slidepot-60mm-alps` (ALPS fader knob, default), `slidepot-60mm-akai` (Akai APC40 cap), `slidepot-60mm-grove` (Grove fader cap) and `slidepot-60mm-bouton` (Bouton fader cap) — Slider. The cap and lever travel 46 mm along the part value with the pot body fixed beneath a narrow routed faceplate slot (2.5 × 52 mm around the 1.1 mm lever stick, with clearance; default embed 2 mm, slot depth follows **Embed depth** and both scale with **Scale**). The 3D preview cuts the slot into the enclosure top, the Fast · Edit SVG draws the slot and travelling cap, and Cycles boolean-cuts the slot into the lid and exports the cap as a 101-frame filmstrip.
+  - `momentary-footswitch` — Momentary footswitch cover assembly from the supplied pedal model (lower shell, inner cover plate and top cover pressing 1.2 mm) — Footswitch; Ø77 × 98 × 20.8 mm, selectable as **Momentary footswitch cover**.
+  - `led-bezel-round-5mm` / `led-bezel-round-3mm` — round chamfered LED housings for 5 mm / 3 mm LEDs with an LED lens inside — LED; the metal bezel takes the hardware finish, the lens lights in the LED colour.
+  - `led-bezel-domed-5mm` — taller domed 5 mm LED bezel — LED.
+  - `led-bezel-square-5mm` / `led-bezel-square-3mm` — square rounded-corner LED housings (the square DSP-style bezel) for 5 mm / 3 mm LEDs — LED.
+  - `led-bezel-hex-5mm` — hex-flange LED bezel with a raised round collar — LED.
+  - `led-holder-plastic-5mm` — raised snap-in-style 5 mm LED holder with a wide base flange — LED.
+  - `slidepot-60mm-*` — 60 mm B103 linear slide potentiometer with an **integral fader cap** (one Slider part, never a separate cap): `slidepot-60mm-alps` (ALPS fader knob, default), `slidepot-60mm-akai` (Akai APC40 cap, horizontal 19 mm width across the slot), `slidepot-60mm-grove` (Grove fader cap) and `slidepot-60mm-bouton` (Bouton fader cap, right-side up) — Slider. Each cap's modelled pointer groove is a separate pointer-colour mesh (default off-white, editable as **Pointer colour** in the inspector). The cap and lever travel 46 mm along the part value with the pot body fixed beneath a narrow routed faceplate slot (2.5 × 52 mm around the 1.1 mm lever stick, with clearance; default embed 2 mm, slot depth follows **Embed depth** and both scale with **Scale**). The 3D preview cuts the slot into the enclosure top, the Fast · Edit SVG draws the slot and travelling cap with its pointer line, and Cycles boolean-cuts the slot into the lid and exports the cap as a 101-frame filmstrip.
   Every component has a **mounting plane** at local Z = 0 (the model's panel
   contact plane: washer/nut seat for the toggle, knob base for the knobs, LED
-  ring base for the LED footswitch, hex nut seat / body top for the other
-  footswitches).
+  housing base for the LED part, LED ring base for the LED footswitch, hex nut
+  seat / body top for the other footswitches).
   Hidden body parts extend below the panel inside the enclosure. Each part has
   an **Embed depth** property in millimetres (editable in the inspector,
   default 0, range −20…40): positive values sink the model deeper below the

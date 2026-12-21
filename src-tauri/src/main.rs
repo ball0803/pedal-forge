@@ -17,10 +17,11 @@ fn demo_project(args: &[String]) -> Project {
         apply(&p, &Action::UpdatePart { id, patch }).unwrap_or(p)
     };
     if args.iter().any(|a| a == "--demo-components") {
-        let swaps: [(u64, &str); 5] = [
+        let swaps: [(u64, &str); 6] = [
             (1, "grayhill-947705-017"),
             (2, "nkk-mrk112-a"),
             (3, "rotary-switch-knob"),
+            (4, "led-bezel-square-5mm"),
             (5, "mts-102-a2"),
             (6, "3pdt-led-footswitch"),
         ];

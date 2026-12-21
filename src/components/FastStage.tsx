@@ -1376,7 +1376,8 @@ export function FastStage() {
         );
       }
       case "Led": {
-        const R = Math.max(part.size, 4) * 0.5 * ppm;
+        const def = part.component ? componentDef(part.component) : undefined;
+        const R = (def ? def.diameter * partScale(part) * 0.5 : Math.max(part.size, 4) * 0.5) * ppm;
         const lensFill = part.on ? color : rgbCss(darkenRgb(part.color, 0.42));
         return (
           <g
@@ -1673,8 +1674,9 @@ export function FastStage() {
               y1={capY}
               x2={px + capW / 2}
               y2={capY}
-              stroke="rgba(0,0,0,0.35)"
-              strokeWidth={Math.max(0.6, ppm * 0.1)}
+              stroke={aux}
+              strokeWidth={Math.max(1.1, 1.5 * s * ppm)}
+              strokeLinecap="round"
             />
           </g>
         );
