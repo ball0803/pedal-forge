@@ -1,0 +1,1129 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import clsx from "clsx";
+import { ipc } from "@/lib/ipc";
+import { commandHint, runCommand } from "@/lib/commands";
+import { clamp, partCenterMm, rgbCss, toErrorMessage } from "@/lib/format";
+import {
+  CANVAS_HINT_3D,
+  CANVAS_RENDERING,
+  FONT_FAMILIES,
+  FONT_WEIGHTS,
+  PREVIEW_TITLE,
+  STAGE_ORTHO,
+  STAGE_ORTHO_HINT,
+  STAGE_RESET_VIEW,
+  STAGE_RESET_VIEW_HINT,
+  STAGE_SNAP,
+  STAGE_SNAP_HINT,
+} from "@/lib/labels";
+import { AXIS_VIEWS, type AxisDir } from "@/lib/viewAxes";
+import { clampPartPosition } from "@/lib/partGeometry";
+import { effectiveLayerFlags } from "@/lib/layers";
+import { snapPartMove, type SnapGuide } from "@/lib/snapping";
+import {
+  DRAFT_SIZE,
+  FULL_SIZE,
+  LOGICAL_HEIGHT,
+  LOGICAL_WIDTH,
+  PREVIEW_ASPECT,
+  type CameraMeta,
+  type Enclosure,
+  type Light,
+  type LightPatch,
+  type Part,
+  type PartKind,
+  type PreviewFrame,
+  type PreviewMeta,
+  type Project,
+} from "@/lib/types";
+import { componentDef } from "@/lib/components";
+import { useAppStore } from "@/state/store";
+import { IconButton } from "./ui";
+import { IconMinus, IconPlus, IconSpinner } from "./icons";
+import { AxisGizmo } from "./AxisGizmo";
+import { FastStage } from "./FastStage";
+import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
+import { SnapGuides } from "./SnapGuides";
+
+const DRAFT_DEBOUNCE_MS = 220;
+const WHEEL_ZOOM_STEP = 0.1;
+const VIEWPORT_MARGIN = 48;
+const MIN_FRAME_WIDTH = 160;
+/** Degrees of orbit per pixel dragged in the 3D preview. */
+const ORBIT_DEG_PER_PX = 0.45;
+
+interface RenderJob {
+  project: Project;
+  draft: boolean;
+  /** Orbit angles in degrees. */
+  yaw: number;
+  pitch: number;
+  /** Orthographic projection for the 3D view. */
+  orthographic: boolean;
+  /** Generation of the debounced full render this job belongs to. */
+  gen?: number;
+}
+
+interface OrbitDragInfo {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  startYaw: number;
+  startPitch: number;
+}
+
+interface DragInfo {
+  id: number;
+  kind: PartKind;
+  pointerId: number;
+  offX: number;
+  offZ: number;
+  /** Centre at drag start, used by the Shift axis lock. */
+  origCx: number;
+  origCz: number;
+}
+
+interface PendingMove {
+  x: number;
+  z: number;
+  guides: SnapGuide[];
+}
+
+interface LightDragInfo {
+  id: number;
+  mode: "move" | "aim";
+  pointerId: number;
+  /** Grab offset from the light centre on the drag plane (move mode). */
+  offX: number;
+  offZ: number;
+  startX: number;
+  startY: number;
+  startYaw: number;
+  startPitch: number;
+}
+
+interface PendingLightPatch {
+  id: number;
+  patch: LightPatch;
+}
+
+function releasePointerCapture(element: HTMLElement | null, pointerId: number): void {
+  if (!element) {
+    return;
+  }
+  try {
+    if (element.hasPointerCapture(pointerId)) {
+      element.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // The pointer was already released.
+  }
+}
+
+type Vec3 = [number, number, number];
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/** Projects a world point (mm, y up, z toward the footswitch) through the preview camera. */
+function projectCamera(
+  cam: CameraMeta,
+  point: Vec3,
+): { u: number; v: number; depth: number } | null {
+  const rel: Vec3 = [
+    point[0] - cam.origin[0],
+    point[1] - cam.origin[1],
+    point[2] - cam.origin[2],
+  ];
+  const depth = dot3(rel, cam.fwd);
+  if (depth <= 1e-3) {
+    return null;
+  }
+  const cx = dot3(rel, cam.right);
+  const cy = dot3(rel, cam.up);
+  if (cam.orthographic) {
+    const halfW = cam.ortho_half_w ?? 0;
+    const halfH = cam.ortho_half_h ?? 0;
+    if (halfW <= 1e-6 || halfH <= 1e-6) {
+      return null;
+    }
+    return {
+      u: 0.5 + 0.5 * (cx / halfW),
+      v: 0.5 - 0.5 * (cy / halfH),
+      depth,
+    };
+  }
+  return {
+    u: 0.5 + 0.5 * (cx / depth) / cam.tan_w,
+    v: 0.5 - 0.5 * (cy / depth) / cam.tan_h,
+    depth,
+  };
+}
+
+/** Builds a world → logical-canvas projector for the 3D preview camera. */
+function makePointProjector(cam: CameraMeta | null): PointProjector | null {
+  if (!cam) {
+    return null;
+  }
+  return (point) => {
+    const projected = projectCamera(cam, point);
+    return projected
+      ? { x: projected.u * LOGICAL_WIDTH, y: projected.v * LOGICAL_HEIGHT }
+      : null;
+  };
+}
+
+/** Intersects the pointer ray with a horizontal plane (the enclosure top face). */
+function unprojectToTopPlane(
+  cam: CameraMeta,
+  u: number,
+  v: number,
+  planeY: number,
+): { x: number; z: number } | null {
+  let origin: Vec3 = cam.origin;
+  let dir: Vec3;
+  if (cam.orthographic) {
+    const halfW = cam.ortho_half_w ?? 0;
+    const halfH = cam.ortho_half_h ?? 0;
+    if (halfW <= 1e-6 || halfH <= 1e-6) {
+      return null;
+    }
+    const xs = (u - 0.5) * 2 * halfW;
+    const ys = -(v - 0.5) * 2 * halfH;
+    origin = [
+      cam.origin[0] + xs * cam.right[0] + ys * cam.up[0],
+      cam.origin[1] + xs * cam.right[1] + ys * cam.up[1],
+      cam.origin[2] + xs * cam.right[2] + ys * cam.up[2],
+    ];
+    dir = cam.fwd;
+  } else {
+    const xs = (u - 0.5) * 2 * cam.tan_w;
+    const ys = -(v - 0.5) * 2 * cam.tan_h;
+    dir = [
+      cam.fwd[0] + xs * cam.right[0] + ys * cam.up[0],
+      cam.fwd[1] + xs * cam.right[1] + ys * cam.up[1],
+      cam.fwd[2] + xs * cam.right[2] + ys * cam.up[2],
+    ];
+  }
+  if (Math.abs(dir[1]) < 1e-6) {
+    return null;
+  }
+  const t = (planeY - origin[1]) / dir[1];
+  if (t <= 0) {
+    return null;
+  }
+  return { x: origin[0] + dir[0] * t, z: origin[2] + dir[2] * t };
+}
+
+/** World-space anchor and pick radius of a part, matching the core's hit testing. */
+function partAnchorWorld(part: Part, enc: Enclosure): { center: Vec3; radius: number } {
+  const scale = clamp(part.scale ?? 1, 0.5, 2);
+  if (part.kind === "Jack") {
+    return {
+      center: [part.side < 0 ? -enc.w / 2 : enc.w / 2, enc.h * 0.55, part.z],
+      radius: 11,
+    };
+  }
+  let radius = 8;
+  if (part.kind === "Knob") {
+    const def = part.component ? componentDef(part.component) : undefined;
+    radius = def ? (def.diameter * scale) / 2 : part.size / 2;
+  } else if (part.kind === "Footswitch") {
+    radius = 14 * scale;
+  } else if (part.kind === "Toggle") {
+    radius = 8 * scale;
+  } else if (part.kind === "Led") {
+    radius = 8;
+  } else if (part.kind === "Asset") {
+    radius = (Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5) + 2;
+  }
+  return { center: [part.x, enc.h, part.z], radius };
+}
+
+interface Pick3dHit {
+  id: number;
+  x: number;
+  z: number;
+}
+
+/** Screen-space hit test for the angled 3D view using the projected part anchors. */
+function pick3d(
+  project: Project,
+  cam: CameraMeta,
+  u: number,
+  v: number,
+  rect: { width: number; height: number },
+): Pick3dHit | null {
+  const flags = effectiveLayerFlags(project);
+  let best: (Pick3dHit & { score: number }) | null = null;
+  for (const part of project.parts) {
+    if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
+      continue;
+    }
+    const { center, radius } = partAnchorWorld(part, project.enclosure);
+    const projected = projectCamera(cam, center);
+    if (!projected) {
+      continue;
+    }
+    const edge = projectCamera(cam, [
+      center[0] + cam.right[0] * radius,
+      center[1] + cam.right[1] * radius,
+      center[2] + cam.right[2] * radius,
+    ]);
+    let radiusPx = 10;
+    if (edge) {
+      const du = (edge.u - projected.u) * rect.width;
+      const dv = (edge.v - projected.v) * rect.height;
+      radiusPx = Math.max(6, Math.hypot(du, dv));
+    }
+    const distPx = Math.hypot((u - projected.u) * rect.width, (v - projected.v) * rect.height);
+    if (distPx > radiusPx + 4) {
+      continue;
+    }
+    const score = distPx / radiusPx;
+    if (best && score >= best.score) {
+      continue;
+    }
+    const world = unprojectToTopPlane(cam, u, v, project.enclosure.h);
+    if (world) {
+      best = { id: part.id, x: world.x, z: world.z, score };
+    }
+  }
+  if (!best) {
+    return null;
+  }
+  return { id: best.id, x: best.x, z: best.z };
+}
+
+function RasterStage() {
+  const project = useAppStore((s) => s.project);
+  const projection = useAppStore((s) => s.projection);
+  const orthographic = projection === "orthographic";
+  const zoom = useAppStore((s) => s.zoom);
+  const selection = useAppStore((s) => s.selection);
+  const snapEnabled = useAppStore((s) => s.snapEnabled);
+  const orbitYaw = useAppStore((s) => s.orbit.yaw);
+  const orbitPitch = useAppStore((s) => s.orbit.pitch);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [fitW, setFitW] = useState(0);
+  const [meta, setMeta] = useState<PreviewMeta | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
+  const [rendering, setRendering] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [orbiting, setOrbiting] = useState(false);
+  const [guides, setGuides] = useState<SnapGuide[]>([]);
+
+  /* Preview render pipeline (single-flight, latest wins) */
+  const metaRef = useRef<PreviewMeta | null>(null);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const pendingRef = useRef<RenderJob | null>(null);
+  const fullPendingRef = useRef(false);
+  const fullGenRef = useRef(0);
+  const issuedRevRef = useRef(0);
+  const appliedRevRef = useRef(0);
+  const errorShownRef = useRef(false);
+
+  /* Pointer drag state */
+  const dragRef = useRef<DragInfo | null>(null);
+  const lightDragRef = useRef<LightDragInfo | null>(null);
+  const orbitDragRef = useRef<OrbitDragInfo | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingMoveRef = useRef<PendingMove | null>(null);
+  const pendingLightRef = useRef<PendingLightPatch | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
+
+  /* Fit the pedal frame inside the viewport; zoom scales only the CSS size. */
+  useLayoutEffect(() => {
+    const element = viewportRef.current;
+    if (!element) {
+      return;
+    }
+    const measure = (): void => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const base = Math.max(
+        MIN_FRAME_WIDTH,
+        Math.min(rect.width - VIEWPORT_MARGIN, (rect.height - VIEWPORT_MARGIN) * PREVIEW_ASPECT),
+      );
+      setFitW((current) => (Math.abs(current - base) < 0.5 ? current : base));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  /* Ctrl/Cmd + wheel over the viewport zooms the frame (no raster work). */
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) {
+      return;
+    }
+    const onWheel = (event: WheelEvent): void => {
+      if (!(event.ctrlKey || event.metaKey)) {
+        return;
+      }
+      event.preventDefault();
+      const store = useAppStore.getState();
+      const direction = event.deltaY < 0 ? 1 : -1;
+      store.setZoom(store.zoom + direction * WHEEL_ZOOM_STEP);
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const drawFrame = useCallback((frame: PreviewFrame, rev: number): void => {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return;
+    }
+    const nextMeta = frame.meta;
+    try {
+      canvas.width = nextMeta.width;
+      canvas.height = nextMeta.height;
+      const context = canvas.getContext("2d");
+      if (!context) {
+        return;
+      }
+      const pixels = new Uint8ClampedArray(frame.pixels);
+      const image = new ImageData(pixels, nextMeta.width, nextMeta.height);
+      context.putImageData(image, 0, 0);
+    } catch (error) {
+      if (!errorShownRef.current) {
+        errorShownRef.current = true;
+        useAppStore
+          .getState()
+          .setStatus("error", `Preview failed: ${toErrorMessage(error)}`);
+      }
+      return;
+    }
+    errorShownRef.current = false;
+    appliedRevRef.current = rev;
+    metaRef.current = nextMeta;
+    setMeta(nextMeta);
+    setHasFrame(true);
+    useAppStore.getState().setPreviewMs(nextMeta.render_ms);
+  }, []);
+
+  const pump = useCallback((): void => {
+    if (inFlightRef.current || !mountedRef.current) {
+      return;
+    }
+    const job = pendingRef.current;
+    if (!job) {
+      return;
+    }
+    pendingRef.current = null;
+    inFlightRef.current = true;
+    const rev = ++issuedRevRef.current;
+    setRendering(true);
+    const size = job.draft ? DRAFT_SIZE : FULL_SIZE;
+    ipc
+      .renderPreview({
+        project: job.project,
+        view3d: true,
+        width: size.width,
+        height: size.height,
+        yaw: job.yaw,
+        pitch: job.pitch,
+        orthographic: job.orthographic,
+      })
+      .then((frame) => {
+        if (!mountedRef.current) {
+          return;
+        }
+        if (!job.draft && job.gen === fullGenRef.current) {
+          fullPendingRef.current = false;
+        }
+        if (rev < appliedRevRef.current) {
+          return;
+        }
+        drawFrame(frame, rev);
+      })
+      .catch((error: unknown) => {
+        if (!job.draft && job.gen === fullGenRef.current) {
+          fullPendingRef.current = false;
+        }
+        if (!mountedRef.current || errorShownRef.current) {
+          return;
+        }
+        errorShownRef.current = true;
+        useAppStore
+          .getState()
+          .setStatus("error", `Preview failed: ${toErrorMessage(error)}`);
+      })
+      .finally(() => {
+        inFlightRef.current = false;
+        if (!mountedRef.current) {
+          return;
+        }
+        if (pendingRef.current) {
+          pump();
+        } else {
+          setRendering(fullPendingRef.current);
+        }
+      });
+  }, [drawFrame]);
+
+  const requestRender = useCallback(
+    (job: RenderJob): void => {
+      pendingRef.current = job;
+      pump();
+    },
+    [pump],
+  );
+
+  /* Any project, projection or orbit change: a fast draft now, a full render once quiet. */
+  useEffect(() => {
+    if (!project) {
+      return;
+    }
+    const gen = ++fullGenRef.current;
+    fullPendingRef.current = true;
+    const job = {
+      project,
+      yaw: orbitYaw,
+      pitch: orbitPitch,
+      orthographic,
+    };
+    requestRender({ ...job, draft: true });
+    const timer = window.setTimeout(() => {
+      requestRender({ ...job, draft: false, gen });
+    }, DRAFT_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [project, orbitYaw, orbitPitch, orthographic, requestRender]);
+
+  /* Pointer handling: part pick/drag, light gizmos and background orbit. */
+
+  const abortDrag = useCallback((): void => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    pendingMoveRef.current = null;
+    pendingLightRef.current = null;
+    const drag = dragRef.current;
+    dragRef.current = null;
+    const lightDrag = lightDragRef.current;
+    lightDragRef.current = null;
+    setDragging(false);
+    setGuides([]);
+    if (drag) {
+      releasePointerCapture(frameRef.current, drag.pointerId);
+      void useAppStore.getState().endGesture();
+    }
+    if (lightDrag) {
+      releasePointerCapture(frameRef.current, lightDrag.pointerId);
+      void useAppStore.getState().endGesture();
+    }
+    const orbit = orbitDragRef.current;
+    orbitDragRef.current = null;
+    setOrbiting(false);
+    if (orbit) {
+      releasePointerCapture(frameRef.current, orbit.pointerId);
+    }
+  }, []);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) {
+      return;
+    }
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    if (!frame || !current) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+
+    // Light gizmos sit on top of the scene: pick them before parts / orbit.
+    const flags = effectiveLayerFlags(current);
+    const lights = (current.lights ?? []).filter(
+      (light) => !flags.hiddenLights.has(light.id) && !flags.lockedLights.has(light.id),
+    );
+    const stateSelection = useAppStore.getState().selection;
+    const selectedLightId = stateSelection.kind === "light" ? stateSelection.id : null;
+    const lightProjector = makePointProjector(metaRef.current?.camera ?? null);
+    const lightHit = lightProjector
+      ? pickLightGizmo(
+          lights,
+          lightProjector,
+          u * LOGICAL_WIDTH,
+          v * LOGICAL_HEIGHT,
+          selectedLightId,
+        )
+      : null;
+    if (lightHit) {
+      const light = lights.find((candidate) => candidate.id === lightHit.id);
+      if (light) {
+        event.preventDefault();
+        try {
+          frame.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture is best-effort.
+        }
+        const store = useAppStore.getState();
+        store.select({ kind: "light", id: light.id });
+        let offX = 0;
+        let offZ = 0;
+        if (lightHit.mode === "move") {
+          const cam = metaRef.current?.camera ?? null;
+          const world = cam ? unprojectToTopPlane(cam, u, v, light.y) : null;
+          if (world) {
+            offX = world.x - light.x;
+            offZ = world.z - light.z;
+          }
+        }
+        lightDragRef.current = {
+          id: light.id,
+          mode: lightHit.mode,
+          pointerId: event.pointerId,
+          offX,
+          offZ,
+          startX: event.clientX,
+          startY: event.clientY,
+          startYaw: light.yaw,
+          startPitch: light.pitch,
+        };
+        store.beginGesture();
+        setGuides([]);
+        setDragging(true);
+        return;
+      }
+    }
+
+    const cam = metaRef.current?.camera ?? null;
+    const hit = cam ? pick3d(current, cam, u, v, rect) : null;
+    if (hit) {
+      event.preventDefault();
+      try {
+        frame.setPointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture is best-effort.
+      }
+      const store = useAppStore.getState();
+      store.select({ kind: "part", id: hit.id });
+      const part = current.parts.find((candidate) => candidate.id === hit.id);
+      if (!part) {
+        return;
+      }
+      const { center } = partAnchorWorld(part, current.enclosure);
+      const centre = partCenterMm(part, current.enclosure);
+      dragRef.current = {
+        id: part.id,
+        kind: part.kind,
+        pointerId: event.pointerId,
+        offX: part.kind === "Jack" ? 0 : hit.x - center[0],
+        offZ: hit.z - center[2],
+        origCx: centre.x,
+        origCz: centre.z,
+      };
+      store.beginGesture();
+      setGuides([]);
+      setDragging(true);
+      return;
+    }
+    event.preventDefault();
+    try {
+      frame.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    const store = useAppStore.getState();
+    orbitDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startYaw: store.orbit.yaw,
+      startPitch: store.orbit.pitch,
+    };
+    setOrbiting(true);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    if (!frame || !current) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const lightDrag = lightDragRef.current;
+    if (lightDrag && lightDrag.pointerId === event.pointerId) {
+      const light = (current.lights ?? []).find((candidate) => candidate.id === lightDrag.id);
+      if (!light) {
+        return;
+      }
+      let patch: LightPatch;
+      if (lightDrag.mode === "aim") {
+        const dx = event.clientX - lightDrag.startX;
+        const dy = event.clientY - lightDrag.startY;
+        const yaw = Math.round(clamp(lightDrag.startYaw + dx * 0.5, -360, 360) * 10) / 10;
+        const pitch = Math.round(clamp(lightDrag.startPitch + dy * 0.5, -89, 89) * 10) / 10;
+        patch = { yaw, pitch };
+      } else {
+        const u = (event.clientX - rect.left) / rect.width;
+        const v = (event.clientY - rect.top) / rect.height;
+        const cam = metaRef.current?.camera ?? null;
+        const world = cam
+          ? unprojectToTopPlane(cam, clamp(u, 0, 1), clamp(v, 0, 1), light.y)
+          : null;
+        if (!world) {
+          return;
+        }
+        const x = Math.round(clamp(world.x - lightDrag.offX, -500, 500) * 10) / 10;
+        const z = Math.round(clamp(world.z - lightDrag.offZ, -500, 500) * 10) / 10;
+        patch = { x, z };
+      }
+      pendingLightRef.current = { id: lightDrag.id, patch };
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const pending = pendingLightRef.current;
+        pendingLightRef.current = null;
+        const active = lightDragRef.current;
+        if (!pending || !active) {
+          return;
+        }
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updateLight", id: pending.id, patch: pending.patch });
+      });
+      return;
+    }
+    const orbitDrag = orbitDragRef.current;
+    if (orbitDrag && orbitDrag.pointerId === event.pointerId) {
+      const dx = event.clientX - orbitDrag.startX;
+      const dy = event.clientY - orbitDrag.startY;
+      useAppStore
+        .getState()
+        .setOrbit(
+          orbitDrag.startYaw - dx * ORBIT_DEG_PER_PX,
+          orbitDrag.startPitch + dy * ORBIT_DEG_PER_PX,
+        );
+      return;
+    }
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    const u = (event.clientX - rect.left) / rect.width;
+    const v = (event.clientY - rect.top) / rect.height;
+    const cam = metaRef.current?.camera ?? null;
+    const world = cam
+      ? unprojectToTopPlane(cam, clamp(u, 0, 1), clamp(v, 0, 1), current.enclosure.h)
+      : null;
+    if (!world) {
+      return;
+    }
+    const x = drag.kind === "Jack" ? 0 : world.x - drag.offX;
+    const z = world.z - drag.offZ;
+    const part = current.parts.find((candidate) => candidate.id === drag.id);
+    if (!part) {
+      return;
+    }
+    const clamped = clampPartPosition(part, x, z, current.enclosure);
+    let baseX = clamped.x;
+    let baseZ = clamped.z;
+    let lockAxis: "x" | "z" | null = null;
+    if (event.shiftKey && drag.kind !== "Jack") {
+      const dx = baseX - drag.origCx;
+      const dz = baseZ - drag.origCz;
+      if (Math.abs(dx) >= Math.abs(dz)) {
+        lockAxis = "z";
+        baseZ = drag.origCz;
+      } else {
+        lockAxis = "x";
+        baseX = drag.origCx;
+      }
+    }
+    const snapped = snapPartMove(
+      current,
+      part.id,
+      { x: baseX, z: baseZ },
+      {
+        thresholdMm: 1.5,
+        enabled: useAppStore.getState().snapEnabled && !event.altKey,
+        lockAxis,
+        clampPosition: (px, pz) => clampPartPosition(part, px, pz, current.enclosure),
+      },
+    );
+    pendingMoveRef.current = { x: snapped.x, z: snapped.z, guides: snapped.guides };
+    if (rafRef.current !== null) {
+      return;
+    }
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      const move = pendingMoveRef.current;
+      const active = dragRef.current;
+      pendingMoveRef.current = null;
+      if (!move || !active) {
+        return;
+      }
+      setGuides(move.guides);
+      void useAppStore
+        .getState()
+        .gestureAction({ type: "movePart", id: active.id, x: move.x, z: move.z });
+    });
+  };
+
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const pending = pendingMoveRef.current;
+    pendingMoveRef.current = null;
+    const pendingLight = pendingLightRef.current;
+    pendingLightRef.current = null;
+    releasePointerCapture(frameRef.current, event.pointerId);
+    const orbit = orbitDragRef.current;
+    if (orbit && orbit.pointerId === event.pointerId) {
+      orbitDragRef.current = null;
+      setOrbiting(false);
+    }
+    const lightDrag = lightDragRef.current;
+    if (lightDrag && lightDrag.pointerId === event.pointerId) {
+      lightDragRef.current = null;
+      setDragging(false);
+      setGuides([]);
+      if (pendingLight) {
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updateLight", id: pendingLight.id, patch: pendingLight.patch });
+      }
+      void useAppStore.getState().endGesture();
+    }
+    const drag = dragRef.current;
+    if (drag && drag.pointerId === event.pointerId) {
+      dragRef.current = null;
+      setDragging(false);
+      setGuides([]);
+      if (pending) {
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "movePart", id: drag.id, x: pending.x, z: pending.z });
+      }
+      void useAppStore.getState().endGesture();
+    }
+  };
+
+  useEffect(() => {
+    return () => abortDrag();
+  }, [abortDrag]);
+
+  if (!project) {
+    return null;
+  }
+
+  const frameW = fitW * zoom;
+  const frameH = frameW / PREVIEW_ASPECT;
+
+  const layerFlags = effectiveLayerFlags(project);
+  /* Selection ring projects the part anchor in the 3D view. */
+  let ring: { cx: number; cy: number; r: number } | null = null;
+  if (selection.kind === "part") {
+    const part = project.parts.find((candidate) => candidate.id === selection.id);
+    if (part && meta?.camera && !layerFlags.hiddenParts.has(part.id)) {
+      const cam = meta.camera;
+      const { center, radius } = partAnchorWorld(part, project.enclosure);
+      const c = projectCamera(cam, center);
+      const edge = projectCamera(cam, [
+        center[0] + cam.right[0] * radius,
+        center[1] + cam.right[1] * radius,
+        center[2] + cam.right[2] * radius,
+      ]);
+      if (c && edge) {
+        ring = {
+          cx: c.u * LOGICAL_WIDTH,
+          cy: c.v * LOGICAL_HEIGHT,
+          r: Math.max(
+            8,
+            Math.hypot((edge.u - c.u) * LOGICAL_WIDTH, (edge.v - c.v) * LOGICAL_HEIGHT),
+          ),
+        };
+      }
+    }
+  }
+
+  const visibleLabels = meta ? meta.labels.filter((label) => label.visible) : [];
+  const visibleAssets = meta?.assets
+    ? meta.assets.filter((asset) => asset.visible && asset.data_url)
+    : [];
+  const hint = CANVAS_HINT_3D;
+  const renderMs = meta ? Math.max(0, Math.round(meta.render_ms)) : null;
+
+  const enclosure = project.enclosure;
+  let guideProjector:
+    | ((x: number, z: number) => { x: number; y: number } | null)
+    | null = null;
+  if (meta?.camera) {
+    const cam = meta.camera;
+    guideProjector = (x, z) => {
+      const projected = projectCamera(cam, [x, enclosure.h, z]);
+      return projected
+        ? { x: projected.u * LOGICAL_WIDTH, y: projected.v * LOGICAL_HEIGHT }
+        : null;
+    };
+  }
+
+  const lights = (project.lights ?? []).filter(
+    (light) => !layerFlags.hiddenLights.has(light.id),
+  );
+  const lightProjector = makePointProjector(meta?.camera ?? null);
+  const snapToAxis = (dir: AxisDir): void => {
+    const view = AXIS_VIEWS[dir];
+    useAppStore.getState().setOrbit(view.yaw, view.pitch);
+  };
+
+  return (
+    <section className="dock stage-card" aria-label="Preview">
+      <header className="dock-head stage-head">
+        <h2 className="dock-title">{PREVIEW_TITLE}</h2>
+        <div className="stage-head-right">
+          {renderMs !== null && (
+            <span className="stage-timing" title="Rasterizer time for the last preview frame">
+              {renderMs} ms
+            </span>
+          )}
+          <IconSpinner
+            size={13}
+            className={clsx("stage-spinner", !rendering && "is-idle")}
+          />
+        </div>
+      </header>
+
+      <div className="stage-viewport" ref={viewportRef}>
+        <div
+          ref={frameRef}
+          className={clsx(
+            "stage-frame is-3d",
+            dragging && "is-dragging",
+            orbiting && "is-orbiting",
+            !hasFrame && "is-pending",
+          )}
+          style={{
+            width: frameW > 0 ? `${frameW}px` : undefined,
+            height: frameH > 0 ? `${frameH}px` : undefined,
+          }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+        >
+          <canvas ref={canvasRef} className="stage-canvas" />
+
+          {ring && (
+            <svg
+              className="stage-ring"
+              viewBox={`0 0 ${LOGICAL_WIDTH} ${LOGICAL_HEIGHT}`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <circle
+                className="stage-ring-halo"
+                cx={ring.cx}
+                cy={ring.cy}
+                r={ring.r}
+                fill="none"
+                stroke="#0b0e13"
+                strokeWidth={4}
+              />
+              <circle
+                className="stage-ring-line"
+                cx={ring.cx}
+                cy={ring.cy}
+                r={ring.r}
+                fill="none"
+                stroke="#f4f7fb"
+                strokeWidth={1.75}
+              />
+            </svg>
+          )}
+
+          {lightProjector && lights.length > 0 && (
+            <svg
+              className="stage-ring stage-lights"
+              viewBox={`0 0 ${LOGICAL_WIDTH} ${LOGICAL_HEIGHT}`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {lights.map((light: Light) => (
+                <LightGizmo
+                  key={light.id}
+                  light={light}
+                  selected={selection.kind === "light" && selection.id === light.id}
+                  projector={lightProjector}
+                />
+              ))}
+            </svg>
+          )}
+
+          {guideProjector && <SnapGuides guides={guides} project={guideProjector} />}
+
+          {frameW > 0 && visibleAssets.length > 0 && (
+            <div className="stage-labels" aria-hidden="true">
+              {visibleAssets.map((asset) => (
+                <img
+                  key={`asset-${asset.id}`}
+                  src={asset.data_url}
+                  alt=""
+                  draggable={false}
+                  style={{
+                    position: "absolute",
+                    left: `${asset.u * 100}%`,
+                    top: `${asset.v * 100}%`,
+                    width: `${asset.w_rel * frameW}px`,
+                    height: `${asset.h_rel * frameW}px`,
+                    transform: `translate(-50%, -50%) rotate(${asset.rotation}deg)`,
+                    pointerEvents: "none",
+                    userSelect: "none",
+                  }}
+                />
+              ))}
+            </div>
+          )}
+
+          {frameW > 0 && visibleLabels.length > 0 && (
+            <div className="stage-labels" aria-hidden="true">
+              {visibleLabels.map((label) => (
+                <span
+                  key={label.id}
+                  className="stage-label"
+                  style={{
+                    left: `${label.u * 100}%`,
+                    top: `${label.v * 100}%`,
+                    fontSize: `${label.font_rel * frameW}px`,
+                    color: rgbCss(label.color),
+                    fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
+                    fontWeight: FONT_WEIGHTS[label.font] ?? 600,
+                    transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
+                  }}
+                >
+                  {label.text}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {!hasFrame && <div className="stage-empty">{CANVAS_RENDERING}</div>}
+        </div>
+
+        <AxisGizmo yaw={orbitYaw} pitch={orbitPitch} onSnap={snapToAxis} />
+
+        <div className="stage-hint" role="note">
+          {hint}
+        </div>
+
+        <div className="stage-zoom" role="group" aria-label="Zoom">
+          <IconButton
+            label="Zoom out"
+            title={commandHint("view.zoomOut")}
+            size="sm"
+            onClick={() => runCommand("view.zoomOut")}
+          >
+            <IconMinus size={14} />
+          </IconButton>
+          <span className="stage-zoom-value" title="Current zoom">
+            {Math.round(zoom * 100)}%
+          </span>
+          <IconButton
+            label="Zoom in"
+            title={commandHint("view.zoomIn")}
+            size="sm"
+            onClick={() => runCommand("view.zoomIn")}
+          >
+            <IconPlus size={14} />
+          </IconButton>
+          <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit"
+            title={commandHint("view.fit")}
+            onClick={() => runCommand("view.fit")}
+          >
+            Fit
+          </button>
+          <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit stage-snap"
+            aria-pressed={snapEnabled}
+            title={STAGE_SNAP_HINT}
+            onClick={() => runCommand("view.snap")}
+          >
+            {STAGE_SNAP}
+          </button>
+          <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit stage-snap"
+            aria-pressed={orthographic}
+            title={STAGE_ORTHO_HINT}
+            onClick={() =>
+              useAppStore
+                .getState()
+                .setProjection(orthographic ? "perspective" : "orthographic")
+            }
+          >
+            {STAGE_ORTHO}
+          </button>
+          <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit"
+            title={STAGE_RESET_VIEW_HINT}
+            onClick={() => useAppStore.getState().resetOrbit()}
+          >
+            {STAGE_RESET_VIEW}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function CanvasStage() {
+  const viewMode = useAppStore((s) => s.viewMode);
+  if (viewMode === "fast") {
+    return <FastStage />;
+  }
+  return <RasterStage />;
+}
