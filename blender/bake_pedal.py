@@ -1,0 +1,1385 @@
+"""Pedal Forge — Cycles scene builder & renderer (run inside Blender headless).
+
+Usage:
+  blender --background --python bake_pedal.py -- --spec spec.json --out OUTDIR --fonts FONTDIR --hdri FILE.hdr
+
+Builds the pedal from real-world dimensions (mm, scaled to Blender units) with detailed
+hardware meshes (mini toggle, 3PDT-style footswitch, 1/4" panel jack, knurled knobs),
+Principled BSDF materials and a studio HDRI, then renders with Cycles on the GPU:
+  - faceplate.png (2048x1500 RGBA, transparent, dynamic parts hidden)
+  - sprites/<id>-off.png & -on.png
+  - frames/<id>/0000..0100.png (knob filmstrip frames, assembled by the Rust app)
+  - pedal-hero.png (1200x900 render, perspective or orthographic per the spec)
+"""
+import bpy
+import bmesh
+import base64
+import json
+import math
+import os
+import struct
+import tempfile
+import sys
+import time
+import numpy as np
+from mathutils import Vector
+
+S = 0.01  # 1 Blender unit = 10 mm → pedal ~ 0.06 x 0.11 x 0.031 m
+
+# ----------------------------------------------------------------------------- args
+
+
+def parse_args():
+    argv = sys.argv
+    argv = argv[argv.index("--") + 1:] if "--" in argv else []
+    out = {"spec": "", "out": "", "fonts": "", "hdri": "", "comps": ""}
+    i = 0
+    while i < len(argv):
+        k = argv[i].lstrip("-")
+        if k in out and i + 1 < len(argv):
+            out[k] = argv[i + 1]
+            i += 2
+        else:
+            i += 1
+    return out
+
+
+def log(msg):
+    print("PF_PROGRESS " + msg, flush=True)
+
+
+# ----------------------------------------------------------------------------- materials
+
+
+def srgb_to_linear(c):
+    def ch(v):
+        v = max(0.0, min(1.0, v))
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    return (ch(c[0]), ch(c[1]), ch(c[2]))
+
+
+def set_in(node, names, value):
+    for n in names:
+        if n in node.inputs:
+            try:
+                node.inputs[n].default_value = value
+                return True
+            except Exception:
+                pass
+    return False
+
+
+def make_material(name, color, metallic=0.0, roughness=0.5, emission=None, emission_strength=0.0,
+                  coat=0.0, bump_scale=0.0, bump_strength=0.0):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    lin = srgb_to_linear(color)
+    set_in(bsdf, ["Base Color"], (lin[0], lin[1], lin[2], 1.0))
+    set_in(bsdf, ["Metallic"], metallic)
+    set_in(bsdf, ["Roughness"], roughness)
+    if coat > 0.0:
+        set_in(bsdf, ["Coat Weight", "Clearcoat"], coat)
+        set_in(bsdf, ["Coat Roughness", "Clearcoat Roughness"], 0.08)
+    if emission is not None:
+        elin = srgb_to_linear(emission)
+        set_in(bsdf, ["Emission Color", "Emission"], (elin[0], elin[1], elin[2], 1.0))
+        set_in(bsdf, ["Emission Strength"], emission_strength)
+    if bump_scale > 0.0 and bump_strength > 0.0:
+        tex = nt.nodes.new("ShaderNodeTexNoise")
+        tex.inputs["Scale"].default_value = bump_scale
+        tex.inputs["Detail"].default_value = 4.0
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = bump_strength
+        bump.inputs["Distance"].default_value = 0.02
+        nt.links.new(tex.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+
+def apply_art_material(mat, art):
+    """Blend the imported PNG over the enclosure material using its alpha."""
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None:
+        return
+    img = bpy.data.images.load(art["path"], check_existing=True)
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = img
+    tex.interpolation = "Linear"
+    # Contain leaves base material visible outside the image; Cover/Stretch
+    # map the face fully inside the image so extending clamps at the edge.
+    tex.extension = "CLIP" if art.get("fit") == "Contain" else "EXTEND"
+    mix = nt.nodes.new("ShaderNodeMixRGB")
+    mix.blend_type = "MIX"
+    base = bsdf.inputs["Base Color"].default_value
+    mix.inputs["Color1"].default_value = (base[0], base[1], base[2], 1.0)
+    nt.links.new(tex.outputs["Color"], mix.inputs["Color2"])
+    nt.links.new(tex.outputs["Alpha"], mix.inputs["Fac"])
+    nt.links.new(mix.outputs["Color"], bsdf.inputs["Base Color"])
+    metallic_in = bsdf.inputs.get("Metallic")
+    metallic = metallic_in.default_value if metallic_in is not None else 0.0
+    # Printed artwork reads as paint, not bare metal: metallic * (1 - 0.85 * alpha)
+    gain = nt.nodes.new("ShaderNodeMath")
+    gain.operation = "MULTIPLY"
+    gain.inputs[1].default_value = 0.85
+    nt.links.new(tex.outputs["Alpha"], gain.inputs[0])
+    inv = nt.nodes.new("ShaderNodeMath")
+    inv.operation = "SUBTRACT"
+    inv.inputs[0].default_value = 1.0
+    nt.links.new(gain.outputs[0], inv.inputs[1])
+    metal = nt.nodes.new("ShaderNodeMath")
+    metal.operation = "MULTIPLY"
+    metal.inputs[1].default_value = metallic
+    nt.links.new(inv.outputs[0], metal.inputs[0])
+    nt.links.new(metal.outputs[0], bsdf.inputs["Metallic"])
+
+
+class Mats:
+    def __init__(self):
+        self.cache = {}
+
+    def hardware(self, finish):
+        key = "hw_" + finish
+        if key in self.cache:
+            return self.cache[key]
+        if finish == "Brass":
+            m = make_material(key, (0.82, 0.64, 0.34), metallic=1.0, roughness=0.2, bump_scale=180, bump_strength=0.06)
+        elif finish == "Nickel":
+            m = make_material(key, (0.86, 0.87, 0.88), metallic=1.0, roughness=0.1)
+        else:
+            m = make_material(key, (0.09, 0.09, 0.1), metallic=0.9, roughness=0.34, bump_scale=150, bump_strength=0.12)
+        self.cache[key] = m
+        return m
+
+    def enclosure(self, material, color, art=None):
+        art_key = ""
+        if art:
+            art_key = "%s|%s" % (art.get("path", ""), art.get("fit", "Cover"))
+        key = "enc_%s_%s_%s" % (material, color, art_key)
+        if key in self.cache:
+            return self.cache[key]
+        if material == "Brushed":
+            m = make_material(key, color, metallic=1.0, roughness=0.3, bump_scale=240, bump_strength=0.09)
+        elif material == "DarkSteel":
+            m = make_material(key, (0.28, 0.28, 0.29), metallic=1.0, roughness=0.45, bump_scale=120, bump_strength=0.25)
+        elif material == "Cream":
+            m = make_material(key, color, metallic=0.0, roughness=0.42, bump_scale=160, bump_strength=0.05)
+        elif material == "Gloss":
+            m = make_material(key, color, metallic=0.0, roughness=0.16, coat=0.85)
+        elif material == "Rubber":
+            m = make_material(key, color, metallic=0.0, roughness=0.85, bump_scale=130, bump_strength=0.5)
+        else:
+            m = make_material(key, color, metallic=0.08, roughness=0.48, bump_scale=150, bump_strength=0.08)
+        if art:
+            apply_art_material(m, art)
+        self.cache[key] = m
+        return m
+
+    def simple(self, name, color, metallic=0.0, roughness=0.5, coat=0.0, emission=None, emission_strength=0.0):
+        key = "s_%s_%s_%s_%s_%s_%s" % (name, tuple(color), metallic, roughness, coat, emission_strength)
+        if key in self.cache:
+            return self.cache[key]
+        m = make_material(key, color, metallic=metallic, roughness=roughness, coat=coat, emission=emission, emission_strength=emission_strength)
+        self.cache[key] = m
+        return m
+
+
+# ----------------------------------------------------------------------------- geometry helpers
+
+ROOT = None
+MATS = None
+
+
+def link_obj(obj, parent=None):
+    bpy.context.scene.collection.objects.link(obj)
+    obj.parent = parent if parent is not None else ROOT
+    return obj
+
+
+def empty(name, x, y, z, parent=None):
+    e = bpy.data.objects.new(name, None)
+    e.empty_display_size = 0.05
+    link_obj(e, parent)
+    e.location = (x, y, z)
+    return e
+
+
+def apply_bevel(obj, width, segments=3, angle=0.5):
+    if width <= 0:
+        return
+    mod = obj.modifiers.new("bevel", "BEVEL")
+    mod.width = width
+    mod.segments = segments
+    mod.limit_method = "ANGLE"
+    mod.angle_limit = angle
+    mod.harden_normals = True
+
+
+def shade_smooth(obj):
+    for p in obj.data.polygons:
+        p.use_smooth = True
+
+
+def mesh_object(name, verts, faces, mat, parent=None, smooth=True, bevel=0.0):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    obj = bpy.data.objects.new(name, me)
+    link_obj(obj, parent)
+    obj.data.materials.append(mat)
+    if smooth:
+        shade_smooth(obj)
+    if bevel > 0:
+        apply_bevel(obj, bevel, 3)
+    return obj
+
+
+def cyl(name, radius, depth, x, y, z, mat, parent=None, verts=64, axis="Z", bevel=0.0, smooth=True, scale_top=None):
+    """Cylinder along Z (default), X or Y axis. (x,y,z) is the centre."""
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=verts,
+                          radius1=radius, radius2=radius if scale_top is None else scale_top, depth=depth)
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new(name, me)
+    link_obj(obj, parent)
+    obj.data.materials.append(mat)
+    obj.location = (x, y, z)
+    if axis == "X":
+        obj.rotation_euler = (0.0, math.radians(90), 0.0)
+    elif axis == "Y":
+        obj.rotation_euler = (math.radians(90), 0.0, 0.0)
+    if smooth:
+        shade_smooth(obj)
+    if bevel > 0:
+        apply_bevel(obj, bevel, 3)
+    return obj
+
+
+def torus(name, major, minor, x, y, z, mat, parent=None, axis="Z", major_seg=64, minor_seg=16):
+    bm = bmesh.new()
+    # create torus manually around Z
+    verts = []
+    for i in range(major_seg):
+        a = 2 * math.pi * i / major_seg
+        for j in range(minor_seg):
+            b = 2 * math.pi * j / minor_seg
+            r = major + minor * math.cos(b)
+            verts.append((r * math.cos(a), r * math.sin(a), minor * math.sin(b)))
+    faces = []
+    for i in range(major_seg):
+        for j in range(minor_seg):
+            a = i * minor_seg + j
+            b = i * minor_seg + (j + 1) % minor_seg
+            c = ((i + 1) % major_seg) * minor_seg + (j + 1) % minor_seg
+            d = ((i + 1) % major_seg) * minor_seg + j
+            faces.append((a, b, c, d))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    obj = bpy.data.objects.new(name, me)
+    link_obj(obj, parent)
+    obj.data.materials.append(mat)
+    shade_smooth(obj)
+    obj.location = (x, y, z)
+    if axis == "X":
+        obj.rotation_euler = (0.0, math.radians(90), 0.0)
+    elif axis == "Y":
+        obj.rotation_euler = (math.radians(90), 0.0, 0.0)
+    return obj
+
+
+def rounded_rect_points(hw, hd, r, seg=10):
+    pts = []
+    corners = [(hw - r, hd - r, 0), (-(hw - r), hd - r, 90), (-(hw - r), -(hd - r), 180), (hw - r, -(hd - r), 270)]
+    for cx, cy, start in corners:
+        for i in range(seg + 1):
+            a = math.radians(start + 90.0 * i / seg)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
+def rounded_prism(name, w, d, thick, corner, mat, z_bottom=0.0, bevel=1.4, parent=None):
+    """Prism with rounded-rectangle footprint (local mm); height along +Z."""
+    hw, hd = w * 0.5, d * 0.5
+    pts = rounded_rect_points(hw, hd, corner, 10)
+    n = len(pts)
+    verts = [(x, y, z_bottom) for x, y in pts] + [(x, y, z_bottom + thick) for x, y in pts]
+    faces = [tuple(range(n - 1, -1, -1)), tuple(range(n, 2 * n))]
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append((i, j, n + j, n + i))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    obj = bpy.data.objects.new(name, me)
+    link_obj(obj, parent)
+    obj.data.materials.append(mat)
+    shade_smooth(obj)
+    if bevel > 0:
+        apply_bevel(obj, bevel, 3, angle=0.55)
+    return obj
+
+
+def art_image_uv(face_u, face_v, face_w, face_d, img_w, img_h, fit, rotation):
+    """Maps top-face UVs (u right, v down) to image UVs (v down). Mirrors art.rs::image_uv."""
+    x = (face_u - 0.5) * face_w
+    z = (face_v - 0.5) * face_d
+    r = rotation % 360
+    if r == 90:
+        rx, rz = z, -x
+    elif r == 180:
+        rx, rz = -x, -z
+    elif r == 270:
+        rx, rz = -z, x
+    else:
+        rx, rz = x, z
+    if r in (90, 270):
+        span_w, span_h = face_d, face_w
+    else:
+        span_w, span_h = face_w, face_d
+    aspect = max(1.0, img_w) / max(1.0, img_h)
+    if fit == "Stretch":
+        show_w, show_h = span_w, span_h
+    elif fit == "Cover":
+        h = max(span_h, span_w / aspect)
+        show_w, show_h = h * aspect, h
+    else:
+        h = min(span_h, span_w / aspect)
+        show_w, show_h = h * aspect, h
+    return (rx / max(1e-4, show_w) + 0.5, rz / max(1e-4, show_h) + 0.5)
+
+
+def add_planar_uv(obj, w, d, art):
+    """Adds the enclosure's UV map: planar projection over the top face, with
+    side walls sharing the perimeter UVs so edge pixels bleed down the walls."""
+    me = obj.data
+    layer = me.uv_layers.new(name="UVMap")
+    me.uv_layers.active_index = len(me.uv_layers) - 1
+    uv_data = layer.data
+    img_w = float(art.get("width") or 1)
+    img_h = float(art.get("height") or 1)
+    fit = art.get("fit", "Cover")
+    rotation = art.get("rotation", 0)
+    for poly in me.polygons:
+        for loop_index in poly.loop_indices:
+            co = me.vertices[me.loops[loop_index].vertex_index].co
+            face_u = co.x / w + 0.5
+            face_v = (-co.y) / d + 0.5
+            u, v = art_image_uv(face_u, face_v, w, d, img_w, img_h, fit, rotation)
+            uv_data[loop_index].uv = (u, 1.0 - v)
+
+
+# ----------------------------------------------------------------------------- builders
+
+
+def build_enclosure(enc):
+    w, d, h, corner = enc["w"], enc["d"], enc["h"], enc["corner"]
+    base_mat = MATS.enclosure(enc["material"], enc["color"])
+    art = enc.get("art")
+    seam_mat = MATS.simple("seam", (0.015, 0.015, 0.018), roughness=0.8)
+    screw_mat = MATS.simple("screw", (0.55, 0.55, 0.56), metallic=1.0, roughness=0.28)
+    socket_mat = MATS.simple("socket", (0.02, 0.02, 0.022), metallic=0.3, roughness=0.6)
+    seam_y = h * 0.70
+    gap = 0.9
+    lid_h = h - seam_y - gap
+    objs = []
+    if art:
+        art_mat = MATS.enclosure(enc["material"], enc["color"], art)
+        wrap_sides = bool(art.get("wrap_sides", True))
+        for name, thick, z_bottom in (("body", seam_y, 0.0), ("lid", lid_h, seam_y + gap)):
+            ob = rounded_prism(name, w, d, thick, corner, art_mat, z_bottom, 1.5)
+            add_planar_uv(ob, w, d, art)
+            ob.data.materials.append(base_mat)
+            for i, poly in enumerate(ob.data.polygons):
+                if wrap_sides:
+                    # Bottom stays plain; top and walls carry the wrap.
+                    poly.material_index = 1 if i == 0 else 0
+                else:
+                    # Only the top face carries the artwork.
+                    poly.material_index = 1 if i != 1 else 0
+            objs.append(ob)
+    else:
+        objs.append(rounded_prism("body", w, d, seam_y, corner, base_mat, 0.0, 1.5))
+        objs.append(rounded_prism("lid", w, d, lid_h, corner, base_mat, seam_y + gap, 1.5))
+    objs.append(rounded_prism("seam", w - 0.8, d - 0.8, gap + 0.35, max(0.3, corner - 0.4), seam_mat, seam_y - 0.15, 0.0))
+    if enc.get("screws", True):
+        ix = max(2.0, w * 0.5 - (corner + 2.6))
+        iy = max(2.0, d * 0.5 - (corner + 2.6))
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                objs.append(cyl("screw_head", 2.35, 1.1, sx * ix, sy * iy, h + 0.25, screw_mat, verts=32, bevel=0.25))
+                objs.append(cyl("screw_socket", 1.25, 0.25, sx * ix, sy * iy, h + 0.86, socket_mat, verts=6, bevel=0.05))
+    return objs
+
+
+def build_knob(p, top):
+    """Knurled knob built from real dimensions (mm). Returns (empty, [objects])."""
+    x, y = p["x"], -p["z"]
+    r = p["size"] * 0.5
+    h = max(6.0, r * 1.38)
+    style = p.get("style", 0)
+    color = p["color"]
+    cm = max(0.0, min(1.0, p.get("color_metallic", 0.0)))
+    cr = max(0.0, min(1.0, p.get("color_roughness", 0.36)))
+    am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
+    ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
+    body_mat = MATS.simple("knob_%s_%s_%s" % (color, cm, cr), color, metallic=cm, roughness=cr, coat=0.35 * (1.0 - cm))
+    cap_col = [min(1.0, c * 1.18 + 0.05) for c in color]
+    cap_mat = MATS.simple("knob_cap_%s_%s_%s" % (cap_col, cm, cr), cap_col, metallic=cm, roughness=cr, coat=0.5 * (1.0 - cm))
+    ptr_mat = MATS.simple("pointer_%s_%s_%s" % (p["aux_color"], am, ar), p["aux_color"], metallic=am, roughness=ar)
+    # child coordinates stay in local mm; ROOT applies the mm→BU scale
+    root = empty("knob_" + p["name"], x, y, top - 0.3)
+
+    seg = 256
+    flutes = 0 if style == 2 else (22 if style == 0 else 20)
+    depth = 0.0 if style == 2 else (r * 2 * 0.028 if style == 0 else r * 2 * 0.024)
+    # profile rings: (z fraction, radius scale)
+    rings = [(0.0, 1.0), (0.08, 1.0), (0.16, 1.0), (0.76, 1.0), (0.86, 0.975), (0.92, 0.93), (0.955, 0.86), (0.975, 0.72), (0.985, 0.5), (0.99, 0.2)]
+    verts = []
+    for fi, (t, rs) in enumerate(rings):
+        z = h * t
+        in_side = 0.18 <= t <= 0.80
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            rr = r * rs
+            if in_side and flutes > 0:
+                if style == 0:
+                    k = 0.5 - 0.5 * math.cos(a * flutes)
+                else:
+                    k = max(0.5 - 0.5 * math.cos(a * flutes + z * 0.55), 0.5 - 0.5 * math.cos(a * flutes - z * 0.55))
+                rr -= depth * k
+            verts.append((rr * math.cos(a), rr * math.sin(a), z))
+    # bottom center and top center
+    n = len(rings) * seg
+    verts.append((0.0, 0.0, 0.0))
+    verts.append((0.0, 0.0, h))
+    faces = []
+    for fi in range(len(rings) - 1):
+        for i in range(seg):
+            j = (i + 1) % seg
+            a = fi * seg + i
+            b = fi * seg + j
+            c = (fi + 1) * seg + j
+            d = (fi + 1) * seg + i
+            faces.append((a, b, c, d))
+    bot_center = n
+    top_center = n + 1
+    for i in range(seg):
+        j = (i + 1) % seg
+        faces.append((bot_center, j, i))
+        faces.append((top_center, (len(rings) - 1) * seg + i, (len(rings) - 1) * seg + j))
+    body = mesh_object("knob_body", verts, faces, body_mat, parent=root, smooth=True)
+    objs = [body]
+
+    # two-tone top cap, lifted slightly above the body top so the pointer sits cleanly on it
+    cap = cyl("knob_cap", r * 0.82, 0.9, 0.0, 0.0, h + 0.27, cap_mat, parent=root, verts=96, bevel=0.28)
+    objs.append(cap)
+    # pointer bar pointing toward +Y local (up-screen), sized by pointer_scale and lifted
+    ps = max(0.3, min(2.5, p.get("pointer_scale", 1.0)))
+    pw = max(0.5, r * 0.075 * ps)
+    inner = r * 0.06
+    length = r * 0.50 * ps
+    pv = []
+    hx, hy, hz = pw, length * 0.5, 0.135
+    cy = inner + hy
+    cz = h + 0.885
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                pv.append((sx * hx, cy + sy * hy, cz + sz * hz))
+    pf = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    ptr = mesh_object("knob_pointer", pv, pf, ptr_mat, parent=root, smooth=True, bevel=0.08)
+    objs.append(ptr)
+    return root, objs
+
+
+def build_toggle(p, top):
+    x, y = p["x"], -p["z"]
+    style = p.get("style", 0)
+    hw = MATS.hardware(p["finish"])
+    lever_col = p["color"]
+    lm = max(0.0, min(1.0, p.get("color_metallic", 0.0)))
+    lr = max(0.0, min(1.0, p.get("color_roughness", 0.28)))
+    lever_mat = MATS.simple("lever_%s_%s_%s" % (lever_col, lm, lr), lever_col, metallic=lm, roughness=lr, coat=0.2 * (1.0 - lm))
+    root = empty("toggle_" + p["name"], x, y, top)
+    objs = []
+    objs.append(cyl("t_washer", 7.5, 0.7, 0, 0, 0.35, hw, parent=root, verts=64, bevel=0.14))
+    objs.append(cyl("t_hexnut", 6.5, 2.4, 0, 0, 1.75, hw, parent=root, verts=6, bevel=0.22))
+    objs.append(cyl("t_collar", 4.2, 5.2, 0, 0, 5.2, hw, parent=root, verts=64, bevel=0.3))
+    if style != 0:
+        objs.append(torus("t_ring", 4.9, 0.85, 0, 0, 7.9, hw, parent=root))
+    # lever pivot: tilts around the Y (depth) axis so it tips left/right on screen
+    tilt = -0.34 if p.get("on", False) else 0.34
+    pivot = empty("t_pivot", 0, 0, 8.0, parent=root)
+    pivot.rotation_euler = (0.0, tilt, 0.0)
+    objs.append(cyl("t_lever", 1.95, 8.2, 0, 0, 4.1, lever_mat, parent=pivot, verts=32, bevel=0.35, scale_top=1.5))
+    # ball tip
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=2.55)
+    me = bpy.data.meshes.new("t_ball")
+    bm.to_mesh(me)
+    bm.free()
+    ball = bpy.data.objects.new("t_ball", me)
+    link_obj(ball, pivot)
+    ball.data.materials.append(lever_mat)
+    ball.location = (0, 0, 8.45)
+    shade_smooth(ball)
+    objs.append(ball)
+    return root, {"objs": objs, "pivot": pivot}
+
+
+def build_footswitch(p, top):
+    x, y = p["x"], -p["z"]
+    s = max(0.5, min(2.0, p.get("scale", 1.0)))
+    hw = MATS.hardware(p["finish"])
+    am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
+    ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
+    cm = max(0.0, min(1.0, p.get("color_metallic", 0.0)))
+    cr = max(0.0, min(1.0, p.get("color_roughness", 0.36)))
+    ring_mat = MATS.simple("fs_ring_%s_%s_%s" % (p["aux_color"], am, ar), p["aux_color"], metallic=am, roughness=ar, coat=0.2 * (1.0 - am))
+    cap_mat = MATS.simple("fs_cap_%s_%s_%s" % (p["color"], cm, cr), p["color"], metallic=cm, roughness=cr, coat=0.45 * (1.0 - cm))
+    root = empty("footswitch_" + p["name"], x, y, top)
+    objs = []
+    objs.append(cyl("fs_ring", 13.9 * s, 1.5 * s, 0, 0, 0.75 * s, ring_mat, parent=root, verts=96, bevel=0.35 * s))
+    objs.append(cyl("fs_hex", 11.4 * s, 3.0 * s, 0, 0, 2.5 * s, hw, parent=root, verts=6, bevel=0.32 * s))
+    objs.append(cyl("fs_collar", 9.2 * s, 4.4 * s, 0, 0, 6.0 * s, hw, parent=root, verts=96, bevel=0.7 * s))
+    objs.append(torus("fs_lip", 8.55 * s, 0.5 * s, 0, 0, 7.95 * s, hw, parent=root, major_seg=96))
+    cap_root = empty("fs_cap_root", 0, 0, 0, parent=root)
+    cap_root.location = (0, 0, -1.0 * s if p.get("on", False) else 0.0)
+    # the cap body is hardware finish; only the circular top insert takes the cap colour
+    objs.append(cyl("fs_cap", 7.25 * s, 3.8 * s, 0, 0, 9.7 * s, hw, parent=cap_root, verts=96, bevel=1.05 * s))
+    tip_mat = cap_mat if p.get("cap_top_color", True) else hw
+    objs.append(cyl("fs_cap_top", 5.1 * s, 0.32 * s, 0, 0, 11.72 * s, tip_mat, parent=cap_root, verts=96, bevel=0.14 * s))
+    objs.append(cap_root)
+    return root, {"objs": objs, "cap": cap_root}
+
+
+def build_led(p, top):
+    x, y = p["x"], -p["z"]
+    r0 = max(2.5, p["size"] * 0.5)
+    s = r0 / 4.0
+    bezel = MATS.hardware(p["finish"])
+    lens_off = MATS.simple("led_off_%s" % p["aux_color"], p["aux_color"], metallic=0.0, roughness=0.16, coat=0.7)
+    deep = tuple(c * 0.32 for c in p["color"])
+    lens_on = make_material("led_on_" + str(p["color"]), deep, metallic=0.0, roughness=0.5, coat=0.0,
+                            emission=deep, emission_strength=1.8)
+    root = empty("led_" + p["name"], x, y, top)
+    objs = []
+    objs.append(cyl("led_base", 4.3 * s, 1.1 * s, 0, 0, 0.55 * s, bezel, parent=root, verts=64, bevel=0.2 * s))
+    objs.append(torus("led_bezel", 3.85 * s, 0.82 * s, 0, 0, 1.75 * s, bezel, parent=root, major_seg=72))
+    lens = cyl("led_lens", 3.25 * s, 3.0 * s, 0, 0, 2.0 * s, lens_off, parent=root, verts=64)
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=3.25 * s)
+    me = bpy.data.meshes.new("led_dome")
+    bm.to_mesh(me)
+    bm.free()
+    dome = bpy.data.objects.new("led_dome", me)
+    link_obj(dome, root)
+    dome.data.materials.append(lens_off)
+    dome.location = (0, 0, 3.5 * s)
+    dome.scale = (1, 1, 0.62)
+    shade_smooth(dome)
+    objs.extend([lens, dome])
+    return root, {"objs": objs, "lens": [lens, dome], "off_mat": lens_off, "on_mat": lens_on}
+
+
+def build_jack(p, enc):
+    """Flush 1/4" panel jack: washer + hex nut + low chamfered collar with a recessed dark bore."""
+    w, d, h = enc["w"], enc["d"], enc["h"]
+    side = 1 if p.get("side", 1) >= 0 else -1
+    x = side * w * 0.5
+    y = -p["z"]
+    hw = MATS.hardware(p["finish"])
+    black = MATS.simple("jack_bore", (0.008, 0.008, 0.009), metallic=0.0, roughness=0.7)
+    root = empty("jack_" + p["name"], x, y, h * 0.55)
+    if side < 0:
+        root.rotation_euler = (0.0, 0.0, math.pi)  # mirror so local +X points outward (-X world)
+    objs = []
+
+    def tube_x(name, outer, r_in, x0, x1, mat, segs=64, smooth=True):
+        """Annular prism around local X: `outer` is a radius or a list of (y,z) points."""
+        if isinstance(outer, (int, float)):
+            pts = [(outer * math.cos(2 * math.pi * i / segs), outer * math.sin(2 * math.pi * i / segs)) for i in range(segs)]
+        else:
+            pts = outer
+        n = len(pts)
+        vs = []
+        for xx in (x0, x1):
+            for (yy, zz) in pts:
+                vs.append((xx, yy, zz))
+        for xx in (x0, x1):
+            for i in range(n):
+                a = 2 * math.pi * i / n
+                vs.append((xx, r_in * math.cos(a), r_in * math.sin(a)))
+        fs = []
+
+        def oi(ring, i):
+            return (0 if ring == 0 else n) + (i % n)
+
+        def ii(ring, i):
+            return 2 * n + (0 if ring == 0 else n) + (i % n)
+
+        for i in range(n):
+            j = i + 1
+            fs.append((oi(0, i), oi(0, j), oi(1, j), oi(1, i)))            # outer wall
+            fs.append((ii(0, j), ii(0, i), ii(1, i), ii(1, j)))            # inner wall
+            fs.append((oi(1, i), oi(1, j), ii(1, j), ii(1, i)))            # front ring, normal +X
+            fs.append((oi(0, j), oi(0, i), ii(0, i), ii(0, j)))            # back ring, normal -X
+        return mesh_object(name, vs, fs, mat, parent=root, smooth=smooth)
+
+    # Flush panel jack: all rings are hollow so the bore really opens into the panel.
+    # panel washer + hex nut + low collar (local +X = outward from the enclosure)
+    objs.append(tube_x("j_washer", 6.2, 3.45, 0.0, 0.7, hw, 64, True))
+    hex_pts = [(5.7 * math.cos(math.radians(30) + 2 * math.pi * i / 6),
+                5.7 * math.sin(math.radians(30) + 2 * math.pi * i / 6)) for i in range(6)]
+    objs.append(tube_x("j_hex", hex_pts, 4.2, 0.55, 2.05, hw, 6, False))
+    r_in = 3.25
+    x_end = 3.35
+    objs.append(tube_x("j_collar", 4.6, r_in, 1.65, x_end, hw, 64, True))
+    objs.append(torus("j_bezel", 4.36, 0.24, 3.30, 0, 0, hw, parent=root, axis="X", major_seg=72, minor_seg=10))
+
+    # dark recessed bore: black inner wall from the rim down to a dark socket bottom
+    # (sits just outside the panel plane so the solid enclosure wall is hidden)
+    seg = 64
+    x_bottom = 0.12
+    ri = 14
+    iv = []
+    ifa = []
+    for k in range(ri):
+        zx = x_end - (x_end - x_bottom) * k / (ri - 1)
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            iv.append((zx, r_in * math.cos(a), r_in * math.sin(a)))
+    for k in range(ri - 1):
+        for i in range(seg):
+            j = (i + 1) % seg
+            a = k * seg + i
+            b = k * seg + j
+            c = (k + 1) * seg + j
+            d = (k + 1) * seg + i
+            ifa.append((a, b, c, d))
+    objs.append(mesh_object("j_bore", iv, ifa, black, parent=root, smooth=True))
+    # dark socket bottom at the end of the bore
+    objs.append(cyl("j_plug", 3.30, 0.16, 0.04, 0, 0, black, parent=root, verts=48, axis="X"))
+    return root, objs
+
+
+# ----------------------------------------------------------------------------- build scene
+
+
+# ----------------------------------------------------------------------------- standard components
+
+
+def load_pfb_mesh(name, path, mat, parent=None):
+    """Load a Pedal Forge binary mesh (.pfb): per-corner position + smooth normal, mm."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) < 8 or data[:4] != b"PFB1":
+        raise RuntimeError("bad component mesh: %s" % path)
+    ntri = struct.unpack_from("<I", data, 4)[0]
+    arr = np.frombuffer(data, dtype="<f4", offset=8, count=ntri * 18).reshape(ntri, 3, 6)
+    pos = arr[:, :, :3]
+    nrm = arr[:, :, 3:]
+    verts = pos.reshape(-1, 3).tolist()
+    faces = [(3 * i, 3 * i + 1, 3 * i + 2) for i in range(ntri)]
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    for p in me.polygons:
+        p.use_smooth = True
+    try:
+        me.normals_split_custom_set_from_vertices([tuple(v) for v in nrm.reshape(-1, 3).tolist()])
+    except Exception:
+        pass
+    ob = bpy.data.objects.new(name, me)
+    link_obj(ob, parent)
+    ob.data.materials.append(mat)
+    return ob
+
+
+def indicator_material(p):
+    aux = tuple(p.get("aux_color", [0.5, 0.5, 0.5]))
+    am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
+    ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
+    return MATS.simple("knob_ind_%s_%s_%s" % (aux, am, ar), aux, metallic=am, roughness=ar,
+                       coat=0.2 * (1.0 - am))
+
+
+def knob_radius_mm(p):
+    # spec["size"] is the effective outer diameter (component diameter * scale).
+    return max(1.0, p.get("size", 10.0) * 0.5)
+
+
+def build_knob_ticks_obj(p, top):
+    """Static tick ring around a knob sweep on the panel (min at red, max at -135 deg)."""
+    if not p.get("indicator_ticks", False):
+        return []
+    r = knob_radius_mm(p)
+    steps = max(2, min(20, int(p.get("indicator_steps", 10))))
+    ring = r * 1.26
+    base_l = max(0.7, r * 0.12)
+    base_w = max(0.25, r * 0.035)
+    verts = []
+    faces = []
+    cx, cy = p["x"], -p["z"]
+    z = top + 0.06
+    for i in range(steps + 1):
+        a = math.radians(135.0 - 270.0 * i / steps)
+        dx = -math.sin(a)
+        dy = math.cos(a)
+        major = i == 0 or i == steps
+        l = base_l * 1.5 if major else base_l
+        w = base_w * 1.4 if major else base_w
+        ox = cx + dx * ring
+        oy = cy + dy * ring
+        px, py = -dy, dx
+        c = lambda sl, sw: (ox + dx * sl + px * sw, oy + dy * sl + py * sw, z)
+        base = len(verts)
+        verts.extend([c(-l * 0.5, -w * 0.5), c(l * 0.5, -w * 0.5), c(l * 0.5, w * 0.5), c(-l * 0.5, w * 0.5)])
+        faces.append((base, base + 1, base + 2, base + 3))
+    return [mesh_object("knob_ticks_" + p["name"], verts, faces, indicator_material(p), parent=ROOT, smooth=False)]
+
+
+def build_knob_minmax_objs(p, top, fonts):
+    """Static MIN / MAX text labels at the sweep ends (only with indicator_minmax)."""
+    if not p.get("indicator_minmax", False):
+        return []
+    r = knob_radius_mm(p)
+    font_mm = max(1.2, r * 0.20)
+    ring = r * 1.26
+    tick = max(0.7, r * 0.12) * 1.5
+    dist = ring + tick * 0.8 + font_mm * 0.5
+    aux = tuple(p.get("aux_color", [0.5, 0.5, 0.5]))
+    mat = MATS.simple("knob_mm_%s" % (aux,), aux, metallic=0.0, roughness=0.55)
+    out = []
+    for dx, dy, text in ((-0.70710678, -0.70710678, "MIN"), (0.70710678, -0.70710678, "MAX")):
+        cu = bpy.data.curves.new("knob_mm", "FONT")
+        cu.body = text
+        cu.font = fonts[0]
+        cu.align_x = "CENTER"
+        cu.align_y = "CENTER"
+        cu.size = font_mm * 1.38
+        cu.extrude = 0.04
+        ob = bpy.data.objects.new("knob_mm", cu)
+        link_obj(ob, ROOT)
+        ob.location = (p["x"] + dx * dist, -p["z"] + dy * dist, top + 0.12)
+        ob.data.materials.append(mat)
+        out.append(ob)
+    return out
+
+
+def build_asset(p, top):
+    """Image decal plane (embedded PNG data URL) lying on the faceplate."""
+    root = empty("asset_" + p["name"], p["x"], -p["z"], top + 0.10)
+    data_url = p.get("asset_data", "")
+    if not data_url or "," not in data_url:
+        return root, []
+    try:
+        raw = base64.b64decode(data_url.split(",", 1)[1])
+    except Exception:
+        return root, []
+    safe = "".join(ch if ch.isalnum() else "_" for ch in str(p.get("id", "asset")))
+    path = os.path.join(tempfile.gettempdir(), "pf_asset_%s.png" % safe)
+    try:
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        img = bpy.data.images.load(path, check_existing=False)
+    except Exception as e:
+        print("asset image failed:", e)
+        return root, []
+    aspect = max(0.05, p.get("asset_aspect", 1.0))
+    w = p.get("size", 8.0) * aspect
+    h = p.get("size", 8.0)
+    hw, hh = w * 0.5, h * 0.5
+    me = bpy.data.meshes.new("asset_plane")
+    me.from_pydata([(-hw, -hh, 0), (hw, -hh, 0), (hw, hh, 0), (-hw, hh, 0)], [], [(0, 1, 2, 3)])
+    me.update()
+    uv = me.uv_layers.new(name="UVMap")
+    for loop, co in zip(uv.data, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]):
+        loop.uv = co
+    mat = bpy.data.materials.new("asset_" + safe)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = img
+    tex.extension = "CLIP"
+    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+    set_in(bsdf, ["Roughness"], 0.55)
+    set_in(bsdf, ["Specular IOR Level", "Specular"], 0.25)
+    try:
+        mat.blend_method = "BLEND"
+    except Exception:
+        pass
+    me.materials.append(mat)
+    ob = bpy.data.objects.new("asset_img_" + p["name"], me)
+    link_obj(ob, root)
+    ob.rotation_euler = (0.0, 0.0, -math.radians(p.get("rotation", 0.0)))
+    return root, [ob]
+
+
+def build_component(p, top, comps_dir):
+    """Build a standard component (knob/rotary switch, toggle or footswitch) from CAD meshes."""
+    kind = p.get("component_kind", "")
+    x, y = p["x"], -p["z"]
+    embed = p.get("embed", 0.0)
+    s = max(0.5, min(2.0, p.get("scale", 1.0)))
+    color = tuple(p["color"])
+    cm = max(0.0, min(1.0, p.get("color_metallic", 0.0)))
+    cr = max(0.0, min(1.0, p.get("color_roughness", 0.36)))
+    aux = tuple(p.get("aux_color", [0.5, 0.5, 0.5]))
+    am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
+    ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
+    body_mat = MATS.simple("comp_body_%s_%s_%s" % (color, cm, cr), color, metallic=cm, roughness=cr,
+                           coat=0.35 * (1.0 - cm))
+    hw = MATS.hardware(p["finish"])
+
+    def role_mat(role, on=False):
+        if role == "Metal":
+            return hw
+        if role == "BodyColor":
+            return body_mat
+        if role == "Accent":
+            if on:
+                deep = tuple(c * 0.34 for c in aux)
+                return make_material("comp_accent_on_%s_%s_%s" % (aux, am, ar), deep, metallic=0.0, roughness=ar, coat=0.0,
+                                     emission=deep, emission_strength=1.8)
+            return MATS.simple("comp_accent_off_%s_%s_%s" % (aux, am, ar), aux, metallic=am, roughness=ar,
+                               coat=0.25 * (1.0 - am))
+        return hw
+
+    root = empty("comp_" + p["name"], x, y, top - embed)
+    objs = []
+    rot = []
+    theta = math.radians(135.0 - 270.0 * max(0.0, min(1.0, p.get("value", 0.5))))
+    cap_root = None
+    ring_objs = []
+    tilt_pivot = None
+    knob_pivot = None
+    tilt_angle = -0.34 if p.get("on", False) else 0.34
+    for m in p.get("component_meshes", []):
+        path = os.path.join(comps_dir, m["file"])
+        role = m.get("role", "Metal")
+        if role == "BodyColor" and kind == "footswitch" and not p.get("cap_top_color", True):
+            role = "Metal"
+        zoff = m.get("z", 0.0) * s
+        if m.get("rotates"):
+            pivot = empty("comp_rot_" + p["name"], 0, 0, zoff, parent=root)
+            pivot.rotation_euler = (0.0, 0.0, theta)
+            ob = load_pfb_mesh(m["file"], path, role_mat(role), parent=pivot)
+            ob.scale = (s, s, s)
+            rot.append(pivot)
+            if knob_pivot is None:
+                knob_pivot = pivot
+            objs.append(pivot)
+        elif m.get("press"):
+            if cap_root is None:
+                cap_root = empty("comp_cap_" + p["name"], 0, 0, 0, parent=root)
+                objs.append(cap_root)
+            ob = load_pfb_mesh(m["file"], path, role_mat(role), parent=cap_root)
+            ob.scale = (s, s, s)
+            ob.location = (0, 0, zoff)
+        elif m.get("tilt"):
+            pv = m.get("pivot", [0.0, 0.0, 0.0])
+            if tilt_pivot is None:
+                tilt_pivot = empty("comp_tilt_" + p["name"], pv[0] * s, pv[1] * s, pv[2] * s, parent=root)
+                tilt_pivot.rotation_euler = (0.0, tilt_angle, 0.0)
+                objs.append(tilt_pivot)
+            ob = load_pfb_mesh(m["file"], path, role_mat(role), parent=tilt_pivot)
+            ob.scale = (s, s, s)
+            ob.location = (0, 0, 0)
+        else:
+            mat = role_mat(role, on=bool(p.get("on", False))) if role == "Accent" else role_mat(role)
+            ob = load_pfb_mesh(m["file"], path, mat, parent=root)
+            ob.scale = (s, s, s)
+            ob.location = (0, 0, zoff)
+            if role == "Accent":
+                ring_objs.append(ob)
+        objs.append(ob)
+
+    if kind == "knob":
+        style = int(p.get("indicator_style", 0))
+        if style > 0 and knob_pivot is not None:
+            mat = indicator_material(p)
+            rt = max(0.8, p.get("knob_top_radius", 4.5) * s)
+            topz = max(0.5, p.get("knob_top_z", 5.0) * s) + 0.06
+            if style == 1:
+                # Henson dot near the rim
+                objs.append(cyl("knob_ind_dot", max(0.45, rt * 0.16), 0.16, 0.0, rt * 0.62, topz + 0.08,
+                                mat, parent=knob_pivot, verts=24, bevel=0.04))
+            elif style == 2:
+                # Asato bar from near the centre to the rim
+                bw = max(0.5, rt * 0.13)
+                y0, y1 = rt * 0.10, rt * 0.72
+                pv = []
+                for sx in (-1, 1):
+                    for sy in (y0, y1):
+                        for sz in (0.02, 0.16):
+                            pv.append((sx * bw, sy, topz + sz))
+                pf = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+                objs.append(mesh_object("knob_ind_bar", pv, pf, mat, parent=knob_pivot, smooth=True,
+                                        bevel=max(0.08, rt * 0.04)))
+            else:
+                # Forge arrowhead
+                tip = (0.0, rt * 0.82)
+                lft = (-rt * 0.24, rt * 0.30)
+                rgt = (rt * 0.24, rt * 0.30)
+                pv = [(tip[0], tip[1], topz + 0.14), (lft[0], lft[1], topz + 0.14), (rgt[0], rgt[1], topz + 0.14),
+                      (tip[0], tip[1], topz + 0.02), (lft[0], lft[1], topz + 0.02), (rgt[0], rgt[1], topz + 0.02)]
+                pf = [(0, 1, 2), (3, 5, 4), (0, 3, 4, 1), (1, 4, 5, 2), (2, 5, 3, 0)]
+                objs.append(mesh_object("knob_ind_arrow", pv, pf, mat, parent=knob_pivot, smooth=False))
+        return root, {"objs": objs, "rot": rot}
+    if kind == "toggle":
+        if tilt_pivot is None:
+            tilt_pivot = empty("comp_tilt_" + p["name"], 0, 0, 2.0 * s, parent=root)
+            tilt_pivot.rotation_euler = (0.0, tilt_angle, 0.0)
+            objs.append(tilt_pivot)
+        return root, {"objs": objs, "pivot": tilt_pivot}
+    if kind == "footswitch":
+        press_travel = 1.2 * s
+        if cap_root is not None and p.get("on", False):
+            cap_root.location = (0, 0, -press_travel)
+        ring_on = role_mat("Accent", on=True)
+        ring_off = role_mat("Accent", on=False)
+        for ob in ring_objs:
+            ob.data.materials.clear()
+            ob.data.materials.append(ring_on if p.get("on", False) else ring_off)
+        return root, {
+            "objs": objs,
+            "cap": cap_root,
+            "press_travel": press_travel,
+            "ring_objs": ring_objs,
+            "ring_on_mat": ring_on,
+            "ring_off_mat": ring_off,
+        }
+    return root, {"objs": objs}
+
+
+def build_scene(spec, fonts_dir, comps_dir=""):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    global ROOT, MATS
+    MATS = Mats()
+    ROOT = empty("pedal_root", 0, 0, 0)
+    ROOT.scale = (S, S, S)
+
+    enc = spec["enclosure"]
+    top = enc["h"]
+    groups = {}
+    parts_meta = []
+    enc_objs = build_enclosure(enc)
+    for o in enc_objs:
+        o.parent = None
+    # parent enclosure objects under root (their coords are already local mm)
+    for o in enc_objs:
+        o.parent = ROOT
+    labels_objs = []
+    # labels: Blender FONT objects on the top face
+    fonts = {
+        0: bpy.data.fonts.load(os.path.join(fonts_dir, "BarlowCondensed-SemiBold.ttf")),
+        1: bpy.data.fonts.load(os.path.join(fonts_dir, "Barlow-Medium.ttf")),
+    }
+    label_mat = MATS.simple("label_ink", (0.03, 0.025, 0.02), metallic=0.0, roughness=0.5)
+    for i, lb in enumerate(spec.get("labels", [])):
+        cu = bpy.data.curves.new("label_%d" % i, "FONT")
+        cu.body = lb["text"]
+        cu.font = fonts.get(lb.get("font", 0), fonts[0])
+        cu.align_x = "CENTER"
+        cu.align_y = "CENTER"
+        cu.size = lb["size"] * 1.38
+        cu.extrude = 0.05
+        ob = bpy.data.objects.new("label_%d" % i, cu)
+        link_obj(ob, ROOT)
+        ob.location = (lb["x"], -lb["z"], top + 0.12)
+        ob.rotation_euler = (0.0, 0.0, -math.radians(lb.get("rotation", 0.0)))
+        m = MATS.simple("label_ink_%s" % lb["color"], lb["color"], metallic=0.0, roughness=0.5)
+        ob.data.materials.append(m)
+        labels_objs.append(ob)
+
+    for idx, p in enumerate(spec["parts"]):
+        kind = p["kind"]
+        if kind == "Knob":
+            enc_objs.extend(build_knob_ticks_obj(p, top))
+            enc_objs.extend(build_knob_minmax_objs(p, top, fonts))
+        if kind == "Asset":
+            root, objs = build_asset(p, top)
+            groups[idx] = [root] + objs
+            parts_meta.append({"kind": kind, "root": root})
+            continue
+        if p.get("component"):
+            root, data = build_component(p, top, comps_dir)
+            groups[idx] = [root] + data["objs"]
+            parts_meta.append({"kind": kind, "root": root, "data": data})
+            continue
+        if kind == "Knob":
+            root, objs = build_knob(p, top)
+            groups[idx] = [root] + objs
+            parts_meta.append({"kind": kind, "root": root})
+        elif kind == "Toggle":
+            root, data = build_toggle(p, top)
+            groups[idx] = [root] + data["objs"]
+            parts_meta.append({"kind": kind, "data": data})
+        elif kind == "Footswitch":
+            root, data = build_footswitch(p, top)
+            groups[idx] = [root] + data["objs"]
+            parts_meta.append({"kind": kind, "data": data})
+        elif kind == "Led":
+            root, data = build_led(p, top)
+            groups[idx] = [root] + data["objs"]
+            parts_meta.append({"kind": kind, "data": data})
+        elif kind == "Jack":
+            root, objs = build_jack(p, enc)
+            groups[idx] = [root] + objs
+            parts_meta.append({"kind": kind})
+
+    return scene, enc_objs, labels_objs, groups, parts_meta
+
+
+# ----------------------------------------------------------------------------- rendering helpers
+
+def setup_cycles(scene, samples, hdri, transparent, width, height):
+    scene.render.engine = "CYCLES"
+    scene.render.use_persistent_data = True
+    scene.render.resolution_x = width
+    scene.render.resolution_y = height
+    scene.render.resolution_percentage = 100
+    scene.render.film_transparent = transparent
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA" if transparent else "RGB"
+    scene.render.image_settings.color_depth = "8"
+    scene.render.image_settings.compression = 30
+    scene.cycles.samples = samples
+    scene.cycles.use_denoising = True
+    try:
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    except Exception:
+        pass
+    scene.cycles.max_bounces = 6
+    scene.cycles.diffuse_bounces = 3
+    scene.cycles.glossy_bounces = 4
+    scene.cycles.transmission_bounces = 2
+    scene.cycles.transparent_max_bounces = 4
+    scene.cycles.use_adaptive_sampling = True
+    scene.cycles.adaptive_threshold = 0.02
+    scene.cycles.caustics_reflective = False
+    scene.cycles.caustics_refractive = False
+    try:
+        scene.view_settings.view_transform = "AgX"
+        scene.view_settings.look = "AgX - Medium High Contrast"
+    except Exception:
+        pass
+    scene.view_settings.exposure = 0.0
+
+    # GPU (OptiX preferred, then CUDA, else CPU)
+    gpu_ok = False
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for dtype in ("OPTIX", "CUDA"):
+            try:
+                prefs.compute_device_type = dtype
+                prefs.get_devices()
+                enabled = False
+                for d in prefs.devices:
+                    d.use = d.type != "CPU"
+                    if d.use:
+                        enabled = True
+                if enabled:
+                    scene.cycles.device = "GPU"
+                    gpu_ok = True
+                    break
+            except Exception:
+                continue
+    except Exception:
+        pass
+    if not gpu_ok:
+        scene.cycles.device = "CPU"
+
+
+def setup_world_and_lights(scene, hdri_path, enc):
+    world = bpy.data.worlds.new("world")
+    scene.world = world
+    world.use_nodes = True
+    nt = world.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputWorld")
+    bg_env = nt.nodes.new("ShaderNodeBackground")
+    bg_cam = nt.nodes.new("ShaderNodeBackground")
+    lp = nt.nodes.new("ShaderNodeLightPath")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    env = nt.nodes.new("ShaderNodeTexEnvironment")
+    try:
+        env.image = bpy.data.images.load(hdri_path)
+    except Exception as e:
+        print("HDRI load failed:", e)
+    bg_env.inputs["Strength"].default_value = 0.9
+    nt.links.new(env.outputs["Color"], bg_env.inputs["Color"])
+    bg_cam.inputs["Color"].default_value = (0.025, 0.03, 0.045, 1.0)
+    bg_cam.inputs["Strength"].default_value = 1.0
+    nt.links.new(lp.outputs["Is Camera Ray"], mix.inputs["Fac"])
+    nt.links.new(bg_env.outputs["Background"], mix.inputs[1])
+    nt.links.new(bg_cam.outputs["Background"], mix.inputs[2])
+    nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+
+    def area(name, loc, size, power, color=(1, 1, 1)):
+        ld = bpy.data.lights.new(name, "AREA")
+        ld.shape = "RECTANGLE"
+        ld.size = size[0]
+        ld.size_y = size[1]
+        ld.energy = power
+        ld.color = color
+        ob = bpy.data.objects.new(name, ld)
+        scene.collection.objects.link(ob)
+        ob.location = loc
+        direction = Vector((0, 0, 0.25)) - Vector(loc)
+        ob.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        return ob
+
+    # studio area lights (in Blender units ~ meters)
+    area("key_softbox", (-0.65, -0.55, 0.85), (0.85, 0.55), 38.0, (1.0, 0.96, 0.9))
+    area("fill_softbox", (0.75, -0.3, 0.55), (0.45, 0.7), 14.0, (0.86, 0.92, 1.0))
+    area("rim_strip", (0.2, 0.75, 0.65), (0.8, 0.18), 20.0, (1.0, 0.97, 0.92))
+
+
+def light_direction(yaw_deg, pitch_deg):
+    """Emission direction in app world coordinates (x across, y up, z toward footswitch)."""
+    yaw = math.radians(yaw_deg)
+    pitch = math.radians(pitch_deg)
+    cp = math.cos(pitch)
+    return Vector((cp * math.sin(yaw), -math.sin(pitch), -cp * math.cos(yaw)))
+
+
+def add_scene_lights(scene, lights):
+    """Adds user light objects (Point/Sun/Spot/Area) like Blender's light data.
+
+    App world is millimetres (y up, z toward the footswitch); Blender is
+    (x, -z, y) * S, and the emission direction maps through the same axes."""
+    for i, l in enumerate(lights or []):
+        if not l.get("enabled", True):
+            continue
+        kind_name = l.get("kind", "Point")
+        blender_kind = {"Point": "POINT", "Sun": "SUN", "Spot": "SPOT", "Area": "AREA"}.get(kind_name, "POINT")
+        name = "light_%d_%s" % (i, l.get("name", kind_name))
+        ld = bpy.data.lights.new(name, blender_kind)
+        ld.energy = max(0.0, float(l.get("power", 60.0)))
+        color = l.get("color", [1.0, 1.0, 1.0])
+        ld.color = srgb_to_linear(color)
+        size_bu = max(1.0, float(l.get("size", 25.0))) * S
+        if blender_kind == "POINT":
+            ld.shadow_soft_size = max(size_bu, 0.001)
+        elif blender_kind == "AREA":
+            ld.shape = "SQUARE"
+            ld.size = max(size_bu, 0.005)
+        elif blender_kind == "SPOT":
+            ld.shadow_soft_size = max(size_bu, 0.001)
+            ld.spot_size = math.radians(min(179.0, max(1.0, float(l.get("spot_angle", 45.0)))))
+            ld.spot_blend = min(1.0, max(0.0, float(l.get("spot_blend", 0.15))))
+        elif blender_kind == "SUN":
+            ld.angle = math.radians(3.0)
+        ob = bpy.data.objects.new(name, ld)
+        scene.collection.objects.link(ob)
+        ob.location = (float(l.get("x", 0.0)) * S, -float(l.get("z", 0.0)) * S, float(l.get("y", 0.0)) * S)
+        d = light_direction(float(l.get("yaw", 0.0)), float(l.get("pitch", 0.0)))
+        bdir = Vector((d.x, -d.z, d.y))
+        if bdir.length > 1e-6:
+            ob.rotation_euler = bdir.to_track_quat("-Z", "Y").to_euler()
+
+
+def make_camera(scene, name):
+    cd = bpy.data.cameras.new(name)
+    cam = bpy.data.objects.new(name, cd)
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    return cam
+
+
+def px_per_mm(w, d):
+    return min((1024.0 - 90.0) / (w + 36.0), (750.0 - 84.0) / (d + 36.0))
+
+
+def set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True):
+    for o in enc_objs:
+        o.hide_render = not show_static
+    for o in labels_objs:
+        # font objects can be hidden via their object data
+        o.hide_render = not show_labels
+    for idx, objs in groups.items():
+        vis = visible_indices is None or idx in visible_indices
+        for o in objs:
+            o.hide_render = not vis
+
+
+def render_to(scene, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+
+
+# ----------------------------------------------------------------------------- main
+
+
+def configure_asset_camera(cam, w, d, h, aspect, projection="perspective"):
+    """Angled reference camera shared by the preview and every exported asset:
+    yaw 0 deg (from the footswitch side), pitch 72 deg, 30 deg vertical FOV
+    (perspective) or matching orthographic extent. Returns the full horizontal
+    orthographic extent in Blender units (0 for perspective)."""
+    radius = 0.5 * math.sqrt(w * w + d * d + h * h)
+    dist = radius / math.sin(math.radians(15.0)) * 1.08 + 26.0
+    pitch = math.radians(72.0)
+    direction = Vector((0.0, -math.cos(pitch), math.sin(pitch))).normalized()
+    target = Vector((0.0, 0.0, h * 0.36 * S))
+    origin = target + direction * (dist * S)
+    cam.location = origin
+    cam.rotation_euler = (target - origin).to_track_quat("-Z", "Y").to_euler()
+    cam.data.sensor_width = 36.0
+    cam.data.sensor_fit = "HORIZONTAL"
+    cam.data.shift_x = 0.0
+    cam.data.shift_y = 0.0
+    ortho_scale = 0.0
+    if projection == "orthographic":
+        # Match the Rust orthographic preview: the full horizontal extent is the
+        # same as the perspective frustum width at the target plane.
+        ortho_scale = 2.0 * dist * math.tan(math.radians(15.0)) * aspect * S
+        cam.data.type = "ORTHO"
+        cam.data.ortho_scale = ortho_scale
+    else:
+        cam.data.type = "PERSP"
+        cam.data.lens = 18.0 / (math.tan(math.radians(15.0)) * aspect)
+    return ortho_scale
+
+
+def configure_sprite_camera(cam, frame_logical, cx, cy, projection="perspective", ortho_scale=0.0):
+    """Window the full angled camera on the logical (cx, cy) point without changing
+    the projection: a square frame of `frame_logical` logical units."""
+    if projection == "orthographic":
+        cam.data.ortho_scale = ortho_scale * (frame_logical / 1024.0)
+    else:
+        cam.data.lens = 18.0 / (math.tan(math.radians(15.0)) * (frame_logical / 750.0))
+    cam.data.shift_x = (cx - 512.0) / frame_logical
+    cam.data.shift_y = (375.0 - cy) / frame_logical
+
+
+def main():
+    args = parse_args()
+    spec = json.load(open(args["spec"], "r"))
+    out = args["out"]
+    os.makedirs(out, exist_ok=True)
+    t0 = time.time()
+    scene, enc_objs, labels_objs, groups, parts_meta = build_scene(spec, args["fonts"], args.get("comps", ""))
+    enc = spec["enclosure"]
+    w, d, h = enc["w"], enc["d"], enc["h"]
+    ppm = px_per_mm(w, d)
+    setup_world_and_lights(scene, args["hdri"], enc)
+    add_scene_lights(scene, spec.get("lights", []))
+    log("Scene built (%d parts)" % len(parts_meta))
+
+    projection = spec.get("projection", "perspective")
+    if projection not in ("perspective", "orthographic"):
+        projection = "perspective"
+
+    # ---------------- faceplate (angled camera, same as the preview) ----------------
+    setup_cycles(scene, samples=96, hdri=args["hdri"], transparent=True, width=2048, height=1500)
+    cam = make_camera(scene, "cam_angled")
+    ortho_scale = configure_asset_camera(cam, w, d, h, 2048.0 / 1500.0, projection)
+    dyn = [i for i, pm in enumerate(parts_meta) if pm["kind"] in ("Knob", "Toggle", "Led", "Footswitch")]
+    set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
+    # hide dynamic parts, keep jacks
+    for idx in dyn:
+        for o in groups[idx]:
+            o.hide_render = True
+    log("Rendering faceplate (%s, Cycles, 2048x1500)…" % projection)
+    render_to(scene, os.path.join(out, "faceplate.png"))
+    log("faceplate done (%.1fs)" % (time.time() - t0))
+
+    # ---------------- part sprites ----------------
+    for idx, p in enumerate(spec["parts"]):
+        kind = p["kind"]
+        if kind in ("Jack", "Asset"):
+            continue
+        part_id = p.get("id") or ("part-%d" % idx)
+        # Angled-camera window around the part's projected position (computed by
+        # the Rust core so sprites and layout coordinates share one source).
+        frame_logical = int(p.get("frame_logical", 64))
+        cx = float(p.get("sprite_x", 512.0))
+        cy = float(p.get("sprite_y", 375.0))
+        frame_px = frame_logical * 2
+        configure_sprite_camera(cam, frame_logical, cx, cy, projection, ortho_scale)
+        set_visible(enc_objs, labels_objs, groups, visible_indices={idx}, show_labels=False, show_static=False)
+        if kind == "Knob":
+            setup_cycles(scene, samples=28, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            data = parts_meta[idx].get("data", {})
+            rot_objs = data.get("rot") or [parts_meta[idx]["root"]]
+            fdir = os.path.join(out, "frames", part_id)
+            os.makedirs(fdir, exist_ok=True)
+            log("Rendering knob filmstrip %s (101 frames @ %dpx)…" % (p.get("name", part_id), frame_px))
+            for i in range(101):
+                ang = math.radians(135.0 - 270.0 * i / 100.0)
+                for ob in rot_objs:
+                    ob.rotation_euler = (0.0, 0.0, ang)
+                scene.render.filepath = os.path.join(fdir, "%04d.png" % i)
+                bpy.ops.render.render(write_still=True)
+            for ob in rot_objs:
+                ob.rotation_euler = (0, 0, 0)
+            log("knob %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
+        elif kind == "Toggle":
+            setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            data = parts_meta[idx]["data"]
+            pivot = data["pivot"]
+            for on, suffix in ((False, "off"), (True, "on")):
+                pivot.rotation_euler = (0.0, -0.34 if on else 0.34, 0.0)
+                render_to(scene, os.path.join(out, "sprites", "%s-%s.png" % (part_id, suffix)))
+            pivot.rotation_euler = (0, 0.34, 0)
+        elif kind == "Footswitch":
+            setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            data = parts_meta[idx]["data"]
+            cap = data["cap"]
+            ring_objs = data.get("ring_objs", [])
+            travel = data.get("press_travel", 1.0)
+            for on, suffix in ((False, "off"), (True, "on")):
+                cap.location = (0, 0, -travel if on else 0.0)
+                if ring_objs:
+                    mat = data["ring_on_mat"] if on else data["ring_off_mat"]
+                    for ob in ring_objs:
+                        ob.data.materials.clear()
+                        ob.data.materials.append(mat)
+                render_to(scene, os.path.join(out, "sprites", "%s-%s.png" % (part_id, suffix)))
+            cap.location = (0, 0, 0)
+            for ob in ring_objs:
+                ob.data.materials.clear()
+                ob.data.materials.append(data["ring_off_mat"])
+        elif kind == "Led":
+            setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            data = parts_meta[idx]["data"]
+            for on, suffix in ((False, "off"), (True, "on")):
+                mat = data["on_mat"] if on else data["off_mat"]
+                for ob in data["lens"]:
+                    ob.data.materials.clear()
+                    ob.data.materials.append(mat)
+                # halo: area disc behind? keep pure emission
+                render_to(scene, os.path.join(out, "sprites", "%s-%s.png" % (part_id, suffix)))
+            for ob in data["lens"]:
+                ob.data.materials.clear()
+                ob.data.materials.append(data["off_mat"])
+        log("sprites for %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
+
+    # ---------------- hero ----------------
+    setup_cycles(scene, samples=128, hdri=args["hdri"], transparent=False, width=1200, height=900)
+    configure_asset_camera(cam, w, d, h, 1200.0 / 900.0, projection)
+    set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
+    log("Rendering hero 1200x900 (%s, Cycles, 128 samples)…" % projection)
+    render_to(scene, os.path.join(out, "pedal-hero.png"))
+    log("hero done — total %.1fs" % (time.time() - t0))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("PF_ERROR %s" % e, flush=True)
+        sys.exit(1)

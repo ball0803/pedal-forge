@@ -1,0 +1,887 @@
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::OnceLock;
+
+use crate::model::{EnclosureMaterial, PartKind, Project};
+
+/// Resource root override supplied by the application at startup (bundled app resources).
+static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Logical canvas scale: fits a 60.5 × 112 mm 1590B inside the 1024 × 750 UI canvas.
+pub fn px_per_mm(w: f32, d: f32) -> f32 {
+    ((1024.0 - 90.0) / (w + 36.0)).min((750.0 - 84.0) / (d + 36.0))
+}
+
+pub fn slug(s: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in s.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let t = out.trim_matches('-').to_string();
+    if t.is_empty() { "pedal".into() } else { t }
+}
+
+pub fn part_ids(project: &Project) -> Vec<String> {
+    let mut used = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    for (i, p) in project.parts.iter().enumerate() {
+        let kind = match p.kind {
+            PartKind::Knob => "knob",
+            PartKind::Toggle => "toggle",
+            PartKind::Led => "led",
+            PartKind::Footswitch => "footswitch",
+            PartKind::Jack => "jack",
+            PartKind::Asset => "asset",
+        };
+        let mut base = if p.kind == PartKind::Jack {
+            if p.side < 0 { "jack-in".to_string() } else { "jack-out".to_string() }
+        } else {
+            slug(&p.name)
+        };
+        if base.is_empty() {
+            base = format!("{}-{}", kind, i + 1);
+        }
+        let mut id = base.clone();
+        let mut n = 2;
+        while !used.insert(id.clone()) {
+            id = format!("{}-{}", base, n);
+            n += 1;
+        }
+        ids.push(id);
+    }
+    ids
+}
+
+/// Scene light objects in the wire shape shared by the Cycles spec and `pedal.json`.
+pub fn lights_json(project: &Project) -> Vec<serde_json::Value> {
+    project
+        .lights
+        .iter()
+        .map(|l| {
+            let kind = match l.kind {
+                crate::model::LightKind::Point => "Point",
+                crate::model::LightKind::Sun => "Sun",
+                crate::model::LightKind::Spot => "Spot",
+                crate::model::LightKind::Area => "Area",
+            };
+            serde_json::json!({
+                "id": l.id, "name": l.name, "kind": kind,
+                "x": l.x, "y": l.y, "z": l.z,
+                "yaw": l.yaw, "pitch": l.pitch,
+                "color": l.color, "power": l.power, "size": l.size,
+                "spot_angle": l.spot_angle, "spot_blend": l.spot_blend,
+                "enabled": l.enabled,
+            })
+        })
+        .collect()
+}
+
+/// The canonical angled export camera (front-elevated, yaw 0 / pitch 72 deg), perspective.
+pub fn asset_camera(project: &Project) -> crate::raster::PreviewCam {
+    asset_camera_projection(project, crate::settings::RenderProjection::Perspective)
+}
+
+/// The canonical angled export camera with the requested projection.
+pub fn asset_camera_projection(
+    project: &Project,
+    projection: crate::settings::RenderProjection,
+) -> crate::raster::PreviewCam {
+    let (yaw, pitch) = crate::raster::default_orbit();
+    crate::raster::make_cam_orbit_ex(
+        project,
+        true,
+        yaw,
+        pitch,
+        projection == crate::settings::RenderProjection::Orthographic,
+    )
+}
+
+/// Projects a part's 3D footprint through the angled camera and returns
+/// `(center_x, center_y, frame_logical, bbox_width)` in 1024x750 logical canvas units.
+pub fn sprite_metrics(
+    part: &crate::model::Part,
+    project: &Project,
+    cam: &crate::raster::PreviewCam,
+) -> Option<(f32, f32, f32, f32)> {
+    let enc = &project.enclosure;
+    let scale = crate::components::part_scale(part);
+    let comp = crate::components::component_def(&part.component);
+    let (wx, wz, radius, height) = match part.kind {
+        PartKind::Knob => {
+            if let Some(def) = comp {
+                let zoff = def
+                    .meshes
+                    .iter()
+                    .find(|m| m.rotates)
+                    .map(|m| m.z_offset)
+                    .unwrap_or(0.0);
+                let r = def.diameter * scale * 0.5;
+                let top = (zoff + def.indicator_top_z).max(def.indicator_top_z);
+                (part.x, part.z, r * 1.02, top * scale + 0.8)
+            } else {
+                let r = part.size * 0.5;
+                let hk = (r * 1.38).max(6.0) + 1.1;
+                (part.x, part.z, r * 1.02, hk)
+            }
+        }
+        PartKind::Toggle => {
+            let top = if comp.is_some() { 16.6 * scale } else { 18.6 * scale };
+            (part.x, part.z, 8.2 * scale, top)
+        }
+        PartKind::Footswitch => {
+            let top = if comp.is_some() { 17.9 * scale } else { 13.2 * scale };
+            (part.x, part.z, 14.2 * scale, top)
+        }
+        PartKind::Led => (part.x, part.z, part.size * 0.66, part.size * 1.45),
+        _ => return None,
+    };
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut sample = |x: f32, y: f32, z: f32| {
+        if let Some((u, v, _)) = cam.project([x, y, z]) {
+            let lx = u * 1024.0;
+            let ly = v * 750.0;
+            min_x = min_x.min(lx);
+            max_x = max_x.max(lx);
+            min_y = min_y.min(ly);
+            max_y = max_y.max(ly);
+        }
+    };
+    let segs = 20usize;
+    for i in 0..segs {
+        let a = std::f32::consts::TAU * i as f32 / segs as f32;
+        let (c, sn) = (a.cos(), a.sin());
+        let sx = wx + radius * c;
+        let sz = wz + radius * sn;
+        sample(sx, enc.h - 0.1, sz);
+        sample(sx, enc.h + height, sz);
+    }
+    sample(wx, enc.h, wz);
+    sample(wx, enc.h + height, wz);
+    if !min_x.is_finite() {
+        return None;
+    }
+    let bw = max_x - min_x;
+    let bh = max_y - min_y;
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let extent = bw.max(bh) * 1.14;
+    let frame = ((extent / 2.0).ceil() * 2.0).clamp(24.0, 420.0);
+    Some((cx, cy, frame, bw))
+}
+
+pub fn spec_json(project: &Project) -> serde_json::Value {
+    spec_json_with_projection(project, crate::settings::RenderProjection::Perspective)
+}
+
+pub fn spec_json_with_projection(
+    project: &Project,
+    projection: crate::settings::RenderProjection,
+) -> serde_json::Value {
+    let visible = crate::layers::visible_project(project);
+    let project = &visible;
+    let ids = part_ids(project);
+    let cam = asset_camera_projection(project, projection);
+    let parts: Vec<serde_json::Value> = project
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let kind = match p.kind {
+                PartKind::Knob => "Knob",
+                PartKind::Toggle => "Toggle",
+                PartKind::Led => "Led",
+                PartKind::Footswitch => "Footswitch",
+                PartKind::Jack => "Jack",
+                PartKind::Asset => "Asset",
+            };
+            let finish = match p.finish {
+                crate::model::Finish::Brass => "Brass",
+                crate::model::Finish::Nickel => "Nickel",
+                crate::model::Finish::BlackOxide => "BlackOxide",
+            };
+            let comp = crate::components::component_def(&p.component);
+            let component_kind = comp
+                .map(|d| match d.kind {
+                    PartKind::Knob => "knob",
+                    PartKind::Toggle => "toggle",
+                    PartKind::Footswitch => "footswitch",
+                    _ => "",
+                })
+                .unwrap_or("");
+            let cap_plain = p.kind == PartKind::Footswitch && !p.cap_top_color;
+            let meshes: Vec<serde_json::Value> = comp
+                .map(|d| {
+                    d.meshes
+                        .iter()
+                        .map(|m| {
+                            let role = if cap_plain && m.role == crate::components::CompRole::BodyColor {
+                                "Metal"
+                            } else {
+                                m.role.as_str()
+                            };
+                            serde_json::json!({
+                                "file": m.file, "role": role,
+                                "z": m.z_offset, "rotates": m.rotates, "press": m.press,
+                                "tilt": m.tilt, "pivot": m.pivot,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut obj = serde_json::json!({
+                "id": ids[i], "kind": kind, "name": p.name,
+                "x": p.x, "z": p.z, "size": crate::components::part_size(p), "style": p.style,
+                "finish": finish, "color": p.color, "aux_color": p.aux_color,
+                "on": p.on, "side": p.side, "value": p.value,
+                "component": p.component, "component_kind": component_kind,
+                "embed": p.embed, "component_meshes": meshes,
+                "scale": crate::components::part_scale(p),
+                "pointer_scale": p.pointer_scale,
+                "cap_top_color": p.cap_top_color,
+                "color_metallic": p.color_metallic, "color_roughness": p.color_roughness,
+                "aux_metallic": p.aux_metallic, "aux_roughness": p.aux_roughness,
+                "rotation": p.rotation, "asset_data": p.asset_data, "asset_aspect": p.asset_aspect,
+                "indicator_style": p.indicator_style, "indicator_ticks": p.indicator_ticks,
+                "indicator_minmax": p.indicator_minmax, "indicator_steps": p.indicator_steps,
+                "knob_top_z": comp.map(|d| d.indicator_top_z).unwrap_or(0.0),
+                "knob_top_radius": comp.map(|d| d.indicator_top_radius).unwrap_or(0.0),
+            });
+            if let Some((cx, cy, frame, bw)) = sprite_metrics(p, project, &cam) {
+                obj["sprite_x"] = serde_json::json!(cx);
+                obj["sprite_y"] = serde_json::json!(cy);
+                obj["frame_logical"] = serde_json::json!(frame);
+                obj["sprite_w"] = serde_json::json!(bw);
+            }
+            obj
+        })
+        .collect();
+    let labels: Vec<serde_json::Value> = project
+        .labels
+        .iter()
+        .map(|l| {
+            serde_json::json!({
+                "text": l.text, "x": l.x, "z": l.z, "size": l.size,
+                "color": l.color, "rotation": l.rotation, "font": l.font,
+            })
+        })
+        .collect();
+    let mat = match project.enclosure.material {
+        EnclosureMaterial::Powder => "Powder",
+        EnclosureMaterial::Brushed => "Brushed",
+        EnclosureMaterial::DarkSteel => "DarkSteel",
+        EnclosureMaterial::Cream => "Cream",
+        EnclosureMaterial::Gloss => "Gloss",
+        EnclosureMaterial::Rubber => "Rubber",
+    };
+    let art = project.enclosure.art.as_ref().and_then(|art| {
+        let path = crate::art::resolve_path(&art.file)?;
+        let fit = match art.fit {
+            crate::model::ArtFit::Cover => "Cover",
+            crate::model::ArtFit::Contain => "Contain",
+            crate::model::ArtFit::Stretch => "Stretch",
+        };
+        Some(serde_json::json!({
+            "path": path.to_string_lossy(),
+            "fit": fit,
+            "rotation": art.rotation,
+            "wrap_sides": art.wrap_sides,
+            "width": art.width,
+            "height": art.height,
+        }))
+    });
+    serde_json::json!({
+        "name": project.name,
+        "projection": projection.as_str(),
+        "enclosure": {
+            "w": project.enclosure.w, "d": project.enclosure.d, "h": project.enclosure.h,
+            "corner": project.enclosure.corner, "material": mat,
+            "color": project.enclosure.color, "screws": project.enclosure.screws,
+            "art": art,
+        },
+        "parts": parts,
+        "labels": labels,
+        "lights": lights_json(project),
+    })
+}
+
+fn has_bake_script(dir: &Path) -> bool {
+    dir.join("blender").join("bake_pedal.py").exists()
+}
+
+/// Sets an explicit resource root (only accepted when it contains `blender/bake_pedal.py`).
+pub fn set_resource_dir(path: PathBuf) {
+    if has_bake_script(&path) {
+        let _ = RESOURCE_DIR.set(path);
+    }
+}
+
+pub fn resource_dir() -> PathBuf {
+    if let Ok(env_dir) = std::env::var("PEDAL_FORGE_RESOURCE_DIR") {
+        let pb = PathBuf::from(env_dir);
+        if has_bake_script(&pb) {
+            return pb;
+        }
+    }
+    if let Some(pb) = RESOURCE_DIR.get() {
+        if has_bake_script(pb) {
+            return pb.clone();
+        }
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if manifest.join("blender").exists() {
+        return manifest;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let mut cur = Some(dir.to_path_buf());
+            while let Some(d) = cur {
+                if d.join("blender").join("bake_pedal.py").exists() {
+                    return d;
+                }
+                cur = d.parent().map(|p| p.to_path_buf());
+            }
+        }
+    }
+    manifest
+}
+
+/// Resolves Blender, preferring an explicit override path when it exists.
+pub fn find_blender_with(override_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = override_path {
+        if !p.as_os_str().is_empty() && p.exists() {
+            return Some(p.to_path_buf());
+        }
+    }
+    if let Ok(p) = std::env::var("PEDAL_FORGE_BLENDER") {
+        let pb = PathBuf::from(p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    for cand in [
+        format!("{}/.local/opt/blender-4.5.9-linux-x64/blender", home),
+        format!("{}/.local/opt/blender-4.5.9-linux-x64/blender", home),
+        "/usr/bin/blender".into(),
+        "/usr/local/bin/blender".into(),
+    ] {
+        let pb = PathBuf::from(cand);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in path.split(':') {
+            let pb = PathBuf::from(dir).join("blender");
+            if pb.exists() {
+                return Some(pb);
+            }
+        }
+    }
+    None
+}
+
+pub fn find_blender() -> Option<PathBuf> {
+    find_blender_with(None)
+}
+
+/// Checks that Blender and the bundled assets needed for a Cycles bake are available.
+pub fn preflight(blender_override: Option<&Path>) -> Result<PathBuf, String> {
+    let blender = find_blender_with(blender_override).ok_or_else(|| {
+        "Blender not found. Install Blender 4.5+ or set its path in Preferences (File → Preferences).".to_string()
+    })?;
+    let res_dir = resource_dir();
+    let script = res_dir.join("blender").join("bake_pedal.py");
+    if !script.exists() {
+        return Err(format!(
+            "Missing Blender script {}. Reinstall Pedal Forge or point PEDAL_FORGE_RESOURCE_DIR at the project folder.",
+            script.display()
+        ));
+    }
+    for font in ["BarlowCondensed-SemiBold.ttf", "Barlow-Medium.ttf"] {
+        let p = res_dir.join("assets").join("fonts").join(font);
+        if !p.exists() {
+            return Err(format!("Missing font asset {}. Reinstall Pedal Forge.", p.display()));
+        }
+    }
+    let hdri = res_dir.join("assets").join("env").join("studio_small_08_1k.hdr");
+    if !hdri.exists() {
+        return Err(format!("Missing environment map {}. Reinstall Pedal Forge.", hdri.display()));
+    }
+    let comp_dir = res_dir.join("assets").join("components");
+    let missing = crate::components::missing_assets(&comp_dir);
+    if !missing.is_empty() {
+        return Err(format!(
+            "Missing component meshes in {}: {}. Reinstall Pedal Forge.",
+            comp_dir.display(),
+            missing.join(", ")
+        ));
+    }
+    Ok(blender)
+}
+
+pub struct CyclesResult {
+    pub out_dir: PathBuf,
+    pub summary: String,
+    pub zip_path: PathBuf,
+}
+
+/// Callbacks for a cancellable bake, supplied by the application.
+pub struct BakeHooks<'a> {
+    pub blender: PathBuf,
+    pub projection: crate::settings::RenderProjection,
+    pub progress: &'a mut dyn FnMut(String),
+    pub cancelled: &'a dyn Fn() -> bool,
+    pub on_started: &'a mut dyn FnMut(u32), // child pid
+    pub on_finished: &'a mut dyn FnMut(),
+}
+
+fn assemble_knob_strip(frames_dir: &Path, out_path: &Path) -> Result<(), String> {
+    let mut frames: Vec<(usize, Vec<u8>, u32, u32)> = Vec::new();
+    for i in 0..101 {
+        let p = frames_dir.join(format!("{:04}.png", i));
+        if !p.exists() {
+            return Err(format!("missing knob frame {}", p.display()));
+        }
+        let mut f = File::open(&p).map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        let mut rdr = std::io::Cursor::new(&buf);
+        let dec = png::Decoder::new(&mut rdr);
+        let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+        let mut data = vec![0u8; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
+        let (w, h) = (info.width, info.height);
+        // normalize to RGBA8
+        let rgba = match info.color_type {
+            png::ColorType::Rgba => data[..info.buffer_size()].to_vec(),
+            png::ColorType::Rgb => {
+                let mut v = Vec::with_capacity((w * h * 4) as usize);
+                for px in data[..info.buffer_size()].chunks_exact(3) {
+                    v.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+                v
+            }
+            _ => return Err("unexpected frame colour type".into()),
+        };
+        frames.push((i, rgba, w, h));
+    }
+    let (w, h) = (frames[0].2, frames[0].3);
+    let mut strip = vec![0u8; (w * h * 101 * 4) as usize];
+    for (i, rgba, fw, fh) in &frames {
+        if *fw != w || *fh != h {
+            return Err("frame size mismatch".into());
+        }
+        let off = (*i as usize) * (w as usize) * (h as usize) * 4;
+        strip[off..off + rgba.len()].copy_from_slice(rgba);
+    }
+    let file = File::create(out_path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h * 101);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+    wr.write_image_data(&strip).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn kill_and_reap(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn bake_cycles_with(
+    project: &Project,
+    out_root: &Path,
+    hooks: BakeHooks<'_>,
+) -> Result<CyclesResult, String> {
+    let visible = crate::layers::visible_project(project);
+    let project = &visible;
+    let blender = hooks.blender.clone();
+    let projection = hooks.projection;
+    let res_dir = resource_dir();
+    let script = res_dir.join("blender").join("bake_pedal.py");
+    let fonts = res_dir.join("assets").join("fonts");
+    let hdri = res_dir.join("assets").join("env").join("studio_small_08_1k.hdr");
+    let comps = res_dir.join("assets").join("components");
+    if !script.exists() {
+        return Err(format!("missing Blender script {}", script.display()));
+    }
+    let out_dir = out_root.join(slug(&project.name));
+    fs::create_dir_all(out_dir.join("sprites")).map_err(|e| e.to_string())?;
+    let spec_path = out_dir.join("spec.json");
+    fs::write(
+        &spec_path,
+        serde_json::to_string_pretty(&spec_json_with_projection(project, projection))
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    (hooks.progress)("Launching Cycles renderer (Blender headless, GPU)…".into());
+    let mut cmd = std::process::Command::new(&blender);
+    cmd.arg("--background")
+        .arg("--factory-startup")
+        .arg("--python")
+        .arg(&script)
+        .arg("--")
+        .arg("--spec")
+        .arg(&spec_path)
+        .arg("--out")
+        .arg(&out_dir)
+        .arg("--fonts")
+        .arg(&fonts)
+        .arg("--hdri")
+        .arg(&hdri)
+        .arg("--comps")
+        .arg(&comps)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("failed to start Blender: {e}"))?;
+    (hooks.on_started)(child.id());
+    let stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+
+    if (hooks.cancelled)() {
+        kill_and_reap(&mut child);
+        let _ = err_thread.join();
+        (hooks.on_finished)();
+        return Err("Cancelled".into());
+    }
+
+    let reader = BufReader::new(stdout);
+    let mut last_lines: Vec<String> = Vec::new();
+    let mut cancelled_in_loop = false;
+    for line in reader.lines() {
+        if (hooks.cancelled)() {
+            kill_and_reap(&mut child);
+            cancelled_in_loop = true;
+            break;
+        }
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        if let Some(p) = line.strip_prefix("PF_PROGRESS ") {
+            (hooks.progress)(p.to_string());
+        } else if line.starts_with("PF_ERROR") {
+            last_lines.push(line);
+        } else if line.trim().is_empty() {
+            continue;
+        } else if last_lines.len() < 400 {
+            last_lines.push(line);
+        }
+    }
+    if cancelled_in_loop {
+        let _ = err_thread.join();
+        (hooks.on_finished)();
+        return Err("Cancelled".into());
+    }
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => {
+            (hooks.on_finished)();
+            return Err(e.to_string());
+        }
+    };
+    (hooks.on_finished)();
+    let stderr_text = err_thread.join().unwrap_or_default();
+    if (hooks.cancelled)() {
+        return Err("Cancelled".into());
+    }
+    if !status.success() {
+        let tail = format!("{}\n{}", last_lines.join("\n"), stderr_text);
+        let tail: String = tail.chars().rev().take(3000).collect::<String>().chars().rev().collect();
+        return Err(format!("Cycles bake failed:\n{}", tail));
+    }
+
+    let ids = part_ids(project);
+    let mut files: Vec<String> = vec!["faceplate.png".into(), "pedal-hero.png".into()];
+    let mut json_parts = Vec::new();
+    let ppm = px_per_mm(project.enclosure.w, project.enclosure.d);
+    for (idx, part) in project.parts.iter().enumerate() {
+        let id = &ids[idx];
+        match part.kind {
+            PartKind::Knob => {
+                let frames_dir = out_dir.join("frames").join(id);
+                let strip_path = out_dir.join("sprites").join(format!("{}.png", id));
+                (hooks.progress)(format!("Assembling filmstrip {} (101 frames)…", part.name));
+                assemble_knob_strip(&frames_dir, &strip_path)?;
+                let _ = fs::remove_dir_all(&frames_dir);
+                files.push(format!("sprites/{}.png", id));
+                let cam = asset_camera_projection(project, projection);
+                let (cx, cy, frame_f, bw) = sprite_metrics(part, project, &cam)
+                    .unwrap_or((part.x * ppm + 512.0, part.z * ppm + 375.0, 64.0, part.size * ppm));
+                let frame_logical = frame_f as usize;
+                json_parts.push(serde_json::json!({
+                    "id": id, "type": "knob", "name": part.name,
+                    "x": cx, "y": cy,
+                    "diameterUi": bw, "frame": frame_logical,
+                    "filmstrip": format!("sprites/{}.png", id), "frames": 101,
+                    "defaultValue": part.value,
+                    "component": part.component,
+                }));
+            }
+            PartKind::Toggle | PartKind::Led | PartKind::Footswitch => {
+                let cam = asset_camera_projection(project, projection);
+                let (cx, cy, frame_f, _) = sprite_metrics(part, project, &cam)
+                    .unwrap_or((part.x * ppm + 512.0, part.z * ppm + 375.0, 64.0, 0.0));
+                let frame_logical = frame_f as usize;
+                files.push(format!("sprites/{}-off.png", id));
+                files.push(format!("sprites/{}-on.png", id));
+                let t = match part.kind {
+                    PartKind::Toggle => "toggle",
+                    PartKind::Led => "led",
+                    _ => "footswitch",
+                };
+                json_parts.push(serde_json::json!({
+                    "id": id, "type": t, "name": part.name,
+                    "x": cx, "y": cy,
+                    "frame": frame_logical,
+                    "off": format!("sprites/{}-off.png", id), "on": format!("sprites/{}-on.png", id),
+                    "defaultOn": part.on,
+                }));
+            }
+            PartKind::Jack => {
+                let x = if part.side >= 0 { project.enclosure.w * 0.5 } else { -project.enclosure.w * 0.5 };
+                json_parts.push(serde_json::json!({
+                    "id": id, "type": "jack", "name": part.name,
+                    "x": (x * ppm + 512.0), "y": (part.z * ppm + 375.0),
+                    "side": if part.side >= 0 { "right" } else { "left" },
+                }));
+            }
+            PartKind::Asset => {
+                let bytes = crate::asset::decode_data_url(&part.asset_data)?;
+                let assets_dir = out_dir.join("assets");
+                fs::create_dir_all(&assets_dir).map_err(|e| e.to_string())?;
+                let rel = format!("assets/{}.png", id);
+                fs::write(out_dir.join(&rel), &bytes).map_err(|e| e.to_string())?;
+                files.push(rel.clone());
+                let w_px = part.size * part.asset_aspect.max(0.05) * ppm;
+                let h_px = part.size * ppm;
+                json_parts.push(serde_json::json!({
+                    "id": id, "type": "asset", "name": part.name,
+                    "x": (part.x * ppm + 512.0), "y": (part.z * ppm + 375.0),
+                    "width": w_px, "height": h_px, "rotation": part.rotation,
+                    "image": rel,
+                }));
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(out_dir.join("frames"));
+    let labels_json: Vec<serde_json::Value> = project
+        .labels
+        .iter()
+        .map(|l| serde_json::json!({ "text": l.text, "x": l.x, "z": l.z, "size": l.size, "rotation": l.rotation }))
+        .collect();
+    let layout = serde_json::json!({
+        "version": 3,
+        "name": project.name,
+        "renderer": "Cycles (Blender 4.5, GPU path tracing)",
+        "projection": projection.as_str(),
+        "canvas": { "width": 1024, "height": 750, "scale": 2 },
+        "enclosure": {
+            "preset": project.enclosure.preset,
+            "width": project.enclosure.w, "depth": project.enclosure.d, "height": project.enclosure.h,
+            "material": format!("{:?}", project.enclosure.material), "color": project.enclosure.color,
+        },
+        "assets": { "faceplate": "faceplate.png", "hero": "pedal-hero.png", "labels": null },
+        "parts": json_parts,
+        "labels": labels_json,
+        "lights": lights_json(project),
+    });
+    fs::write(out_dir.join("pedal.json"), serde_json::to_string_pretty(&layout).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    files.push("pedal.json".into());
+    let _ = fs::remove_file(&spec_path);
+
+    let zip_path = out_dir.join(format!("{}-assets.zip", slug(&project.name)));
+    {
+        let file = File::create(&zip_path).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for f in &files {
+            let data = fs::read(out_dir.join(f)).map_err(|e| e.to_string())?;
+            zip.start_file(format!("{}/{}", slug(&project.name), f), opts).map_err(|e| e.to_string())?;
+            zip.write_all(&data).map_err(|e| e.to_string())?;
+        }
+        zip.finish().map_err(|e| e.to_string())?;
+    }
+    let summary = format!("{} parts · {} files · Cycles path traced", project.parts.len(), files.len());
+    (hooks.progress)(format!("Done — {}", out_dir.display()));
+    Ok(CyclesResult { out_dir, summary, zip_path })
+}
+
+/// Bakes the assets with automatic Blender discovery and no cancellation (CLI path).
+pub fn bake_cycles(
+    project: &Project,
+    out_root: &Path,
+    progress: &mut dyn FnMut(String),
+) -> Result<CyclesResult, String> {
+    bake_cycles_with_projection(
+        project,
+        out_root,
+        crate::settings::RenderProjection::Perspective,
+        progress,
+    )
+}
+
+/// Like `bake_cycles`, with an explicit camera projection.
+pub fn bake_cycles_with_projection(
+    project: &Project,
+    out_root: &Path,
+    projection: crate::settings::RenderProjection,
+    progress: &mut dyn FnMut(String),
+) -> Result<CyclesResult, String> {
+    let blender = find_blender().ok_or_else(|| {
+        "Blender not found. Install Blender (its Cycles renderer is used for final renders) or set PEDAL_FORGE_BLENDER.".to_string()
+    })?;
+    let never = || false;
+    let mut noop_started = |_pid: u32| {};
+    let mut noop_finished = || {};
+    let hooks = BakeHooks {
+        blender,
+        projection,
+        progress,
+        cancelled: &never,
+        on_started: &mut noop_started,
+        on_finished: &mut noop_finished,
+    };
+    bake_cycles_with(project, out_root, hooks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::default_project;
+
+    #[test]
+    fn resource_dir_contains_bake_script() {
+        let dir = resource_dir();
+        assert!(dir.join("blender").join("bake_pedal.py").exists(), "resource dir was {}", dir.display());
+    }
+
+    #[test]
+    fn find_blender_with_prefers_existing_override() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(find_blender_with(Some(&exe)), Some(exe.clone()));
+        // A non-existent override falls through to normal discovery without panicking.
+        let missing = Path::new("/definitely/not/a/real/blender-binary-xyz");
+        let _ = find_blender_with(Some(missing));
+    }
+
+    #[test]
+    fn set_resource_dir_rejects_dirs_without_script() {
+        // Must not override the valid discovered resource dir.
+        set_resource_dir(PathBuf::from("/tmp"));
+        let dir = resource_dir();
+        assert!(dir.join("blender").join("bake_pedal.py").exists());
+    }
+
+    #[test]
+    fn preflight_reports_missing_blender_clearly() {
+        // Either real discovery finds a Blender (then preflight succeeds) or the
+        // error carries a clear human-readable message.
+        let missing = Path::new("/definitely/not/a/real/blender-binary-xyz");
+        match preflight(Some(missing)) {
+            Ok(path) => assert!(path.exists()),
+            Err(e) => assert!(e.contains("Blender not found") || e.contains("Missing"), "unexpected error: {e}"),
+        }
+    }
+
+    #[test]
+    fn spec_has_angled_sprite_windows() {
+        let p = default_project();
+        let spec = spec_json(&p);
+        let parts = spec["parts"].as_array().unwrap();
+        let knob = parts.iter().find(|x| x["kind"] == "Knob").unwrap();
+        let fs = parts.iter().find(|x| x["kind"] == "Footswitch").unwrap();
+        // Footswitch sits lower on screen than the knobs in the angled camera.
+        assert!(fs["sprite_y"].as_f64().unwrap() > knob["sprite_y"].as_f64().unwrap() + 100.0);
+        // Every dynamic part carries a projected centre and square frame window.
+        for kind in ["Knob", "Toggle", "Led", "Footswitch"] {
+            let part = parts.iter().find(|x| x["kind"] == kind).unwrap();
+            let frame = part["frame_logical"].as_f64().unwrap();
+            assert!((24.0..=420.0).contains(&frame), "{kind} frame {frame}");
+            assert_eq!(frame % 2.0, 0.0);
+            assert!(part["sprite_x"].as_f64().unwrap().is_finite());
+            assert!(part["sprite_y"].as_f64().unwrap().is_finite());
+        }
+        // Camera used for the assets matches the preview camera orientation.
+        let cam = asset_camera(&p);
+        assert!(!cam.top);
+        assert!((cam.fwd[1] + 72.0_f32.to_radians().sin()).abs() < 0.2);
+    }
+
+    #[test]
+    fn orthographic_spec_uses_the_ortho_camera_and_sprite_windows() {
+        use crate::settings::RenderProjection;
+        let p = default_project();
+        let persp = spec_json(&p);
+        assert_eq!(persp["projection"], "perspective");
+        let ortho = spec_json_with_projection(&p, RenderProjection::Orthographic);
+        assert_eq!(ortho["projection"], "orthographic");
+
+        let cam = asset_camera_projection(&p, RenderProjection::Orthographic);
+        assert!(cam.ortho);
+        assert!(cam.ortho_half_w > cam.ortho_half_h);
+
+        let find = |spec: &serde_json::Value, kind: &str| {
+            spec["parts"].as_array().unwrap().iter().find(|x| x["kind"] == kind).unwrap().clone()
+        };
+        let knob_o = find(&ortho, "Knob");
+        let knob_p = find(&persp, "Knob");
+        // Orthographic framing is different from perspective, but still valid.
+        let frame = knob_o["frame_logical"].as_f64().unwrap();
+        assert!((24.0..=420.0).contains(&frame));
+        assert_eq!(frame % 2.0, 0.0);
+        assert!(knob_o["sprite_x"].as_f64().unwrap().is_finite());
+        assert!(knob_o["sprite_y"].as_f64().unwrap().is_finite());
+        assert!(
+            knob_o["sprite_y"].as_f64().unwrap() != knob_p["sprite_y"].as_f64().unwrap()
+                || knob_o["frame_logical"].as_f64().unwrap() != knob_p["frame_logical"].as_f64().unwrap()
+        );
+    }
+
+    #[test]
+    fn slug_and_part_ids_are_stable() {
+        let p = default_project();
+        let ids = part_ids(&p);
+        assert_eq!(ids.len(), p.parts.len());
+        assert_eq!(ids[0], "drive");
+        assert_eq!(ids[3], "status-led");
+        assert_eq!(ids[6], "jack-in");
+        assert_eq!(ids[7], "jack-out");
+        let spec = spec_json(&p);
+        assert_eq!(spec["parts"].as_array().unwrap().len(), p.parts.len());
+        assert_eq!(spec["enclosure"]["w"], 60.5);
+    }
+
+    #[test]
+    fn hidden_layers_are_omitted_from_the_cycles_spec() {
+        let mut p = default_project();
+        p.parts[0].visible = false;
+        if let crate::model::LayerNode::Group { group } = &mut p.layers[1] {
+            group.visible = false;
+        }
+        let spec = spec_json(&p);
+        assert_eq!(spec["parts"].as_array().unwrap().len(), p.parts.len() - 1);
+        assert!(spec["labels"].as_array().unwrap().is_empty());
+    }
+}
+
