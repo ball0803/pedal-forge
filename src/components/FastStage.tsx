@@ -11,7 +11,6 @@ import { ipc } from "@/lib/ipc";
 import { commandHint, runCommand } from "@/lib/commands";
 import {
   clamp,
-  partOverlay,
   rgbCss,
   toErrorMessage,
   topPpm,
@@ -22,6 +21,14 @@ import {
   partCenterX,
   partScale,
 } from "@/lib/partGeometry";
+import {
+  applyPartPatch,
+  partPatchChanges,
+  partResizePatch,
+  partSelectionTopCorners,
+  snapPartRotation,
+  withClampedPosition,
+} from "@/lib/partTransform";
 import {
   componentDef,
   sliderGrooveHalfExtents,
@@ -60,12 +67,17 @@ import {
   type LightPatch,
   type Part,
   type PartKind,
+  type PartPatch,
   type PreviewFrame,
   type Project,
   type Rgb,
 } from "@/lib/types";
 import { useAppStore } from "@/state/store";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
+import {
+  PartSelectionOverlay,
+  type SelectionBox,
+} from "./PartSelectionOverlay";
 import { SelectionMarquee, type MarqueeBox } from "./SelectionMarquee";
 import { SnapGuides } from "./SnapGuides";
 import { IconButton } from "./ui";
@@ -132,14 +144,31 @@ function pickFast(
     const s = partScale(part);
     const dx = wx - px;
     const dz = wz - part.z;
+    const rotationRad = ((part.rotation ?? 0) * Math.PI) / 180;
+    const cosR = Math.cos(rotationRad);
+    const sinR = Math.sin(rotationRad);
+    const lx = dx * cosR + dz * sinR;
+    const lz = -dx * sinR + dz * cosR;
     if (part.kind === "Slider") {
       const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
       const halfW = ext.hx + 2;
       const halfL = ext.hz + 2;
-      if (Math.abs(dx) > halfW || Math.abs(dz) > halfL) {
+      if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
         continue;
       }
-      const score = Math.max(Math.abs(dx) / halfW, Math.abs(dz) / halfL);
+      const score = Math.max(Math.abs(lx) / halfW, Math.abs(lz) / halfL);
+      if (!best || score < best.distance) {
+        best = { id: part.id, distance: score };
+      }
+      continue;
+    }
+    if (part.kind === "Asset") {
+      const halfW = (part.size * Math.max(0.05, part.asset_aspect ?? 1)) * 0.5 + 2;
+      const halfL = part.size * 0.5 + 2;
+      if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
+        continue;
+      }
+      const score = Math.max(Math.abs(lx) / halfW, Math.abs(lz) / halfL);
       if (!best || score < best.distance) {
         best = { id: part.id, distance: score };
       }
@@ -154,16 +183,13 @@ function pickFast(
         radius = 14 * s;
         break;
       case "Jack":
-        radius = 12;
+        radius = 12 * s;
         break;
       case "Toggle":
         radius = 8 * s;
         break;
       case "Led":
         radius = 8;
-        break;
-      case "Asset":
-        radius = Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5 + 2;
         break;
     }
     const r = Math.max(radius, 6);
@@ -373,6 +399,17 @@ interface FastLightDragInfo {
   startPitch: number;
 }
 
+interface FastTransformDragInfo {
+  id: number;
+  mode: "resize" | "rotate";
+  pointerId: number;
+  corner: number;
+  startPart: Part;
+  startCenter: { x: number; z: number };
+  startDistance: number;
+  startAngle: number;
+}
+
 function topPointProjector(ppm: number): PointProjector {
   return (point) => ({
     x: LOGICAL_WIDTH / 2 + point[0] * ppm,
@@ -393,6 +430,8 @@ export function FastStage() {
   const dragRef = useRef<FastDragInfo | null>(null);
   const lightDragRef = useRef<FastLightDragInfo | null>(null);
   const marqueeDragRef = useRef<FastMarqueeDragInfo | null>(null);
+  const transformDragRef = useRef<FastTransformDragInfo | null>(null);
+  const latestTransformPatchRef = useRef<{ id: number; patch: PartPatch } | null>(null);
   const pendingLightRef = useRef<{ id: number; patch: LightPatch } | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<PendingMove | null>(null);
@@ -403,6 +442,10 @@ export function FastStage() {
   const [fitW, setFitW] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState<DragPosition | null>(null);
+  const [transformOverride, setTransformOverride] = useState<{
+    id: number;
+    patch: PartPatch;
+  } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [pendingCommit, setPendingCommit] = useState<DragPosition | null>(null);
@@ -429,6 +472,11 @@ export function FastStage() {
       if (lightDrag) {
         lightDragRef.current = null;
         releasePointerCapture(frameRef.current, lightDrag.pointerId);
+      }
+      const transformDrag = transformDragRef.current;
+      if (transformDrag) {
+        transformDragRef.current = null;
+        releasePointerCapture(frameRef.current, transformDrag.pointerId);
       }
       const marqueeDrag = marqueeDragRef.current;
       if (marqueeDrag) {
@@ -610,6 +658,60 @@ export function FastStage() {
       });
   };
 
+  const beginPartTransform = (
+    event: ReactPointerEvent<Element>,
+    id: number,
+    mode: "resize" | "rotate",
+    corner = 0,
+  ): void => {
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    if (!frame || !current) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const part = current.parts.find((candidate) => candidate.id === id);
+    if (!part) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    if (flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
+      return;
+    }
+    try {
+      frame.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const ppm = topPpm(current.enclosure);
+    const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+    const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+    const cx = part.kind === "Jack" ? partCenterX(part, current.enclosure) : part.x;
+    const cz = part.z;
+    const dx = worldX - cx;
+    const dz = worldZ - cz;
+    useAppStore.getState().select({ kind: "part", id });
+    transformDragRef.current = {
+      id,
+      mode,
+      pointerId: event.pointerId,
+      corner,
+      startPart: part,
+      startCenter: { x: cx, z: cz },
+      startDistance: Math.max(Math.hypot(dx, dz), 1e-3),
+      startAngle: Math.atan2(dz, dx),
+    };
+    latestTransformPatchRef.current = null;
+    setTransformOverride(null);
+    setGuides([]);
+    setDragging(true);
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) {
       return;
@@ -726,6 +828,51 @@ export function FastStage() {
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const transformDrag = transformDragRef.current;
+    if (transformDrag && transformDrag.pointerId === event.pointerId) {
+      const frame = frameRef.current;
+      const current = useAppStore.getState().project;
+      if (!frame || !current) {
+        return;
+      }
+      const rect = frame.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      const ppm = topPpm(current.enclosure);
+      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+      const part = transformDrag.startPart;
+      let patch: PartPatch;
+      if (transformDrag.mode === "rotate") {
+        const angle = Math.atan2(
+          worldZ - transformDrag.startCenter.z,
+          worldX - transformDrag.startCenter.x,
+        );
+        let deltaDeg = ((angle - transformDrag.startAngle) * 180) / Math.PI;
+        deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
+        const snap = useAppStore.getState().snapEnabled && !event.altKey;
+        patch = {
+          rotation: snapPartRotation((part.rotation ?? 0) + deltaDeg, snap),
+        };
+      } else {
+        const distance = Math.hypot(
+          worldX - transformDrag.startCenter.x,
+          worldZ - transformDrag.startCenter.z,
+        );
+        const factor = distance / transformDrag.startDistance;
+        patch = withClampedPosition(
+          part,
+          partResizePatch(part, factor),
+          current.enclosure,
+        );
+      }
+      latestTransformPatchRef.current = { id: transformDrag.id, patch };
+      setTransformOverride({ id: transformDrag.id, patch });
+      return;
+    }
     const marqueeDrag = marqueeDragRef.current;
     if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
       const frame = frameRef.current;
@@ -869,6 +1016,31 @@ export function FastStage() {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+    const transformDrag = transformDragRef.current;
+    if (transformDrag && transformDrag.pointerId === event.pointerId) {
+      transformDragRef.current = null;
+      releasePointerCapture(frameRef.current, event.pointerId);
+      setDragging(false);
+      const pending = latestTransformPatchRef.current;
+      latestTransformPatchRef.current = null;
+      if (pending && partPatchChanges(transformDrag.startPart, pending.patch)) {
+        const { id, patch } = pending;
+        setTransformOverride({ id, patch });
+        void useAppStore
+          .getState()
+          .dispatch({ type: "updatePart", id, patch })
+          .finally(() => {
+            if (mountedRef.current) {
+              setTransformOverride((current) =>
+                current && current.id === id ? null : current,
+              );
+            }
+          });
+      } else {
+        setTransformOverride(null);
+      }
+      return;
+    }
     const marqueeDrag = marqueeDragRef.current;
     if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
       marqueeDragRef.current = null;
@@ -995,6 +1167,19 @@ export function FastStage() {
     return { x: part.x, z: part.z };
   };
 
+  /** Applies optimistic move and transform patches for instant stage feedback. */
+  const viewPart = (part: Part): Part => {
+    const pos = positionOf(part);
+    let next = part;
+    if (pos.x !== part.x || pos.z !== part.z) {
+      next = { ...next, x: pos.x, z: pos.z };
+    }
+    if (transformOverride && transformOverride.id === part.id) {
+      next = applyPartPatch(next, transformOverride.patch);
+    }
+    return next;
+  };
+
   const faceW = enc.w * ppm;
   const faceH = enc.d * ppm;
   const faceX = FACE_CX - faceW / 2;
@@ -1032,16 +1217,17 @@ export function FastStage() {
   const layerFlags = effectiveLayerFlags(project);
   const partNodes: ReactNode[] = project.parts
     .filter((part) => !layerFlags.hiddenParts.has(part.id))
-    .map((part) => {
-    const pos = positionOf(part);
-    const xMm = part.kind === "Jack" ? partCenterX(part, enc) : pos.x;
-    const zMm = pos.z;
+    .map((rawPart) => {
+    const part = viewPart(rawPart);
+    const xMm = part.kind === "Jack" ? partCenterX(part, enc) : part.x;
+    const zMm = part.z;
     const px = FACE_CX + xMm * ppm;
     const py = FACE_CY + zMm * ppm;
     const color = rgbCss(part.color);
     const aux = rgbCss(part.aux_color);
     const finish = FINISH_FILL[part.finish];
 
+    const rendered = (() => {
     switch (part.kind) {
       case "Knob": {
         if (part.component === "grayhill-947705-017") {
@@ -1611,15 +1797,16 @@ export function FastStage() {
       }
       case "Jack": {
         const side = part.side < 0 ? -1 : 1;
+        const s = partScale(part);
         const wallX = FACE_CX + (side * faceW) / 2;
         const layers = [
           { lxStart: 0, lxEnd: 0.75, halfHeight: 6.2 },
           { lxStart: 0.55, lxEnd: 2.05, halfHeight: 5.7 },
           { lxStart: 1.65, lxEnd: 3.38, halfHeight: 4.6 },
         ];
-        const strokeWidth = Math.max(0.75, ppm * 0.12);
-        const shadowEndX = wallX + side * 3.38 * ppm;
-        const shadowHeight = 2 * 6.2 * ppm;
+        const strokeWidth = Math.max(0.75, ppm * 0.12 * s);
+        const shadowEndX = wallX + side * 3.38 * s * ppm;
+        const shadowHeight = 2 * 6.2 * s * ppm;
         return (
           <g
             key={part.id}
@@ -1629,24 +1816,24 @@ export function FastStage() {
           >
             <rect
               x={Math.min(wallX, shadowEndX)}
-              y={py - 6.2 * ppm + 0.5 * ppm}
+              y={py - 6.2 * s * ppm + 0.5 * ppm}
               width={Math.abs(shadowEndX - wallX)}
               height={shadowHeight}
-              rx={Math.min(shadowHeight / 2, 1.6 * ppm)}
+              rx={Math.min(shadowHeight / 2, 1.6 * s * ppm)}
               fill="rgba(0,0,0,0.32)"
             />
             {layers.map((layer) => {
-              const x1 = wallX + side * layer.lxStart * ppm;
-              const x2 = wallX + side * layer.lxEnd * ppm;
-              const height = 2 * layer.halfHeight * ppm;
+              const x1 = wallX + side * layer.lxStart * s * ppm;
+              const x2 = wallX + side * layer.lxEnd * s * ppm;
+              const height = 2 * layer.halfHeight * s * ppm;
               return (
                 <rect
                   key={layer.lxStart}
                   x={Math.min(x1, x2)}
-                  y={py - layer.halfHeight * ppm}
+                  y={py - layer.halfHeight * s * ppm}
                   width={Math.abs(x2 - x1)}
                   height={height}
-                  rx={Math.min(height / 2, 1.6 * ppm)}
+                  rx={Math.min(height / 2, 1.6 * s * ppm)}
                   fill={finish}
                   stroke="rgba(0,0,0,0.5)"
                   strokeWidth={strokeWidth}
@@ -1654,10 +1841,10 @@ export function FastStage() {
               );
             })}
             <ellipse
-              cx={wallX + side * 2.35 * ppm}
-              cy={py - 2.1 * ppm}
-              rx={0.82 * ppm}
-              ry={0.42 * ppm}
+              cx={wallX + side * 2.35 * s * ppm}
+              cy={py - 2.1 * s * ppm}
+              rx={0.82 * s * ppm}
+              ry={0.42 * s * ppm}
               fill="rgba(255,255,255,0.22)"
             />
           </g>
@@ -1760,49 +1947,38 @@ export function FastStage() {
               width={w}
               height={h}
               preserveAspectRatio="none"
-              transform={`rotate(${part.rotation ?? 0} ${px} ${py})`}
             />
           </g>
         );
       }
     }
+    return null;
+    })();
+    if (rendered === null) {
+      return null;
+    }
+    const rotation = part.rotation ?? 0;
+    return rotation !== 0 ? (
+      <g key={rawPart.id} transform={`rotate(${rotation} ${px} ${py})`}>
+        {rendered}
+      </g>
+    ) : (
+      rendered
+    );
   });
 
-  const rings: {
-    id: number;
-    cx: number;
-    cy: number;
-    r: number;
-    rect?: { x: number; y: number; width: number; height: number; rx: number };
-  }[] = [];
+  const selectionBoxes: SelectionBox[] = [];
   for (const id of selectionPartIds(selection)) {
-    const part = project.parts.find((candidate) => candidate.id === id);
-    if (!part || layerFlags.hiddenParts.has(part.id)) {
+    const rawPart = project.parts.find((candidate) => candidate.id === id);
+    if (!rawPart || layerFlags.hiddenParts.has(rawPart.id)) {
       continue;
     }
-    const pos = positionOf(part);
-    if (part.kind === "Slider") {
-      const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
-      const cx = FACE_CX + pos.x * ppm;
-      const cy = FACE_CY + pos.z * ppm;
-      const w = ext.hx * 2 * ppm;
-      const h = ext.hz * 2 * ppm;
-      rings.push({
-        id: part.id,
-        cx,
-        cy,
-        r: 0,
-        rect: { x: cx - w / 2, y: cy - h / 2, width: w, height: h, rx: Math.min(1.8 * ppm, w * 0.25) },
-      });
-      continue;
-    }
-    const overlay = partOverlay({ ...part, x: pos.x, z: pos.z }, enc, ppm);
-    rings.push({
-      id: part.id,
-      cx: overlay.u * LOGICAL_WIDTH,
-      cy: overlay.v * LOGICAL_HEIGHT,
-      r: overlay.r_rel * LOGICAL_WIDTH,
-    });
+    const part = viewPart(rawPart);
+    const corners = partSelectionTopCorners(part, enc, part.x, part.z).map((point) => ({
+      x: FACE_CX + point.x * ppm,
+      y: FACE_CY + point.z * ppm,
+    }));
+    selectionBoxes.push({ id: rawPart.id, corners });
   }
 
   const visibleLabels = labelsInDrawOrder(project)
@@ -1950,51 +2126,15 @@ export function FastStage() {
 
             {partNodes}
 
-            {rings.map((ring) =>
-              ring.rect ? (
-                <g key={ring.id}>
-                  <rect
-                    x={ring.rect.x}
-                    y={ring.rect.y}
-                    width={ring.rect.width}
-                    height={ring.rect.height}
-                    rx={ring.rect.rx}
-                    fill="none"
-                    stroke="#0b0e13"
-                    strokeWidth={4}
-                  />
-                  <rect
-                    x={ring.rect.x}
-                    y={ring.rect.y}
-                    width={ring.rect.width}
-                    height={ring.rect.height}
-                    rx={ring.rect.rx}
-                    fill="none"
-                    stroke="#f4f7fb"
-                    strokeWidth={1.75}
-                  />
-                </g>
-              ) : (
-                <g key={ring.id}>
-                  <circle
-                    cx={ring.cx}
-                    cy={ring.cy}
-                    r={ring.r}
-                    fill="none"
-                    stroke="#0b0e13"
-                    strokeWidth={4}
-                  />
-                  <circle
-                    cx={ring.cx}
-                    cy={ring.cy}
-                    r={ring.r}
-                    fill="none"
-                    stroke="#f4f7fb"
-                    strokeWidth={1.75}
-                  />
-                </g>
-              ),
-            )}
+            <PartSelectionOverlay
+              boxes={selectionBoxes}
+              onCornerPointerDown={(event, id, corner) =>
+                beginPartTransform(event, id, "resize", corner)
+              }
+              onRotatePointerDown={(event, id) =>
+                beginPartTransform(event, id, "rotate")
+              }
+            />
 
             {fastLights.map((light: Light) => (
               <LightGizmo

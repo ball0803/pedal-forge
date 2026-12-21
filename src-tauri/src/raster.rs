@@ -1382,6 +1382,57 @@ fn preview_lights(project: &Project, flags: &crate::layers::LayerFlags) -> Vec<P
         .collect()
 }
 
+/// Rotates a range of triangles around the vertical axis through (cx, cz).
+/// Positive degrees match the clockwise top-view rotation used by the UI.
+fn rotate_tris_y(tris: &mut [Tri], cx: f32, cz: f32, theta: f32) {
+    let (s, c) = theta.sin_cos();
+    for tri in tris {
+        for point in tri.p.iter_mut() {
+            let dx = point[0] - cx;
+            let dz = point[2] - cz;
+            point[0] = cx + dx * c - dz * s;
+            point[2] = cz + dx * s + dz * c;
+        }
+        for normal in tri.n.iter_mut() {
+            let dx = normal[0];
+            let dz = normal[2];
+            normal[0] = dx * c - dz * s;
+            normal[2] = dx * s + dz * c;
+        }
+    }
+}
+
+/// Rotates a range of triangles around the X axis through (cy, cz) in the
+/// Y/Z side-wall plane (used by side-mounted jacks).
+fn rotate_tris_x(tris: &mut [Tri], cy: f32, cz: f32, theta: f32) {
+    let (s, c) = theta.sin_cos();
+    for tri in tris {
+        for point in tri.p.iter_mut() {
+            let dy = point[1] - cy;
+            let dz = point[2] - cz;
+            point[1] = cy + dz * s + dy * c;
+            point[2] = cz + dz * c - dy * s;
+        }
+        for normal in tri.n.iter_mut() {
+            let dy = normal[1];
+            let dz = normal[2];
+            normal[1] = dz * s + dy * c;
+            normal[2] = dz * c - dy * s;
+        }
+    }
+}
+
+/// Uniformly scales a range of triangles around a pivot (normals unchanged).
+fn scale_tris(tris: &mut [Tri], pivot: [f32; 3], s: f32) {
+    for tri in tris {
+        for point in tri.p.iter_mut() {
+            for axis in 0..3 {
+                point[axis] = pivot[axis] + (point[axis] - pivot[axis]) * s;
+            }
+        }
+    }
+}
+
 pub fn build_scene(project: &Project) -> Scene {
     let mut scene = Scene::new();
     let flags = crate::layers::effective_flags(project);
@@ -1392,23 +1443,48 @@ pub fn build_scene(project: &Project) -> Scene {
         if flags.hidden_parts.contains(&p.id) {
             continue;
         }
-        if !p.component.is_empty() && components::component_def(&p.component).is_some() {
+        let start = scene.tris.len();
+        let is_component = !p.component.is_empty() && components::component_def(&p.component).is_some();
+        if is_component {
             build_component(&mut scene, p, top);
-            continue;
+        } else {
+            match p.kind {
+                PartKind::Knob => build_knob(&mut scene, p, top),
+                PartKind::Toggle => build_toggle(&mut scene, p, top),
+                PartKind::Led => build_led(&mut scene, p, top),
+                PartKind::Footswitch => build_footswitch(&mut scene, p, top),
+                PartKind::Jack => build_jack(&mut scene, p, project),
+                // Asset symbols are drawn by the interface overlay in the preview and
+                // baked into the plates by Cycles. Slider components always take the
+                // CAD component path above.
+                PartKind::Asset | PartKind::Slider => {}
+            }
+            if p.kind == PartKind::Knob {
+                build_knob_ticks(&mut scene, p, top);
+            }
         }
-        match p.kind {
-            PartKind::Knob => build_knob(&mut scene, p, top),
-            PartKind::Toggle => build_toggle(&mut scene, p, top),
-            PartKind::Led => build_led(&mut scene, p, top),
-            PartKind::Footswitch => build_footswitch(&mut scene, p, top),
-            PartKind::Jack => build_jack(&mut scene, p, project),
-            // Asset symbols are drawn by the interface overlay in the preview and
-            // baked into the plates by Cycles. Slider components always take the
-            // CAD component path above.
-            PartKind::Asset | PartKind::Slider => {}
+        // Built-in toggles and jacks resize through `scale` the same way the
+        // Fast view does; component models scale inside `build_component`.
+        if !is_component {
+            let s = components::part_scale(p);
+            if (s - 1.0).abs() > 1e-6 && matches!(p.kind, PartKind::Toggle | PartKind::Jack) {
+                let pivot = if p.kind == PartKind::Jack {
+                    let side = if p.side < 0 { -1.0 } else { 1.0 };
+                    [side * project.enclosure.w * 0.5, project.enclosure.h * 0.55, p.z]
+                } else {
+                    [p.x, top, p.z]
+                };
+                scale_tris(&mut scene.tris[start..], pivot, s);
+            }
         }
-        if p.kind == PartKind::Knob {
-            build_knob_ticks(&mut scene, p, top);
+        let rotation = p.rotation.to_radians();
+        if rotation.abs() > 1e-6 {
+            if p.kind == PartKind::Jack {
+                let cy = project.enclosure.h * 0.55;
+                rotate_tris_x(&mut scene.tris[start..], cy, p.z, rotation);
+            } else {
+                rotate_tris_y(&mut scene.tris[start..], p.x, p.z, rotation);
+            }
         }
     }
     scene
@@ -2217,6 +2293,25 @@ mod tests {
         let (bottom_px, _, _) = render_ex_orbit(&p, 128, 94, true, 0.0, -90.0, false);
         assert_eq!(bottom_px.len(), 128 * 94 * 4);
         assert!(bottom_px.iter().any(|&v| v != 0));
+    }
+
+    #[test]
+    fn part_rotation_rotates_built_geometry() {
+        let base = default_project();
+        let original = build_scene(&base);
+        let mut rotated_project = base.clone();
+        let part = rotated_project
+            .parts
+            .iter_mut()
+            .find(|p| !matches!(p.kind, PartKind::Jack))
+            .expect("default project has a top-face part");
+        part.rotation = 90.0;
+        let rotated = build_scene(&rotated_project);
+        assert_eq!(original.tris.len(), rotated.tris.len());
+        let changed = original.tris.iter().zip(&rotated.tris).any(|(a, b)| {
+            (0..3).any(|i| (a.p[i][0] - b.p[i][0]).abs() > 0.05 || (a.p[i][2] - b.p[i][2]).abs() > 0.05)
+        });
+        assert!(changed, "rotating a part should rotate its preview triangles");
     }
 
     #[test]

@@ -558,17 +558,6 @@ function PartInspector({ part }: { part: Part }) {
               coalesceKey={`part:${id}:size`}
               build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
             />
-            <LabeledNumber
-              label="Rotation"
-              value={part.rotation}
-              onCommit={(rotation) => update({ rotation }, `part:${id}:rotation`)}
-              min={-360}
-              max={360}
-              step={1}
-              decimals={1}
-              suffix="°"
-              ariaLabel="Asset rotation"
-            />
           </>
         )}
 
@@ -656,6 +645,18 @@ function PartInspector({ part }: { part: Part }) {
             <Switch label="Pressed" checked={part.on} onChange={(on) => update({ on })} />
           </>
         )}
+
+        <LabeledNumber
+          label="Rotation"
+          value={part.rotation}
+          onCommit={(rotation) => update({ rotation: ((rotation + 180) % 360 + 360) % 360 - 180 }, `part:${id}:rotation`)}
+          min={-180}
+          max={180}
+          step={15}
+          decimals={1}
+          suffix="°"
+          ariaLabel="Part rotation"
+        />
 
         {(part.kind === "Knob" ||
           part.kind === "Toggle" ||

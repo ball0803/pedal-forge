@@ -210,4 +210,19 @@ describe("CanvasStage 3D preview pointer controls", () => {
 
     expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
   });
+
+  it("draws a dashed perspective selection rectangle with handles instead of a circle", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    useAppStore.setState({ selection: { kind: "part", id: 1 } });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+
+    expect(view.container.querySelectorAll("circle.stage-ring-line")).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-part-selection-id]")).toHaveLength(1);
+    expect(
+      view.container.querySelector("polygon.part-selection-line")?.getAttribute("stroke-dasharray"),
+    ).toBe("10 6");
+    expect(view.container.querySelectorAll("[data-resize-handle]")).toHaveLength(4);
+    expect(view.container.querySelectorAll("[data-rotate-handle]")).toHaveLength(1);
+  });
 });

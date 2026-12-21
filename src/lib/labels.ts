@@ -243,7 +243,7 @@ export const WRAP_ROTATION_OPTIONS: readonly { value: number; label: string }[] 
 /* Canvas hints ----------------------------------------------------------- */
 
 export const CANVAS_HINT_3D =
-  "Drag a part · drag to box-select · right-drag to orbit · click axes to snap";
+  "Drag a part · corners resize · top handle rotates (15° snap) · right-drag to orbit · click axes to snap";
 export const STAGE_RESET_VIEW = "Reset view";
 export const STAGE_RESET_VIEW_HINT = "Return the 3D preview to the default angled view";
 export const STAGE_ORTHO = "Ortho";
@@ -252,7 +252,7 @@ export const CANVAS_RENDERING = "Rendering preview…";
 export const CANVAS_HINT_FAST_IDLE =
   "Drag a part to move · drag background to box-select · instant, no prerender";
 export const CANVAS_HINT_FAST_SELECTED =
-  "Drag to move · drag background to box-select · Arrows nudge · Del remove · Esc deselect";
+  "Drag to move · corners resize · top handle rotates (15° snap) · Arrows nudge · Del remove · Esc deselect";
 export const CANVAS_FAST_LABEL = "Pedal fast layout — drag parts to move";
 export const STAGE_FAST_LIVE = "Live";
 export const STAGE_FAST_LIVE_HINT = "Fast SVG layout — no rasterizer prerender";

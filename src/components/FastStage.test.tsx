@@ -141,16 +141,25 @@ beforeEach(() => {
   mocked.renderPreview.mockReset();
   mocked.applyAction
     .mockReset()
-    .mockImplementation(async (project, action) =>
-      action.type === "movePart"
-        ? {
-            ...project,
-            parts: project.parts.map((part) =>
-              part.id === action.id ? { ...part, x: action.x, z: action.z } : part,
-            ),
-          }
-        : project,
-    );
+    .mockImplementation(async (project, action) => {
+      if (action.type === "movePart") {
+        return {
+          ...project,
+          parts: project.parts.map((part) =>
+            part.id === action.id ? { ...part, x: action.x, z: action.z } : part,
+          ),
+        };
+      }
+      if (action.type === "updatePart") {
+        return {
+          ...project,
+          parts: project.parts.map((part) =>
+            part.id === action.id ? { ...part, ...action.patch } : part,
+          ),
+        };
+      }
+      return project;
+    });
 });
 
 afterEach(() => {
@@ -414,6 +423,97 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...point });
 
       expect(useAppStore.getState().selection).toEqual({ kind: "enclosure" });
+    });
+  });
+
+  describe("selection frames and transforms", () => {
+    const rect = {
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      toJSON: () => ({}),
+    } as DOMRect;
+
+    function client(worldX: number, worldZ: number): { clientX: number; clientY: number } {
+      const ppm = topPpm(makeProject().enclosure);
+      return {
+        clientX: rect.left + (0.5 + (worldX * ppm) / LOGICAL_WIDTH) * rect.width,
+        clientY: rect.top + (0.5 + (worldZ * ppm) / LOGICAL_HEIGHT) * rect.height,
+      };
+    }
+
+    function frameOf(view: ReturnType<typeof render>): HTMLElement {
+      return view.container.querySelector(".stage-frame") as HTMLElement;
+    }
+
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
+    });
+
+    it("draws a dashed rectangle with corner and rotate handles for every selected part", () => {
+      useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
+      const view = render(<FastStage />);
+
+      expect(view.container.querySelectorAll("[data-part-selection-id]")).toHaveLength(2);
+      expect(view.container.querySelectorAll("polygon.part-selection-line")).toHaveLength(2);
+      expect(
+        view.container.querySelector("polygon.part-selection-line")?.getAttribute("stroke-dasharray"),
+      ).toBe("10 6");
+      expect(view.container.querySelectorAll("[data-resize-handle]")).toHaveLength(8);
+      expect(view.container.querySelectorAll("[data-rotate-handle]")).toHaveLength(2);
+    });
+
+    it("resizes a part by dragging a selection corner", async () => {
+      useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const handle = view.container.querySelector(
+        '[data-resize-part="1"][data-resize-handle="2"]',
+      ) as SVGGElement;
+
+      // Corner is 11 mm from the knob centre (radius 9 + 2 mm padding).
+      fireEvent.pointerDown(handle, { pointerId: 1, button: 0, ...client(11, 11) });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...client(16.5, 16.5) });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...client(16.5, 16.5) });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updatePart", id: 1 });
+      if (action?.type === "updatePart") {
+        expect(action.patch.size).toBeCloseTo(27, 1);
+      }
+    });
+
+    it("rotates a part with the handle and snaps to common angles", async () => {
+      useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const handle = view.container.querySelector(
+        '[data-rotate-handle="1"]',
+      ) as SVGGElement;
+
+      fireEvent.pointerDown(handle, { pointerId: 1, button: 0, ...client(10, 0) });
+      const radians = (40 * Math.PI) / 180;
+      fireEvent.pointerMove(frame, {
+        pointerId: 1,
+        ...client(10 * Math.cos(radians), 10 * Math.sin(radians)),
+      });
+      fireEvent.pointerUp(frame, {
+        pointerId: 1,
+        ...client(10 * Math.cos(radians), 10 * Math.sin(radians)),
+      });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updatePart", id: 1 });
+      if (action?.type === "updatePart") {
+        expect(action.patch.rotation).toBe(45);
+      }
     });
   });
 

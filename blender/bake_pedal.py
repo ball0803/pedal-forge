@@ -1090,6 +1090,18 @@ def build_scene(spec, fonts_dir, comps_dir=""):
         ob.data.materials.append(m)
         labels_objs.append(ob)
 
+    def apply_part_root(root, p, kind, scale_root=False):
+        rot = math.radians(p.get("rotation", 0.0))
+        if kind == "Jack":
+            side = 1 if p.get("side", 1) >= 0 else -1
+            mirror = 0.0 if side > 0 else math.pi
+            root.rotation_euler = (rot, 0.0, mirror)
+        else:
+            root.rotation_euler = (0.0, 0.0, -rot)
+        if scale_root:
+            s = max(0.5, min(2.0, p.get("scale", 1.0)))
+            root.scale = (s, s, s)
+
     for idx, p in enumerate(spec["parts"]):
         kind = p["kind"]
         if kind == "Knob":
@@ -1102,6 +1114,7 @@ def build_scene(spec, fonts_dir, comps_dir=""):
             continue
         if p.get("component"):
             root, data = build_component(p, top, comps_dir)
+            apply_part_root(root, p, kind)
             groups[idx] = [root] + data["objs"]
             if data.get("static_objs"):
                 enc_objs.extend(data["static_objs"])
@@ -1109,22 +1122,27 @@ def build_scene(spec, fonts_dir, comps_dir=""):
             continue
         if kind == "Knob":
             root, objs = build_knob(p, top)
+            apply_part_root(root, p, kind)
             groups[idx] = [root] + objs
             parts_meta.append({"kind": kind, "root": root})
         elif kind == "Toggle":
             root, data = build_toggle(p, top)
+            apply_part_root(root, p, kind, scale_root=True)
             groups[idx] = [root] + data["objs"]
             parts_meta.append({"kind": kind, "data": data})
         elif kind == "Footswitch":
             root, data = build_footswitch(p, top)
+            apply_part_root(root, p, kind)
             groups[idx] = [root] + data["objs"]
             parts_meta.append({"kind": kind, "data": data})
         elif kind == "Led":
             root, data = build_led(p, top)
+            apply_part_root(root, p, kind)
             groups[idx] = [root] + data["objs"]
             parts_meta.append({"kind": kind, "data": data})
         elif kind == "Jack":
             root, objs = build_jack(p, enc)
+            apply_part_root(root, p, kind, scale_root=True)
             groups[idx] = [root] + objs
             parts_meta.append({"kind": kind})
 

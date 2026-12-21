@@ -25,6 +25,13 @@ import {
 } from "@/lib/labels";
 import { AXIS_VIEWS, type AxisDir } from "@/lib/viewAxes";
 import { clampPartPosition } from "@/lib/partGeometry";
+import {
+  jackSelectionWorldCorners,
+  partResizePatch,
+  partSelectionTopCorners,
+  snapPartRotation,
+  withClampedPosition,
+} from "@/lib/partTransform";
 import { effectiveLayerFlags, selectionPartIds } from "@/lib/layers";
 import { snapPartMove, type SnapGuide } from "@/lib/snapping";
 import {
@@ -39,6 +46,7 @@ import {
   type LightPatch,
   type Part,
   type PartKind,
+  type PartPatch,
   type PreviewFrame,
   type PreviewMeta,
   type Project,
@@ -50,6 +58,10 @@ import { IconMinus, IconPlus, IconSpinner } from "./icons";
 import { AxisGizmo } from "./AxisGizmo";
 import { FastStage } from "./FastStage";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
+import {
+  PartSelectionOverlay,
+  type SelectionBox,
+} from "./PartSelectionOverlay";
 import { SelectionMarquee, type MarqueeBox } from "./SelectionMarquee";
 import { SnapGuides } from "./SnapGuides";
 
@@ -128,6 +140,19 @@ interface PendingLightPatch {
   patch: LightPatch;
 }
 
+interface RasterTransformDragInfo {
+  id: number;
+  mode: "resize" | "rotate";
+  pointerId: number;
+  corner: number;
+  startPart: Part;
+  plane: "top" | "side";
+  startCenter: { a: number; b: number };
+  startPoint: { a: number; b: number };
+  startDistance: number;
+  startAngle: number;
+}
+
 function releasePointerCapture(element: HTMLElement | null, pointerId: number): void {
   if (!element) {
     return;
@@ -195,13 +220,8 @@ function makePointProjector(cam: CameraMeta | null): PointProjector | null {
   };
 }
 
-/** Intersects the pointer ray with a horizontal plane (the enclosure top face). */
-function unprojectToTopPlane(
-  cam: CameraMeta,
-  u: number,
-  v: number,
-  planeY: number,
-): { x: number; z: number } | null {
+/** Builds the world-space pointer ray for a normalized preview coordinate. */
+function pointerRay(cam: CameraMeta, u: number, v: number): { origin: Vec3; dir: Vec3 } | null {
   let origin: Vec3 = cam.origin;
   let dir: Vec3;
   if (cam.orthographic) {
@@ -227,6 +247,21 @@ function unprojectToTopPlane(
       cam.fwd[2] + xs * cam.right[2] + ys * cam.up[2],
     ];
   }
+  return { origin, dir };
+}
+
+/** Intersects the pointer ray with a horizontal plane (the enclosure top face). */
+function unprojectToTopPlane(
+  cam: CameraMeta,
+  u: number,
+  v: number,
+  planeY: number,
+): { x: number; z: number } | null {
+  const ray = pointerRay(cam, u, v);
+  if (!ray) {
+    return null;
+  }
+  const { origin, dir } = ray;
   if (Math.abs(dir[1]) < 1e-6) {
     return null;
   }
@@ -235,6 +270,28 @@ function unprojectToTopPlane(
     return null;
   }
   return { x: origin[0] + dir[0] * t, z: origin[2] + dir[2] * t };
+}
+
+/** Intersects the pointer ray with a vertical side-wall plane (x = planeX). */
+function unprojectToSidePlane(
+  cam: CameraMeta,
+  u: number,
+  v: number,
+  planeX: number,
+): { y: number; z: number } | null {
+  const ray = pointerRay(cam, u, v);
+  if (!ray) {
+    return null;
+  }
+  const { origin, dir } = ray;
+  if (Math.abs(dir[0]) < 1e-6) {
+    return null;
+  }
+  const t = (planeX - origin[0]) / dir[0];
+  if (t <= 0) {
+    return null;
+  }
+  return { y: origin[1] + dir[1] * t, z: origin[2] + dir[2] * t };
 }
 
 /** World-space anchor and pick radius of a part, matching the core's hit testing. */
@@ -296,10 +353,13 @@ function pick3d(
       const halfL = ext.hz + 2;
       const dx = worldTop.x - part.x;
       const dz = worldTop.z - part.z;
-      if (Math.abs(dx) > halfW || Math.abs(dz) > halfL) {
+      const rot = ((part.rotation ?? 0) * Math.PI) / 180;
+      const lx = dx * Math.cos(rot) + dz * Math.sin(rot);
+      const lz = -dx * Math.sin(rot) + dz * Math.cos(rot);
+      if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
         continue;
       }
-      const score = Math.max(Math.abs(dx) / halfW, Math.abs(dz) / halfL);
+      const score = Math.max(Math.abs(lx) / halfW, Math.abs(lz) / halfL);
       if (!best || score < best.score) {
         best = { id: part.id, x: worldTop.x, z: worldTop.z, score };
       }
@@ -408,9 +468,11 @@ function RasterStage() {
   const lightDragRef = useRef<LightDragInfo | null>(null);
   const orbitDragRef = useRef<OrbitDragInfo | null>(null);
   const marqueeDragRef = useRef<MarqueeDragInfo | null>(null);
+  const transformDragRef = useRef<RasterTransformDragInfo | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<PendingMove | null>(null);
   const pendingLightRef = useRef<PendingLightPatch | null>(null);
+  const pendingTransformRef = useRef<{ id: number; patch: PartPatch } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -602,10 +664,13 @@ function RasterStage() {
     }
     pendingMoveRef.current = null;
     pendingLightRef.current = null;
+    pendingTransformRef.current = null;
     const drag = dragRef.current;
     dragRef.current = null;
     const lightDrag = lightDragRef.current;
     lightDragRef.current = null;
+    const transformDrag = transformDragRef.current;
+    transformDragRef.current = null;
     setDragging(false);
     setGuides([]);
     if (drag) {
@@ -614,6 +679,10 @@ function RasterStage() {
     }
     if (lightDrag) {
       releasePointerCapture(frameRef.current, lightDrag.pointerId);
+      void useAppStore.getState().endGesture();
+    }
+    if (transformDrag) {
+      releasePointerCapture(frameRef.current, transformDrag.pointerId);
       void useAppStore.getState().endGesture();
     }
     const orbit = orbitDragRef.current;
@@ -629,6 +698,79 @@ function RasterStage() {
       releasePointerCapture(frameRef.current, marqueeDrag.pointerId);
     }
   }, []);
+
+  const beginPartTransform = (
+    event: ReactPointerEvent<Element>,
+    id: number,
+    mode: "resize" | "rotate",
+    corner = 0,
+  ): void => {
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    const cam = metaRef.current?.camera ?? null;
+    if (!frame || !current || !cam) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const part = current.parts.find((candidate) => candidate.id === id);
+    if (!part) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    if (flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
+      return;
+    }
+    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    let plane: "top" | "side" = "top";
+    let center: { a: number; b: number };
+    let point: { a: number; b: number } | null;
+    if (part.kind === "Jack") {
+      const side = part.side < 0 ? -1 : 1;
+      const sideX = side * current.enclosure.w * 0.5;
+      const centerY = current.enclosure.h * 0.55;
+      const hit = unprojectToSidePlane(cam, u, v, sideX);
+      center = { a: part.z, b: centerY };
+      point = hit ? { a: hit.z, b: hit.y } : null;
+      plane = "side";
+    } else {
+      const hit = unprojectToTopPlane(cam, u, v, current.enclosure.h);
+      center = { a: part.x, b: part.z };
+      point = hit ? { a: hit.x, b: hit.z } : null;
+    }
+    if (!point) {
+      return;
+    }
+    event.preventDefault();
+    try {
+      frame.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    const store = useAppStore.getState();
+    store.select({ kind: "part", id });
+    const da = point.a - center.a;
+    const db = point.b - center.b;
+    transformDragRef.current = {
+      id,
+      mode,
+      pointerId: event.pointerId,
+      corner,
+      startPart: part,
+      plane,
+      startCenter: center,
+      startPoint: point,
+      startDistance: Math.max(Math.hypot(da, db), 1e-3),
+      startAngle: Math.atan2(db, da),
+    };
+    pendingTransformRef.current = null;
+    store.beginGesture();
+    setGuides([]);
+    setDragging(true);
+  };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 && event.button !== 2) {
@@ -782,6 +924,69 @@ function RasterStage() {
     if (rect.width <= 0 || rect.height <= 0) {
       return;
     }
+    const transformDrag = transformDragRef.current;
+    if (transformDrag && transformDrag.pointerId === event.pointerId) {
+      const cam = metaRef.current?.camera ?? null;
+      if (!cam) {
+        return;
+      }
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      const part = transformDrag.startPart;
+      let point: { a: number; b: number } | null;
+      if (transformDrag.plane === "side") {
+        const side = part.side < 0 ? -1 : 1;
+        const sideX = side * current.enclosure.w * 0.5;
+        const hit = unprojectToSidePlane(cam, u, v, sideX);
+        point = hit ? { a: hit.z, b: hit.y } : null;
+      } else {
+        const hit = unprojectToTopPlane(cam, u, v, current.enclosure.h);
+        point = hit ? { a: hit.x, b: hit.z } : null;
+      }
+      if (!point) {
+        return;
+      }
+      let patch: PartPatch;
+      if (transformDrag.mode === "rotate") {
+        const angle = Math.atan2(
+          point.b - transformDrag.startCenter.b,
+          point.a - transformDrag.startCenter.a,
+        );
+        let deltaDeg = ((angle - transformDrag.startAngle) * 180) / Math.PI;
+        deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
+        const snap = useAppStore.getState().snapEnabled && !event.altKey;
+        patch = {
+          rotation: snapPartRotation((part.rotation ?? 0) + deltaDeg, snap),
+        };
+      } else {
+        const distance = Math.hypot(
+          point.a - transformDrag.startCenter.a,
+          point.b - transformDrag.startCenter.b,
+        );
+        const factor = distance / transformDrag.startDistance;
+        patch = withClampedPosition(
+          part,
+          partResizePatch(part, factor),
+          current.enclosure,
+        );
+      }
+      pendingTransformRef.current = { id: transformDrag.id, patch };
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const pending = pendingTransformRef.current;
+        pendingTransformRef.current = null;
+        if (!pending) {
+          return;
+        }
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updatePart", id: pending.id, patch: pending.patch });
+      });
+      return;
+    }
     const marqueeDrag = marqueeDragRef.current;
     if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
       const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
@@ -924,6 +1129,8 @@ function RasterStage() {
     pendingMoveRef.current = null;
     const pendingLight = pendingLightRef.current;
     pendingLightRef.current = null;
+    const pendingTransform = pendingTransformRef.current;
+    pendingTransformRef.current = null;
     const marqueeDrag = marqueeDragRef.current;
     if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
       marqueeDragRef.current = null;
@@ -995,6 +1202,22 @@ function RasterStage() {
       }
       void useAppStore.getState().endGesture();
     }
+    const transformDrag = transformDragRef.current;
+    if (transformDrag && transformDrag.pointerId === event.pointerId) {
+      transformDragRef.current = null;
+      setDragging(false);
+      setGuides([]);
+      if (pendingTransform) {
+        void useAppStore
+          .getState()
+          .gestureAction({
+            type: "updatePart",
+            id: pendingTransform.id,
+            patch: pendingTransform.patch,
+          });
+      }
+      void useAppStore.getState().endGesture();
+    }
     const drag = dragRef.current;
     if (drag && drag.pointerId === event.pointerId) {
       dragRef.current = null;
@@ -1021,8 +1244,9 @@ function RasterStage() {
   const frameH = frameW / PREVIEW_ASPECT;
 
   const layerFlags = effectiveLayerFlags(project);
-  /* Selection rings project the selected part anchors in the 3D view. */
-  const rings: { id: number; cx: number; cy: number; r: number; points?: string }[] = [];
+  /* Selection rectangles project each selected part's oriented footprint
+     corners through the 3D camera, so they follow perspective. */
+  const selectionBoxes: SelectionBox[] = [];
   const selectedPartIds = selectionPartIds(selection);
   if (selectedPartIds.length > 0 && meta?.camera) {
     const cam = meta.camera;
@@ -1031,49 +1255,20 @@ function RasterStage() {
       if (!part || layerFlags.hiddenParts.has(part.id)) {
         continue;
       }
-      if (part.kind === "Slider") {
-        const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
-        const top = project.enclosure.h;
-        const corners: [number, number][] = [
-          [part.x - ext.hx, part.z - ext.hz],
-          [part.x + ext.hx, part.z - ext.hz],
-          [part.x + ext.hx, part.z + ext.hz],
-          [part.x - ext.hx, part.z + ext.hz],
-        ];
-        const projected = corners.map(([x, z]) =>
-          projectCamera(cam, [x, top, z]),
-        );
-        if (projected.every((p) => p !== null)) {
-          const cx = (projected[0]!.u + projected[2]!.u) * 0.5 * LOGICAL_WIDTH;
-          const cy = (projected[0]!.v + projected[2]!.v) * 0.5 * LOGICAL_HEIGHT;
-          rings.push({
-            id: part.id,
-            cx,
-            cy,
-            r: 0,
-            points: projected
-              .map((p) => `${(p!.u * LOGICAL_WIDTH).toFixed(1)},${(p!.v * LOGICAL_HEIGHT).toFixed(1)}`)
-              .join(" "),
-          });
-        }
-        continue;
-      }
-      const { center, radius } = partAnchorWorld(part, project.enclosure);
-      const c = projectCamera(cam, center);
-      const edge = projectCamera(cam, [
-        center[0] + cam.right[0] * radius,
-        center[1] + cam.right[1] * radius,
-        center[2] + cam.right[2] * radius,
-      ]);
-      if (c && edge) {
-        rings.push({
+      const worldCorners: [number, number, number][] =
+        part.kind === "Jack"
+          ? jackSelectionWorldCorners(part, project.enclosure)
+          : partSelectionTopCorners(part, project.enclosure).map(
+              (point) => [point.x, project.enclosure.h, point.z] as [number, number, number],
+            );
+      const projected = worldCorners.map((point) => projectCamera(cam, point));
+      if (projected.every((point) => point !== null)) {
+        selectionBoxes.push({
           id: part.id,
-          cx: c.u * LOGICAL_WIDTH,
-          cy: c.v * LOGICAL_HEIGHT,
-          r: Math.max(
-            8,
-            Math.hypot((edge.u - c.u) * LOGICAL_WIDTH, (edge.v - c.v) * LOGICAL_HEIGHT),
-          ),
+          corners: projected.map((point) => ({
+            x: point!.u * LOGICAL_WIDTH,
+            y: point!.v * LOGICAL_HEIGHT,
+          })),
         });
       }
     }
@@ -1147,54 +1342,22 @@ function RasterStage() {
         >
           <canvas ref={canvasRef} className="stage-canvas" />
 
-          {rings.length > 0 && (
+          {selectionBoxes.length > 0 && (
             <svg
               className="stage-ring"
               viewBox={`0 0 ${LOGICAL_WIDTH} ${LOGICAL_HEIGHT}`}
               preserveAspectRatio="none"
               aria-hidden="true"
             >
-              {rings.map((ring) =>
-                ring.points ? (
-                  <g key={ring.id}>
-                    <polygon
-                      className="stage-ring-halo"
-                      points={ring.points}
-                      fill="none"
-                      stroke="#0b0e13"
-                      strokeWidth={4}
-                    />
-                    <polygon
-                      className="stage-ring-line"
-                      points={ring.points}
-                      fill="none"
-                      stroke="#f4f7fb"
-                      strokeWidth={1.75}
-                    />
-                  </g>
-                ) : (
-                  <g key={ring.id}>
-                    <circle
-                      className="stage-ring-halo"
-                      cx={ring.cx}
-                      cy={ring.cy}
-                      r={ring.r}
-                      fill="none"
-                      stroke="#0b0e13"
-                      strokeWidth={4}
-                    />
-                    <circle
-                      className="stage-ring-line"
-                      cx={ring.cx}
-                      cy={ring.cy}
-                      r={ring.r}
-                      fill="none"
-                      stroke="#f4f7fb"
-                      strokeWidth={1.75}
-                    />
-                  </g>
-                ),
-              )}
+              <PartSelectionOverlay
+                boxes={selectionBoxes}
+                onCornerPointerDown={(event, id, corner) =>
+                  beginPartTransform(event, id, "resize", corner)
+                }
+                onRotatePointerDown={(event, id) =>
+                  beginPartTransform(event, id, "rotate")
+                }
+              />
             </svg>
           )}
 

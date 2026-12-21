@@ -148,7 +148,13 @@ export function partHalfExtents(part: Part): { hx: number; hz: number } {
     }
     case "Slider": {
       const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
-      return ext;
+      const radians = ((part.rotation ?? 0) * Math.PI) / 180;
+      const cos = Math.abs(Math.cos(radians));
+      const sin = Math.abs(Math.sin(radians));
+      return {
+        hx: ext.hx * cos + ext.hz * sin,
+        hz: ext.hx * sin + ext.hz * cos,
+      };
     }
   }
 }
