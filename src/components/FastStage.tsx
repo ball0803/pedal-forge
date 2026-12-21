@@ -523,13 +523,17 @@ export function FastStage() {
     }
     const nextMeta = previewFrame.meta;
     try {
-      canvas.width = nextMeta.width;
-      canvas.height = nextMeta.height;
+      if (canvas.width !== nextMeta.width) {
+        canvas.width = nextMeta.width;
+      }
+      if (canvas.height !== nextMeta.height) {
+        canvas.height = nextMeta.height;
+      }
       const context = canvas.getContext("2d");
       if (!context) {
         return;
       }
-      const pixels = new Uint8ClampedArray(previewFrame.pixels);
+      const pixels = previewFrame.pixels;
       // jsdom has no ImageData constructor; putImageData only needs its shape.
       const image =
         typeof ImageData === "undefined"

@@ -463,7 +463,7 @@ export interface PreviewMeta {
 export interface PreviewFrame {
   meta: PreviewMeta;
   /** RGBA8 pixels, width * height * 4. */
-  pixels: Uint8ClampedArray;
+  pixels: Uint8ClampedArray<ArrayBuffer>;
 }
 
 export interface BakeFile {

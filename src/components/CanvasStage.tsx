@@ -476,14 +476,17 @@ function RasterStage() {
     }
     const nextMeta = frame.meta;
     try {
-      canvas.width = nextMeta.width;
-      canvas.height = nextMeta.height;
+      if (canvas.width !== nextMeta.width) {
+        canvas.width = nextMeta.width;
+      }
+      if (canvas.height !== nextMeta.height) {
+        canvas.height = nextMeta.height;
+      }
       const context = canvas.getContext("2d");
       if (!context) {
         return;
       }
-      const pixels = new Uint8ClampedArray(frame.pixels);
-      const image = new ImageData(pixels, nextMeta.width, nextMeta.height);
+      const image = new ImageData(frame.pixels, nextMeta.width, nextMeta.height);
       context.putImageData(image, 0, 0);
     } catch (error) {
       if (!errorShownRef.current) {
