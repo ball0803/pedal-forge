@@ -255,16 +255,6 @@ export function IconRedo(props: IconProps) {
   );
 }
 
-/** A clockwise circular arrow for rotating gradients and similar controls. */
-export function IconRotate(props: IconProps) {
-  return (
-    <IconBase {...props}>
-      <path d="M19.4 12a7.4 7.4 0 1 1-2.17-5.23" />
-      <path d="M19.6 4.8v4.5h-4.5" />
-    </IconBase>
-  );
-}
-
 export function IconSave(props: IconProps) {
   return (
     <IconBase {...props}>

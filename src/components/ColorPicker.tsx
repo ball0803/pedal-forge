@@ -40,7 +40,7 @@ import {
   type Point,
 } from "@/lib/color";
 import type { Rgb } from "@/lib/types";
-import { IconRotate, IconX } from "./icons";
+import { IconX } from "./icons";
 
 /** Geometry of the wheel in CSS pixels; mirrors the custom properties in global.css. */
 export const HUE_WHEEL_GEOMETRY = {
@@ -859,6 +859,7 @@ export function ColorPicker({
           <button
             type="button"
             className="cp-rotate-btn"
+            style={{ "--cp-dial-angle": `${gradientAngle}deg` } as CSSProperties}
             disabled={mode === "radial"}
             aria-label="Rotate gradient 90 degrees"
             title={
@@ -868,8 +869,10 @@ export function ColorPicker({
             }
             onClick={rotateGradient}
           >
-            <IconRotate size={13} />
-            <span>{gradientAngle}°</span>
+            <span className="cp-rotate-dial" aria-hidden="true">
+              <span className="cp-dial-needle" />
+            </span>
+            <span className="cp-rotate-value">{gradientAngle}°</span>
           </button>
         )}
       </div>

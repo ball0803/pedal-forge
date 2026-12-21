@@ -92,8 +92,11 @@ describe("ColorPicker", () => {
     }) as HTMLButtonElement;
     expect(rotate.disabled).toBe(false);
     expect(rotate.textContent).toContain("180°");
+    expect(rotate.querySelector(".cp-rotate-dial")).toBeTruthy();
+    expect(rotate.style.getPropertyValue("--cp-dial-angle")).toBe("180deg");
     fireEvent.click(rotate);
     expect(rotate.textContent).toContain("270°");
+    expect(rotate.style.getPropertyValue("--cp-dial-angle")).toBe("270deg");
     expect(strip.style.background).toContain("270deg");
     const rotatedBrass = within(presets).getByRole("button", {
       name: "Use Brass gradient",
