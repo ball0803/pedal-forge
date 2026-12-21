@@ -1,0 +1,279 @@
+import { clamp } from "./format";
+import { rotateTopLocal } from "./partTransform";
+import type { CameraMeta, Enclosure, Label, LabelMeta, LabelPatch } from "./types";
+
+/**
+ * Shared geometry for text labels: the top-face anchor plane, selection
+ * rectangle dimensions, resize rules and the projective transform that lays
+ * the HTML label overlay onto the pedal's top face in the 3D preview.
+ */
+
+/** Labels sit slightly above the faceplate, matching the preview/export. */
+export const LABEL_TOP_OFFSET_MM = 0.25;
+/** Blender font size multiplier / CSS font-size scale used by the preview. */
+export const LABEL_FONT_SCALE = 1.38;
+/** Core `updateLabel` size limits, in millimetres. */
+export const LABEL_SIZE_MIN = 0.8;
+export const LABEL_SIZE_MAX = 8;
+/** Extra room around the glyph box so resize handles stay easy to grab. */
+export const LABEL_SELECTION_PADDING_MM = 1.2;
+
+type Vec3 = [number, number, number];
+
+function sub3(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/** World height of the label plane (enclosure top face + label offset). */
+export function labelTopY(enc: Pick<Enclosure, "h">): number {
+  return enc.h + LABEL_TOP_OFFSET_MM;
+}
+
+/** Nominal world font size in mm (the em box used by Blender and the preview). */
+export function labelFontSizeMm(label: Pick<Label, "size">): number {
+  return label.size * LABEL_FONT_SCALE;
+}
+
+function glyphAdvanceEm(char: string, condensed: boolean): number {
+  if (char === " ") {
+    return condensed ? 0.24 : 0.28;
+  }
+  if ("ilI1!|.,:;'`".includes(char)) {
+    return condensed ? 0.21 : 0.28;
+  }
+  if ("mwMW@%&#".includes(char)) {
+    return condensed ? 0.68 : 0.82;
+  }
+  if (char >= "A" && char <= "Z") {
+    return condensed ? 0.43 : 0.57;
+  }
+  if (char >= "0" && char <= "9") {
+    return condensed ? 0.43 : 0.55;
+  }
+  if (char >= "a" && char <= "z") {
+    return condensed ? 0.37 : 0.5;
+  }
+  return condensed ? 0.38 : 0.5;
+}
+
+/** Approximate advance width of the text in em units for the chosen font. */
+export function labelTextWidthEm(text: string, font: number): number {
+  const condensed = font !== 1;
+  let width = 0;
+  for (const char of text) {
+    width += glyphAdvanceEm(char, condensed);
+  }
+  return width;
+}
+
+/** Oriented half extents of a label's selection rectangle in top-view mm. */
+export function labelSelectionHalfExtents(
+  label: Pick<Label, "text" | "size" | "font">,
+): { hx: number; hz: number } {
+  const em = labelFontSizeMm(label);
+  const width = Math.max(em * 0.5, labelTextWidthEm(label.text, label.font) * em);
+  return {
+    hx: width * 0.5 + LABEL_SELECTION_PADDING_MM,
+    hz: em * 0.5 + LABEL_SELECTION_PADDING_MM,
+  };
+}
+
+/**
+ * Four selection-rectangle corners in top-view millimetres, ordered
+ * top-left, top-right, bottom-right, bottom-left before rotation.
+ */
+export function labelSelectionTopCorners(
+  label: Pick<Label, "text" | "size" | "font" | "rotation">,
+  x: number,
+  z: number,
+): { x: number; z: number }[] {
+  const { hx, hz } = labelSelectionHalfExtents(label);
+  const rotation = label.rotation ?? 0;
+  const local: [number, number][] = [
+    [-hx, -hz],
+    [hx, -hz],
+    [hx, hz],
+    [-hx, hz],
+  ];
+  return local.map(([lx, lz]) => {
+    const offset = rotateTopLocal(lx, lz, rotation);
+    return { x: x + offset.x, z: z + offset.z };
+  });
+}
+
+/** Selection corners on the label's top-face plane (world millimetres). */
+export function labelSelectionWorldCorners(
+  label: Pick<Label, "text" | "size" | "font" | "rotation">,
+  enc: Pick<Enclosure, "h">,
+  x: number,
+  z: number,
+): Vec3[] {
+  const y = labelTopY(enc);
+  return labelSelectionTopCorners(label, x, z).map((point) => [point.x, y, point.z]);
+}
+
+/** `updateLabel` patch scaling a label's font size by `factor`. */
+export function labelResizePatch(
+  label: Pick<Label, "size">,
+  factor: number,
+): LabelPatch {
+  const safe = Number.isFinite(factor) ? Math.max(0.05, factor) : 1;
+  return {
+    size: clamp(label.size * safe, LABEL_SIZE_MIN, LABEL_SIZE_MAX),
+  };
+}
+
+/** Intersects the camera ray through a normalized preview point with a horizontal plane. */
+function unprojectToTopPlane(
+  cam: CameraMeta,
+  u: number,
+  v: number,
+  planeY: number,
+): { x: number; z: number } | null {
+  let origin: Vec3 = cam.origin;
+  let dir: Vec3;
+  if (cam.orthographic) {
+    const halfW = cam.ortho_half_w ?? 0;
+    const halfH = cam.ortho_half_h ?? 0;
+    if (halfW <= 1e-6 || halfH <= 1e-6) {
+      return null;
+    }
+    const xs = (u - 0.5) * 2 * halfW;
+    const ys = -(v - 0.5) * 2 * halfH;
+    origin = [
+      cam.origin[0] + xs * cam.right[0] + ys * cam.up[0],
+      cam.origin[1] + xs * cam.right[1] + ys * cam.up[1],
+      cam.origin[2] + xs * cam.right[2] + ys * cam.up[2],
+    ];
+    dir = cam.fwd;
+  } else {
+    const xs = (u - 0.5) * 2 * cam.tan_w;
+    const ys = -(v - 0.5) * 2 * cam.tan_h;
+    dir = [
+      cam.fwd[0] + xs * cam.right[0] + ys * cam.up[0],
+      cam.fwd[1] + xs * cam.right[1] + ys * cam.up[1],
+      cam.fwd[2] + xs * cam.right[2] + ys * cam.up[2],
+    ];
+  }
+  if (Math.abs(dir[1]) < 1e-6) {
+    return null;
+  }
+  const t = (planeY - origin[1]) / dir[1];
+  if (t <= 0) {
+    return null;
+  }
+  return { x: origin[0] + dir[0] * t, z: origin[2] + dir[2] * t };
+}
+
+/**
+ * CSS transform for a label overlay in the 3D preview. The text is treated as
+ * a flat rectangle lying on the enclosure's top face at the label's anchor:
+ * its local axes are rotated in world space and projected through the active
+ * camera, producing the same skew, foreshortening and perspective convergence
+ * as geometry built into the pedal.
+ */
+export function labelOverlayTransform(
+  meta: Pick<LabelMeta, "u" | "v" | "rotation">,
+  cam: CameraMeta | null | undefined,
+  enc: Pick<Enclosure, "h">,
+  frameW: number,
+  frameH: number,
+): string {
+  const rotateFallback = `translate(-50%, -50%) rotate(${meta.rotation}deg)`;
+  if (!cam || frameW <= 0 || frameH <= 0) {
+    return rotateFallback;
+  }
+  const topY = labelTopY(enc);
+  const anchor = unprojectToTopPlane(cam, meta.u, meta.v, topY);
+  if (!anchor) {
+    return rotateFallback;
+  }
+  const point: Vec3 = [anchor.x, topY, anchor.z];
+  const rel = sub3(point, cam.origin);
+  const cx0 = dot3(rel, cam.right);
+  const cy0 = dot3(rel, cam.up);
+  const cz0 = dot3(rel, cam.fwd);
+  if (cz0 <= 1e-3) {
+    return rotateFallback;
+  }
+
+  const radians = (meta.rotation * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  // Local text-right and text-down axes in world space (top-view clockwise
+  // rotation matches CSS rotate() in the flat stage and Blender's label Z).
+  const rightAxis: Vec3 = [cos, 0, sin];
+  const downAxis: Vec3 = [-sin, 0, cos];
+  const aR = dot3(rightAxis, cam.right);
+  const aU = dot3(rightAxis, cam.up);
+  const aF = dot3(rightAxis, cam.fwd);
+  const bR = dot3(downAxis, cam.right);
+  const bU = dot3(downAxis, cam.up);
+  const bF = dot3(downAxis, cam.fwd);
+
+  let m11: number;
+  let m12: number;
+  let m21: number;
+  let m22: number;
+  let m14 = 0;
+  let m24 = 0;
+
+  if (cam.orthographic) {
+    const halfW = cam.ortho_half_w ?? 0;
+    const halfH = cam.ortho_half_h ?? 0;
+    if (halfW <= 1e-6 || halfH <= 1e-6) {
+      return rotateFallback;
+    }
+    const sx = (0.5 * frameW) / halfW;
+    const sy = (0.5 * frameH) / halfH;
+    m11 = aR;
+    m21 = bR;
+    m12 = -(sy / sx) * aU;
+    m22 = -(sy / sx) * bU;
+  } else {
+    const fx = (0.5 * frameW) / cam.tan_w;
+    const fy = (0.5 * frameH) / cam.tan_h;
+    if (!Number.isFinite(fx) || !Number.isFinite(fy) || fx <= 1e-6 || fy <= 1e-6) {
+      return rotateFallback;
+    }
+    const nx = cx0 / cz0;
+    const ny = cy0 / cz0;
+    m11 = aR - nx * aF;
+    m21 = bR - nx * bF;
+    m12 = -(fy / fx) * (aU - ny * aF);
+    m22 = -(fy / fx) * (bU - ny * bF);
+    m14 = aF / fx;
+    m24 = bF / fx;
+  }
+
+  const values = [
+    // Column-major CSS matrix3d. The intervening translate(-50%, -50%)
+    // centres the element on the projected anchor; the projective w terms
+    // (m14/m24) give near-edge growth and far-edge compression.
+    m11,
+    m12,
+    0,
+    m14,
+    m21,
+    m22,
+    0,
+    m24,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+  ];
+  if (!values.every((value) => Number.isFinite(value))) {
+    return rotateFallback;
+  }
+  const formatted = values.map((value) => Number(value.toFixed(6))).join(", ");
+  return `translate(-50%, -50%) matrix3d(${formatted})`;
+}

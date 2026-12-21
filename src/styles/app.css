@@ -1140,7 +1140,17 @@
   line-height: 1;
   white-space: nowrap;
   pointer-events: none;
+  transform-origin: center;
   user-select: none;
+}
+
+.stage-label.is-interactive {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.stage-frame.is-dragging .stage-label.is-interactive {
+  cursor: grabbing;
 }
 
 .stage-empty {

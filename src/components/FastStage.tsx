@@ -30,6 +30,11 @@ import {
   withClampedPosition,
 } from "@/lib/partTransform";
 import {
+  labelOverlayTransform,
+  labelResizePatch,
+  labelSelectionTopCorners,
+} from "@/lib/labelTransform";
+import {
   componentDef,
   sliderGrooveHalfExtents,
   sliderHalfExtents,
@@ -63,6 +68,8 @@ import {
   LOGICAL_WIDTH,
   PREVIEW_ASPECT,
   type Finish,
+  type Label,
+  type LabelPatch,
   type Light,
   type LightPatch,
   type Part,
@@ -410,6 +417,26 @@ interface FastTransformDragInfo {
   startAngle: number;
 }
 
+interface FastLabelDragInfo {
+  id: number;
+  pointerId: number;
+  offX: number;
+  offZ: number;
+  origX: number;
+  origZ: number;
+}
+
+interface FastLabelTransformDragInfo {
+  id: number;
+  mode: "resize" | "rotate";
+  pointerId: number;
+  corner: number;
+  startLabel: Label;
+  startCenter: { x: number; z: number };
+  startDistance: number;
+  startAngle: number;
+}
+
 function topPointProjector(ppm: number): PointProjector {
   return (point) => ({
     x: LOGICAL_WIDTH / 2 + point[0] * ppm,
@@ -428,10 +455,17 @@ export function FastStage() {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const dragRef = useRef<FastDragInfo | null>(null);
+  const labelDragRef = useRef<FastLabelDragInfo | null>(null);
+  const labelTransformDragRef = useRef<FastLabelTransformDragInfo | null>(null);
   const lightDragRef = useRef<FastLightDragInfo | null>(null);
   const marqueeDragRef = useRef<FastMarqueeDragInfo | null>(null);
   const transformDragRef = useRef<FastTransformDragInfo | null>(null);
   const latestTransformPatchRef = useRef<{ id: number; patch: PartPatch } | null>(null);
+  const latestLabelPosRef = useRef<DragPosition | null>(null);
+  const latestLabelTransformPatchRef = useRef<{
+    id: number;
+    patch: LabelPatch;
+  } | null>(null);
   const pendingLightRef = useRef<{ id: number; patch: LightPatch } | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<PendingMove | null>(null);
@@ -449,6 +483,14 @@ export function FastStage() {
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [pendingCommit, setPendingCommit] = useState<DragPosition | null>(null);
+  const [labelDragPos, setLabelDragPos] = useState<DragPosition | null>(null);
+  const [pendingLabelCommit, setPendingLabelCommit] = useState<DragPosition | null>(
+    null,
+  );
+  const [labelTransformOverride, setLabelTransformOverride] = useState<{
+    id: number;
+    patch: LabelPatch;
+  } | null>(null);
   const [artSrc, setArtSrc] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewFrame, setPreviewFrame] = useState<PreviewFrame | null>(null);
@@ -467,6 +509,16 @@ export function FastStage() {
       if (drag) {
         dragRef.current = null;
         releasePointerCapture(frameRef.current, drag.pointerId);
+      }
+      const labelDrag = labelDragRef.current;
+      if (labelDrag) {
+        labelDragRef.current = null;
+        releasePointerCapture(frameRef.current, labelDrag.pointerId);
+      }
+      const labelTransformDrag = labelTransformDragRef.current;
+      if (labelTransformDrag) {
+        labelTransformDragRef.current = null;
+        releasePointerCapture(frameRef.current, labelTransformDrag.pointerId);
       }
       const lightDrag = lightDragRef.current;
       if (lightDrag) {
@@ -556,9 +608,10 @@ export function FastStage() {
     };
   }, [artFile]);
 
-  /* Once the core confirms a moved part, stop drawing the optimistic position. */
+  /* Once the core confirms a moved item, stop drawing the optimistic position. */
   useEffect(() => {
     setPendingCommit(null);
+    setPendingLabelCommit(null);
   }, [project]);
 
   useEffect(() => {
@@ -712,6 +765,58 @@ export function FastStage() {
     setDragging(true);
   };
 
+  const beginLabelTransform = (
+    event: ReactPointerEvent<Element>,
+    id: number,
+    mode: "resize" | "rotate",
+    corner = 0,
+  ): void => {
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    if (!frame || !current) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const label = current.labels.find((candidate) => candidate.id === id);
+    if (!label) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    if (flags.hiddenLabels.has(id) || flags.lockedLabels.has(id)) {
+      return;
+    }
+    try {
+      frame.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const ppm = topPpm(current.enclosure);
+    const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+    const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+    const dx = worldX - label.x;
+    const dz = worldZ - label.z;
+    useAppStore.getState().select({ kind: "label", id });
+    labelTransformDragRef.current = {
+      id,
+      mode,
+      pointerId: event.pointerId,
+      corner,
+      startLabel: label,
+      startCenter: { x: label.x, z: label.z },
+      startDistance: Math.max(Math.hypot(dx, dz), 1e-3),
+      startAngle: Math.atan2(dz, dx),
+    };
+    latestLabelTransformPatchRef.current = null;
+    setLabelTransformOverride(null);
+    setGuides([]);
+    setDragging(true);
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) {
       return;
@@ -729,6 +834,47 @@ export function FastStage() {
     const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
     const ppm = topPpm(current.enclosure);
     const flags = effectiveLayerFlags(current);
+
+    // The label overlay sits above the SVG; pick the span that was clicked.
+    const labelTarget =
+      event.target instanceof Element ? event.target.closest("[data-label-id]") : null;
+    if (labelTarget) {
+      const rawId = labelTarget.getAttribute("data-label-id");
+      const labelId = rawId === null ? Number.NaN : Number(rawId);
+      const label = Number.isFinite(labelId)
+        ? current.labels.find((candidate) => candidate.id === labelId)
+        : undefined;
+      if (
+        label &&
+        !flags.hiddenLabels.has(label.id) &&
+        !flags.lockedLabels.has(label.id)
+      ) {
+        event.preventDefault();
+        try {
+          frame.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture is best-effort.
+        }
+        const store = useAppStore.getState();
+        store.select({ kind: "label", id: label.id });
+        const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+        const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+        labelDragRef.current = {
+          id: label.id,
+          pointerId: event.pointerId,
+          offX: worldX - label.x,
+          offZ: worldZ - label.z,
+          origX: label.x,
+          origZ: label.z,
+        };
+        latestLabelPosRef.current = null;
+        setLabelDragPos(null);
+        setGuides([]);
+        setDragging(true);
+        return;
+      }
+    }
+
     const lights = current.lights ?? [];
     const pickableLights = lights.filter(
       (light) => !flags.hiddenLights.has(light.id) && !flags.lockedLights.has(light.id),
@@ -828,6 +974,79 @@ export function FastStage() {
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const labelTransformDrag = labelTransformDragRef.current;
+    if (labelTransformDrag && labelTransformDrag.pointerId === event.pointerId) {
+      const frame = frameRef.current;
+      const current = useAppStore.getState().project;
+      if (!frame || !current) {
+        return;
+      }
+      const rect = frame.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      const ppm = topPpm(current.enclosure);
+      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+      const start = labelTransformDrag.startLabel;
+      let patch: LabelPatch;
+      if (labelTransformDrag.mode === "rotate") {
+        const angle = Math.atan2(
+          worldZ - labelTransformDrag.startCenter.z,
+          worldX - labelTransformDrag.startCenter.x,
+        );
+        let deltaDeg = ((angle - labelTransformDrag.startAngle) * 180) / Math.PI;
+        deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
+        const snap = useAppStore.getState().snapEnabled && !event.altKey;
+        patch = {
+          rotation: snapPartRotation((start.rotation ?? 0) + deltaDeg, snap),
+        };
+      } else {
+        const distance = Math.hypot(
+          worldX - labelTransformDrag.startCenter.x,
+          worldZ - labelTransformDrag.startCenter.z,
+        );
+        const factor = distance / labelTransformDrag.startDistance;
+        patch = labelResizePatch(start, factor);
+      }
+      latestLabelTransformPatchRef.current = { id: labelTransformDrag.id, patch };
+      setLabelTransformOverride({ id: labelTransformDrag.id, patch });
+      return;
+    }
+    const labelDrag = labelDragRef.current;
+    if (labelDrag && labelDrag.pointerId === event.pointerId) {
+      const frame = frameRef.current;
+      const current = useAppStore.getState().project;
+      if (!frame || !current) {
+        return;
+      }
+      const rect = frame.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      const ppm = topPpm(current.enclosure);
+      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+      let x = worldX - labelDrag.offX;
+      let z = worldZ - labelDrag.offZ;
+      if (event.shiftKey) {
+        const dx = x - labelDrag.origX;
+        const dz = z - labelDrag.origZ;
+        if (Math.abs(dx) >= Math.abs(dz)) {
+          z = labelDrag.origZ;
+        } else {
+          x = labelDrag.origX;
+        }
+      }
+      const next: DragPosition = { id: labelDrag.id, x, z };
+      latestLabelPosRef.current = next;
+      setLabelDragPos(next);
+      return;
+    }
     const transformDrag = transformDragRef.current;
     if (transformDrag && transformDrag.pointerId === event.pointerId) {
       const frame = frameRef.current;
@@ -1016,6 +1235,40 @@ export function FastStage() {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+    const labelTransformDrag = labelTransformDragRef.current;
+    if (labelTransformDrag && labelTransformDrag.pointerId === event.pointerId) {
+      labelTransformDragRef.current = null;
+      releasePointerCapture(frameRef.current, event.pointerId);
+      setDragging(false);
+      setGuides([]);
+      const pending = latestLabelTransformPatchRef.current;
+      latestLabelTransformPatchRef.current = null;
+      const changed =
+        pending !== null &&
+        ((pending.patch.size !== undefined &&
+          Math.abs(pending.patch.size - labelTransformDrag.startLabel.size) > 1e-4) ||
+          (pending.patch.rotation !== undefined &&
+            Math.abs(
+              pending.patch.rotation - (labelTransformDrag.startLabel.rotation ?? 0),
+            ) > 1e-4));
+      if (pending && changed) {
+        const { id, patch } = pending;
+        setLabelTransformOverride({ id, patch });
+        void useAppStore
+          .getState()
+          .dispatch({ type: "updateLabel", id, patch })
+          .finally(() => {
+            if (mountedRef.current) {
+              setLabelTransformOverride((current) =>
+                current && current.id === id ? null : current,
+              );
+            }
+          });
+      } else {
+        setLabelTransformOverride(null);
+      }
+      return;
+    }
     const transformDrag = transformDragRef.current;
     if (transformDrag && transformDrag.pointerId === event.pointerId) {
       transformDragRef.current = null;
@@ -1108,6 +1361,41 @@ export function FastStage() {
       void useAppStore.getState().endGesture();
       return;
     }
+    const labelDrag = labelDragRef.current;
+    if (labelDrag && labelDrag.pointerId === event.pointerId) {
+      labelDragRef.current = null;
+      releasePointerCapture(frameRef.current, event.pointerId);
+      const latest = latestLabelPosRef.current;
+      latestLabelPosRef.current = null;
+      setDragging(false);
+      setLabelDragPos(null);
+      setGuides([]);
+      if (!latest) {
+        return;
+      }
+      const changed =
+        Math.abs(latest.x - labelDrag.origX) > 1e-6 ||
+        Math.abs(latest.z - labelDrag.origZ) > 1e-6;
+      if (!changed) {
+        return;
+      }
+      setPendingLabelCommit({ id: labelDrag.id, x: latest.x, z: latest.z });
+      void useAppStore
+        .getState()
+        .dispatch({
+          type: "updateLabel",
+          id: labelDrag.id,
+          patch: { x: latest.x, z: latest.z },
+        })
+        .finally(() => {
+          if (mountedRef.current) {
+            setPendingLabelCommit((current) =>
+              current && current.id === labelDrag.id ? null : current,
+            );
+          }
+        });
+      return;
+    }
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) {
       return;
@@ -1176,6 +1464,24 @@ export function FastStage() {
     }
     if (transformOverride && transformOverride.id === part.id) {
       next = applyPartPatch(next, transformOverride.patch);
+    }
+    return next;
+  };
+
+  /** Applies optimistic label moves and resize/rotate patches in the fast stage. */
+  const viewLabel = (label: Label): Label => {
+    let next = label;
+    const pos =
+      labelDragPos && labelDragPos.id === label.id
+        ? labelDragPos
+        : pendingLabelCommit && pendingLabelCommit.id === label.id
+          ? pendingLabelCommit
+          : null;
+    if (pos && (pos.x !== label.x || pos.z !== label.z)) {
+      next = { ...next, x: pos.x, z: pos.z };
+    }
+    if (labelTransformOverride && labelTransformOverride.id === label.id) {
+      next = { ...next, ...labelTransformOverride.patch };
     }
     return next;
   };
@@ -1981,7 +2287,22 @@ export function FastStage() {
     selectionBoxes.push({ id: rawPart.id, corners });
   }
 
+  const labelSelectionBoxes: SelectionBox[] = [];
+  if (selection.kind === "label") {
+    const rawLabel = project.labels.find((candidate) => candidate.id === selection.id);
+    if (rawLabel && !layerFlags.hiddenLabels.has(rawLabel.id)) {
+      const label = viewLabel(rawLabel);
+      const corners = labelSelectionTopCorners(label, label.x, label.z).map((point) => ({
+        x: FACE_CX + point.x * ppm,
+        y: FACE_CY + point.z * ppm,
+      }));
+      labelSelectionBoxes.push({ id: rawLabel.id, corners });
+    }
+  }
+
+  const labelsById = new Map(project.labels.map((label) => [label.id, label]));
   const visibleLabels = labelsInDrawOrder(project)
+    .map((rawLabel) => viewLabel(rawLabel))
     .filter(
       (label) =>
         label.text.trim().length > 0 && !layerFlags.hiddenLabels.has(label.id),
@@ -2135,6 +2456,16 @@ export function FastStage() {
                 beginPartTransform(event, id, "rotate")
               }
             />
+            <PartSelectionOverlay
+              boxes={labelSelectionBoxes}
+              itemName="label"
+              onCornerPointerDown={(event, id, corner) =>
+                beginLabelTransform(event, id, "resize", corner)
+              }
+              onRotatePointerDown={(event, id) =>
+                beginLabelTransform(event, id, "rotate")
+              }
+            />
 
             {fastLights.map((light: Light) => (
               <LightGizmo
@@ -2155,24 +2486,30 @@ export function FastStage() {
 
           {frameW > 0 && visibleLabels.length > 0 && (
             <div className="stage-labels" aria-hidden="true">
-              {visibleLabels.map(({ label, u, v, fontRel }) => (
-                <span
-                  key={label.id}
-                  className="stage-label"
-                  data-label-id={label.id}
-                  style={{
-                    left: `${u * 100}%`,
-                    top: `${v * 100}%`,
-                    fontSize: `${fontRel * frameW}px`,
-                    color: rgbCss(label.color),
-                    fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
-                    fontWeight: FONT_WEIGHTS[label.font] ?? 600,
-                    transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
-                  }}
-                >
-                  {label.text}
-                </span>
-              ))}
+              {visibleLabels.map(({ label, u, v, fontRel }) => {
+                const source = labelsById.get(label.id);
+                const interactive =
+                  !!source && !layerFlags.lockedLabels.has(label.id);
+                return (
+                  <span
+                    key={label.id}
+                    className={clsx("stage-label", interactive && "is-interactive")}
+                    data-label-id={source ? label.id : undefined}
+                    style={{
+                      left: `${u * 100}%`,
+                      top: `${v * 100}%`,
+                      fontSize: `${fontRel * frameW}px`,
+                      color: rgbCss(label.color),
+                      fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
+                      fontWeight: FONT_WEIGHTS[label.font] ?? 600,
+                      transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
+                      transformOrigin: "center",
+                    }}
+                  >
+                    {label.text}
+                  </span>
+                );
+              })}
             </div>
           )}
 
@@ -2200,7 +2537,14 @@ export function FastStage() {
                         color: rgbCss(label.color),
                         fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
                         fontWeight: FONT_WEIGHTS[label.font] ?? 600,
-                        transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
+                        transform: labelOverlayTransform(
+                          label,
+                          previewFrame.meta.camera,
+                          enc,
+                          frameW,
+                          frameH,
+                        ),
+                        transformOrigin: "center",
                       }}
                     >
                       {label.text}

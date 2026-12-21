@@ -32,6 +32,12 @@ import {
   snapPartRotation,
   withClampedPosition,
 } from "@/lib/partTransform";
+import {
+  labelOverlayTransform,
+  labelResizePatch,
+  labelSelectionWorldCorners,
+  labelTopY,
+} from "@/lib/labelTransform";
 import { effectiveLayerFlags, selectionPartIds } from "@/lib/layers";
 import { snapPartMove, type SnapGuide } from "@/lib/snapping";
 import {
@@ -42,6 +48,8 @@ import {
   PREVIEW_ASPECT,
   type CameraMeta,
   type Enclosure,
+  type Label,
+  type LabelPatch,
   type Light,
   type LightPatch,
   type Part,
@@ -147,6 +155,27 @@ interface RasterTransformDragInfo {
   corner: number;
   startPart: Part;
   plane: "top" | "side";
+  startCenter: { a: number; b: number };
+  startPoint: { a: number; b: number };
+  startDistance: number;
+  startAngle: number;
+}
+
+interface LabelDragInfo {
+  id: number;
+  pointerId: number;
+  offX: number;
+  offZ: number;
+  origX: number;
+  origZ: number;
+}
+
+interface RasterLabelTransformDragInfo {
+  id: number;
+  mode: "resize" | "rotate";
+  pointerId: number;
+  corner: number;
+  startLabel: Label;
   startCenter: { a: number; b: number };
   startPoint: { a: number; b: number };
   startDistance: number;
@@ -469,10 +498,14 @@ function RasterStage() {
   const orbitDragRef = useRef<OrbitDragInfo | null>(null);
   const marqueeDragRef = useRef<MarqueeDragInfo | null>(null);
   const transformDragRef = useRef<RasterTransformDragInfo | null>(null);
+  const labelDragRef = useRef<LabelDragInfo | null>(null);
+  const labelTransformDragRef = useRef<RasterLabelTransformDragInfo | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<PendingMove | null>(null);
   const pendingLightRef = useRef<PendingLightPatch | null>(null);
   const pendingTransformRef = useRef<{ id: number; patch: PartPatch } | null>(null);
+  const pendingLabelMoveRef = useRef<{ id: number; x: number; z: number } | null>(null);
+  const pendingLabelTransformRef = useRef<{ id: number; patch: LabelPatch } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -665,12 +698,18 @@ function RasterStage() {
     pendingMoveRef.current = null;
     pendingLightRef.current = null;
     pendingTransformRef.current = null;
+    pendingLabelMoveRef.current = null;
+    pendingLabelTransformRef.current = null;
     const drag = dragRef.current;
     dragRef.current = null;
     const lightDrag = lightDragRef.current;
     lightDragRef.current = null;
     const transformDrag = transformDragRef.current;
     transformDragRef.current = null;
+    const labelDrag = labelDragRef.current;
+    labelDragRef.current = null;
+    const labelTransformDrag = labelTransformDragRef.current;
+    labelTransformDragRef.current = null;
     setDragging(false);
     setGuides([]);
     if (drag) {
@@ -683,6 +722,14 @@ function RasterStage() {
     }
     if (transformDrag) {
       releasePointerCapture(frameRef.current, transformDrag.pointerId);
+      void useAppStore.getState().endGesture();
+    }
+    if (labelDrag) {
+      releasePointerCapture(frameRef.current, labelDrag.pointerId);
+      void useAppStore.getState().endGesture();
+    }
+    if (labelTransformDrag) {
+      releasePointerCapture(frameRef.current, labelTransformDrag.pointerId);
       void useAppStore.getState().endGesture();
     }
     const orbit = orbitDragRef.current;
@@ -772,6 +819,65 @@ function RasterStage() {
     setDragging(true);
   };
 
+  const beginLabelTransform = (
+    event: ReactPointerEvent<Element>,
+    id: number,
+    mode: "resize" | "rotate",
+    corner = 0,
+  ): void => {
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    const cam = metaRef.current?.camera ?? null;
+    if (!frame || !current || !cam) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const label = current.labels.find((candidate) => candidate.id === id);
+    if (!label) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    if (flags.hiddenLabels.has(id) || flags.lockedLabels.has(id)) {
+      return;
+    }
+    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const hit = unprojectToTopPlane(cam, u, v, labelTopY(current.enclosure));
+    if (!hit) {
+      return;
+    }
+    event.preventDefault();
+    try {
+      frame.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    const store = useAppStore.getState();
+    store.select({ kind: "label", id });
+    const center = { a: label.x, b: label.z };
+    const point = { a: hit.x, b: hit.z };
+    const da = point.a - center.a;
+    const db = point.b - center.b;
+    labelTransformDragRef.current = {
+      id,
+      mode,
+      pointerId: event.pointerId,
+      corner,
+      startLabel: label,
+      startCenter: center,
+      startPoint: point,
+      startDistance: Math.max(Math.hypot(da, db), 1e-3),
+      startAngle: Math.atan2(db, da),
+    };
+    pendingLabelTransformRef.current = null;
+    store.beginGesture();
+    setGuides([]);
+    setDragging(true);
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 && event.button !== 2) {
       return;
@@ -806,9 +912,52 @@ function RasterStage() {
     }
     const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
     const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const flags = effectiveLayerFlags(current);
+
+    // Labels are rendered above the raster/svg layers; pick the label span the
+    // pointer actually landed on before falling through to lights and parts.
+    const labelTarget =
+      event.target instanceof Element ? event.target.closest("[data-label-id]") : null;
+    if (labelTarget) {
+      const rawId = labelTarget.getAttribute("data-label-id");
+      const labelId = rawId === null ? Number.NaN : Number(rawId);
+      const label = Number.isFinite(labelId)
+        ? current.labels.find((candidate) => candidate.id === labelId)
+        : undefined;
+      if (
+        label &&
+        !flags.hiddenLabels.has(label.id) &&
+        !flags.lockedLabels.has(label.id)
+      ) {
+        event.preventDefault();
+        try {
+          frame.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture is best-effort.
+        }
+        const store = useAppStore.getState();
+        store.select({ kind: "label", id: label.id });
+        const cam = metaRef.current?.camera ?? null;
+        const world = cam
+          ? unprojectToTopPlane(cam, u, v, labelTopY(current.enclosure))
+          : null;
+        labelDragRef.current = {
+          id: label.id,
+          pointerId: event.pointerId,
+          offX: world ? world.x - label.x : 0,
+          offZ: world ? world.z - label.z : 0,
+          origX: label.x,
+          origZ: label.z,
+        };
+        pendingLabelMoveRef.current = null;
+        store.beginGesture();
+        setGuides([]);
+        setDragging(true);
+        return;
+      }
+    }
 
     // Light gizmos sit on top of the scene: pick them before parts / marquee.
-    const flags = effectiveLayerFlags(current);
     const lights = (current.lights ?? []).filter(
       (light) => !flags.hiddenLights.has(light.id) && !flags.lockedLights.has(light.id),
     );
@@ -922,6 +1071,100 @@ function RasterStage() {
     }
     const rect = frame.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const labelTransformDrag = labelTransformDragRef.current;
+    if (labelTransformDrag && labelTransformDrag.pointerId === event.pointerId) {
+      const cam = metaRef.current?.camera ?? null;
+      if (!cam) {
+        return;
+      }
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      const hit = unprojectToTopPlane(cam, u, v, labelTopY(current.enclosure));
+      if (!hit) {
+        return;
+      }
+      const start = labelTransformDrag.startLabel;
+      let patch: LabelPatch;
+      if (labelTransformDrag.mode === "rotate") {
+        const angle = Math.atan2(
+          hit.z - labelTransformDrag.startCenter.b,
+          hit.x - labelTransformDrag.startCenter.a,
+        );
+        let deltaDeg = ((angle - labelTransformDrag.startAngle) * 180) / Math.PI;
+        deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
+        const snap = useAppStore.getState().snapEnabled && !event.altKey;
+        patch = {
+          rotation: snapPartRotation((start.rotation ?? 0) + deltaDeg, snap),
+        };
+      } else {
+        const distance = Math.hypot(
+          hit.x - labelTransformDrag.startCenter.a,
+          hit.z - labelTransformDrag.startCenter.b,
+        );
+        const factor = distance / labelTransformDrag.startDistance;
+        patch = labelResizePatch(start, factor);
+      }
+      pendingLabelTransformRef.current = { id: labelTransformDrag.id, patch };
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const pending = pendingLabelTransformRef.current;
+        pendingLabelTransformRef.current = null;
+        if (!pending) {
+          return;
+        }
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updateLabel", id: pending.id, patch: pending.patch });
+      });
+      return;
+    }
+    const labelDrag = labelDragRef.current;
+    if (labelDrag && labelDrag.pointerId === event.pointerId) {
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      const cam = metaRef.current?.camera ?? null;
+      const world = cam
+        ? unprojectToTopPlane(cam, u, v, labelTopY(current.enclosure))
+        : null;
+      if (!world) {
+        return;
+      }
+      let x = world.x - labelDrag.offX;
+      let z = world.z - labelDrag.offZ;
+      if (event.shiftKey) {
+        const dx = x - labelDrag.origX;
+        const dz = z - labelDrag.origZ;
+        if (Math.abs(dx) >= Math.abs(dz)) {
+          z = labelDrag.origZ;
+        } else {
+          x = labelDrag.origX;
+        }
+      }
+      pendingLabelMoveRef.current = { id: labelDrag.id, x, z };
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const move = pendingLabelMoveRef.current;
+        pendingLabelMoveRef.current = null;
+        const active = labelDragRef.current;
+        if (!move || !active) {
+          return;
+        }
+        void useAppStore
+          .getState()
+          .gestureAction({
+            type: "updateLabel",
+            id: active.id,
+            patch: { x: move.x, z: move.z },
+          });
+      });
       return;
     }
     const transformDrag = transformDragRef.current;
@@ -1131,6 +1374,10 @@ function RasterStage() {
     pendingLightRef.current = null;
     const pendingTransform = pendingTransformRef.current;
     pendingTransformRef.current = null;
+    const pendingLabelMove = pendingLabelMoveRef.current;
+    pendingLabelMoveRef.current = null;
+    const pendingLabelTransform = pendingLabelTransformRef.current;
+    pendingLabelTransformRef.current = null;
     const marqueeDrag = marqueeDragRef.current;
     if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
       marqueeDragRef.current = null;
@@ -1218,6 +1465,38 @@ function RasterStage() {
       }
       void useAppStore.getState().endGesture();
     }
+    const labelTransformDrag = labelTransformDragRef.current;
+    if (labelTransformDrag && labelTransformDrag.pointerId === event.pointerId) {
+      labelTransformDragRef.current = null;
+      setDragging(false);
+      setGuides([]);
+      if (pendingLabelTransform) {
+        void useAppStore
+          .getState()
+          .gestureAction({
+            type: "updateLabel",
+            id: pendingLabelTransform.id,
+            patch: pendingLabelTransform.patch,
+          });
+      }
+      void useAppStore.getState().endGesture();
+    }
+    const labelDrag = labelDragRef.current;
+    if (labelDrag && labelDrag.pointerId === event.pointerId) {
+      labelDragRef.current = null;
+      setDragging(false);
+      setGuides([]);
+      if (pendingLabelMove) {
+        void useAppStore
+          .getState()
+          .gestureAction({
+            type: "updateLabel",
+            id: labelDrag.id,
+            patch: { x: pendingLabelMove.x, z: pendingLabelMove.z },
+          });
+      }
+      void useAppStore.getState().endGesture();
+    }
     const drag = dragRef.current;
     if (drag && drag.pointerId === event.pointerId) {
       dragRef.current = null;
@@ -1274,6 +1553,29 @@ function RasterStage() {
     }
   }
 
+  const labelSelectionBoxes: SelectionBox[] = [];
+  if (selection.kind === "label" && meta?.camera) {
+    const label = project.labels.find((candidate) => candidate.id === selection.id);
+    if (label && !layerFlags.hiddenLabels.has(label.id)) {
+      const cam = meta.camera;
+      const projected = labelSelectionWorldCorners(
+        label,
+        project.enclosure,
+        label.x,
+        label.z,
+      ).map((point) => projectCamera(cam, point));
+      if (projected.every((point) => point !== null)) {
+        labelSelectionBoxes.push({
+          id: label.id,
+          corners: projected.map((point) => ({
+            x: point!.u * LOGICAL_WIDTH,
+            y: point!.v * LOGICAL_HEIGHT,
+          })),
+        });
+      }
+    }
+  }
+
   const visibleLabels = meta ? meta.labels.filter((label) => label.visible) : [];
   const visibleAssets = meta?.assets
     ? meta.assets.filter((asset) => asset.visible && asset.data_url)
@@ -1282,6 +1584,7 @@ function RasterStage() {
   const renderMs = meta ? Math.max(0, Math.round(meta.render_ms)) : null;
 
   const enclosure = project.enclosure;
+  const labelsById = new Map(project.labels.map((label) => [label.id, label]));
   let guideProjector:
     | ((x: number, z: number) => { x: number; y: number } | null)
     | null = null;
@@ -1342,7 +1645,7 @@ function RasterStage() {
         >
           <canvas ref={canvasRef} className="stage-canvas" />
 
-          {selectionBoxes.length > 0 && (
+          {(selectionBoxes.length > 0 || labelSelectionBoxes.length > 0) && (
             <svg
               className="stage-ring"
               viewBox={`0 0 ${LOGICAL_WIDTH} ${LOGICAL_HEIGHT}`}
@@ -1356,6 +1659,16 @@ function RasterStage() {
                 }
                 onRotatePointerDown={(event, id) =>
                   beginPartTransform(event, id, "rotate")
+                }
+              />
+              <PartSelectionOverlay
+                boxes={labelSelectionBoxes}
+                itemName="label"
+                onCornerPointerDown={(event, id, corner) =>
+                  beginLabelTransform(event, id, "resize", corner)
+                }
+                onRotatePointerDown={(event, id) =>
+                  beginLabelTransform(event, id, "rotate")
                 }
               />
             </svg>
@@ -1408,23 +1721,38 @@ function RasterStage() {
 
           {frameW > 0 && visibleLabels.length > 0 && (
             <div className="stage-labels" aria-hidden="true">
-              {visibleLabels.map((label) => (
-                <span
-                  key={label.id}
-                  className="stage-label"
-                  style={{
-                    left: `${label.u * 100}%`,
-                    top: `${label.v * 100}%`,
-                    fontSize: `${label.font_rel * frameW}px`,
-                    color: rgbCss(label.color),
-                    fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
-                    fontWeight: FONT_WEIGHTS[label.font] ?? 600,
-                    transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
-                  }}
-                >
-                  {label.text}
-                </span>
-              ))}
+              {visibleLabels.map((label) => {
+                const source = labelsById.get(label.id);
+                const interactive =
+                  !!source &&
+                  !layerFlags.hiddenLabels.has(label.id) &&
+                  !layerFlags.lockedLabels.has(label.id);
+                return (
+                  <span
+                    key={label.id}
+                    className={clsx("stage-label", interactive && "is-interactive")}
+                    data-label-id={source ? label.id : undefined}
+                    style={{
+                      left: `${label.u * 100}%`,
+                      top: `${label.v * 100}%`,
+                      fontSize: `${label.font_rel * frameW}px`,
+                      color: rgbCss(label.color),
+                      fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
+                      fontWeight: FONT_WEIGHTS[label.font] ?? 600,
+                      transform: labelOverlayTransform(
+                        label,
+                        meta?.camera ?? null,
+                        enclosure,
+                        frameW,
+                        frameH,
+                      ),
+                      transformOrigin: "center",
+                    }}
+                  >
+                    {label.text}
+                  </span>
+                );
+              })}
             </div>
           )}
 
