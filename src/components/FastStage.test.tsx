@@ -1,0 +1,452 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { topPpm } from "@/lib/format";
+import {
+  LOGICAL_HEIGHT,
+  LOGICAL_WIDTH,
+  type Label,
+  type Part,
+  type PreviewFrame,
+  type Project,
+} from "@/lib/types";
+
+vi.mock("@/lib/ipc", () => ({
+  ipc: {
+    artworkSrc: vi.fn().mockResolvedValue("data:image/png;base64,"),
+    renderPreview: vi.fn(),
+    applyAction: vi.fn(),
+  },
+}));
+
+import { ipc } from "@/lib/ipc";
+import { FastStage } from "@/components/FastStage";
+import { createInitialData, useAppStore } from "@/state/store";
+
+const mocked = vi.mocked(ipc);
+
+function makeKnob(id: number, overrides: Partial<Part> = {}): Part {
+  return {
+    id,
+    kind: "Knob",
+    name: `Knob ${id}`,
+    x: 0,
+    z: 0,
+    size: 18,
+    style: 0,
+    finish: "Brass",
+    color: [0.1, 0.1, 0.1],
+    aux_color: [0.9, 0.9, 0.9],
+    on: false,
+    side: 0,
+    value: 0.5,
+    component: "",
+    embed: 0,
+    scale: 1,
+    pointer_scale: 1,
+    cap_top_color: true,
+    color_metallic: 0,
+    color_roughness: 0.36,
+    aux_metallic: 0,
+    aux_roughness: 0.4,
+    rotation: 0,
+    asset_data: "",
+    asset_aspect: 1,
+    indicator_style: 0,
+    indicator_ticks: false,
+    indicator_minmax: false,
+    indicator_steps: 10,
+    visible: true,
+    locked: false,
+    color_tag: 0,
+    ...overrides,
+  };
+}
+
+function makeLabel(id: number, overrides: Partial<Label> = {}): Label {
+  return {
+    id,
+    text: "GAIN",
+    x: 0,
+    z: -20,
+    size: 2.4,
+    color: [0.95, 0.95, 0.9],
+    rotation: 0,
+    font: 0,
+    visible: true,
+    locked: false,
+    color_tag: 0,
+    ...overrides,
+  };
+}
+
+function makeProject(): Project {
+  return {
+    schema_version: 1,
+    next_id: 3,
+    name: "Screamer",
+    enclosure: {
+      preset: "1590B",
+      w: 60.5,
+      d: 112,
+      h: 31,
+      corner: 5,
+      material: "Powder",
+      color: [0.05, 0.06, 0.08],
+      screws: true,
+    },
+    parts: [
+      makeKnob(1),
+      makeKnob(2, { kind: "Footswitch", name: "Footswitch", size: 0, x: 0, z: 30 }),
+    ],
+    labels: [makeLabel(1)],
+    lights: [],
+    layers: [],
+  };
+}
+
+function makePreviewFrame(): PreviewFrame {
+  return {
+    meta: {
+      width: 2,
+      height: 2,
+      render_ms: 4,
+      top_ppm: 8,
+      labels: [
+        {
+          id: 1,
+          text: "GAIN",
+          u: 0.5,
+          v: 0.5,
+          font_rel: 0.04,
+          rotation: 0,
+          font: 0,
+          color: [0.95, 0.95, 0.9],
+          visible: true,
+        },
+      ],
+      camera: null,
+    },
+    pixels: new Uint8ClampedArray(16),
+  };
+}
+
+beforeEach(() => {
+  cleanup();
+  useAppStore.setState(createInitialData());
+  useAppStore.setState({
+    project: makeProject(),
+    viewMode: "fast",
+  });
+  mocked.artworkSrc.mockReset().mockResolvedValue("data:image/png;base64,");
+  mocked.renderPreview.mockReset();
+  mocked.applyAction
+    .mockReset()
+    .mockImplementation(async (project, action) =>
+      action.type === "movePart"
+        ? {
+            ...project,
+            parts: project.parts.map((part) =>
+              part.id === action.id ? { ...part, x: action.x, z: action.z } : part,
+            ),
+          }
+        : project,
+    );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("FastStage", () => {
+  it("renders parts and labels without calling renderPreview on mount or project changes", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const view = render(<FastStage />);
+
+    expect(view.container.querySelectorAll("[data-part-id]")).toHaveLength(2);
+    expect(view.getByText("GAIN")).toBeTruthy();
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(mocked.renderPreview).not.toHaveBeenCalled();
+
+    const moved = makeProject();
+    moved.parts = moved.parts.map((part) =>
+      part.id === 1 ? { ...part, x: 8, z: -6 } : part,
+    );
+    act(() => {
+      useAppStore.setState({ project: moved });
+    });
+
+    expect(view.container.querySelectorAll("[data-part-id]")).toHaveLength(2);
+    expect(mocked.renderPreview).not.toHaveBeenCalled();
+  });
+
+  it("skips hidden parts and labels in the fast layout", () => {
+    const project = makeProject();
+    project.parts[0].visible = false;
+    project.labels[0].visible = false;
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+    expect(view.container.querySelector(`[data-part-id="${project.parts[0].id}"]`)).toBeNull();
+    expect(
+      view.container.querySelector(`[data-part-id="${project.parts[1].id}"]`),
+    ).not.toBeNull();
+    expect(
+      view.container.querySelector(`[data-label-id="${project.labels[0].id}"]`),
+    ).toBeNull();
+  });
+
+  it("renders standard hardware models with their model-specific markers", () => {
+    const project = makeProject();
+    project.parts = [
+      makeKnob(1, {
+        component: "grayhill-947705-017",
+        x: -15,
+        z: -20,
+        indicator_style: 0,
+      }),
+      makeKnob(2, {
+        component: "nkk-mrk112-a",
+        x: 15,
+        z: -20,
+        indicator_style: 2,
+        indicator_ticks: true,
+        value: 0.75,
+      }),
+      makeKnob(3, {
+        component: "nkk-mrk206-a",
+        x: -15,
+        z: 10,
+        indicator_style: 2,
+        value: 0.25,
+      }),
+      makeKnob(4, {
+        kind: "Toggle",
+        name: "MTS toggle",
+        size: 0,
+        component: "mts-102-a2",
+        x: 15,
+        z: 10,
+        on: true,
+      }),
+      makeKnob(5, {
+        kind: "Footswitch",
+        name: "3PDT footswitch",
+        size: 0,
+        component: "3pdt-led-footswitch",
+        x: 0,
+        z: 35,
+        on: true,
+        cap_top_color: true,
+      }),
+    ];
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+
+    const models = [
+      "grayhill-947705-017",
+      "nkk-mrk112-a",
+      "nkk-mrk206-a",
+      "mts-102-a2",
+      "3pdt-led-footswitch",
+    ];
+    for (const model of models) {
+      expect(view.container.querySelector(`[data-component-model="${model}"]`)).not.toBeNull();
+    }
+    const grayhill = view.container.querySelector(
+      '[data-component-model="grayhill-947705-017"]',
+    );
+    expect(grayhill?.querySelector(".fast-knob-indicator")).toBeNull();
+    const nkk112 = view.container.querySelector('[data-component-model="nkk-mrk112-a"]');
+    expect(nkk112?.querySelector(".fast-knob-indicator")).not.toBeNull();
+    expect(nkk112?.querySelectorAll(".fast-knob-tick").length).toBeGreaterThan(0);
+    const nkk206 = view.container.querySelector('[data-component-model="nkk-mrk206-a"]');
+    expect(nkk206?.querySelector(".fast-knob-indicator")).not.toBeNull();
+    const mts = view.container.querySelector('[data-component-model="mts-102-a2"]');
+    expect(mts?.querySelector(".fast-toggle-lever")).not.toBeNull();
+    const threePdt = view.container.querySelector(
+      '[data-component-model="3pdt-led-footswitch"]',
+    );
+    expect(threePdt?.querySelector(".fast-footswitch-ring")).not.toBeNull();
+  });
+
+  it("renders a one-shot 3D preview on demand when clicking Preview 3D", async () => {
+    const putImageData = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      putImageData,
+    } as unknown as CanvasRenderingContext2D);
+    mocked.renderPreview.mockResolvedValueOnce(makePreviewFrame());
+
+    const view = render(<FastStage />);
+    fireEvent.click(screen.getByText("Preview 3D"));
+
+    await waitFor(() => expect(putImageData).toHaveBeenCalledTimes(1));
+    expect(mocked.renderPreview).toHaveBeenCalledTimes(1);
+    expect(mocked.renderPreview.mock.calls[0][0]).toMatchObject({
+      view3d: true,
+      width: 1024,
+      height: 750,
+      orthographic: false,
+    });
+    expect(screen.getByText("3D preview")).toBeTruthy();
+    expect(view.container.querySelector(".fast-preview")).toBeTruthy();
+    expect(screen.queryByText("Rendering preview…")).toBeNull();
+  });
+
+  it("renders the one-shot 3D preview with the active orthographic projection", async () => {
+    const putImageData = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      putImageData,
+    } as unknown as CanvasRenderingContext2D);
+    mocked.renderPreview.mockResolvedValueOnce(makePreviewFrame());
+    useAppStore.setState({ projection: "orthographic" });
+
+    render(<FastStage />);
+    fireEvent.click(screen.getByText("Preview 3D"));
+
+    await waitFor(() => expect(putImageData).toHaveBeenCalledTimes(1));
+    expect(mocked.renderPreview.mock.calls[0][0]).toMatchObject({
+      view3d: true,
+      orthographic: true,
+    });
+  });
+
+  describe("smart snapping", () => {
+    const rect = {
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      toJSON: () => ({}),
+    } as DOMRect;
+
+    function client(worldX: number, worldZ: number): { clientX: number; clientY: number } {
+      const ppm = topPpm(makeProject().enclosure);
+      return {
+        clientX: rect.left + (0.5 + (worldX * ppm) / LOGICAL_WIDTH) * rect.width,
+        clientY: rect.top + (0.5 + (worldZ * ppm) / LOGICAL_HEIGHT) * rect.height,
+      };
+    }
+
+    function startDrag(view: ReturnType<typeof render>): HTMLElement {
+      const frame = view.container.querySelector(".stage-frame") as HTMLElement;
+      const origin = client(0, 0);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...origin });
+      return frame;
+    }
+
+    function knobCircle(view: ReturnType<typeof render>): SVGCircleElement {
+      const circle = view.container.querySelector(
+        '[data-part-id="1"] circle',
+      ) as SVGCircleElement | null;
+      expect(circle).toBeTruthy();
+      return circle as SVGCircleElement;
+    }
+
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
+    });
+
+    it("snaps to another part's axes with guides and commits the snapped position", async () => {
+      const view = render(<FastStage />);
+      const frame = startDrag(view);
+      const ppm = topPpm(makeProject().enclosure);
+
+      fireEvent.pointerMove(frame, { pointerId: 1, ...client(2, 20) });
+
+      await waitFor(() =>
+        expect(
+          view.container.querySelector(
+            '[data-snap-guide="align"][data-guide-axis="x"]',
+          ),
+        ).toBeTruthy(),
+      );
+      expect(
+        view.container.querySelector('[data-snap-guide="align"][data-guide-axis="z"]'),
+      ).toBeTruthy();
+      // Raw (2, 20) snaps to x = 0 (footswitch centre) and z = 21 (edge to centre).
+      expect(Number(knobCircle(view).getAttribute("cx"))).toBeCloseTo(
+        LOGICAL_WIDTH / 2,
+        4,
+      );
+      expect(Number(knobCircle(view).getAttribute("cy"))).toBeCloseTo(
+        LOGICAL_HEIGHT / 2 + 21 * ppm,
+        4,
+      );
+
+      fireEvent.pointerUp(frame, { pointerId: 1, ...client(2, 20) });
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "movePart", id: 1 });
+      if (action?.type === "movePart") {
+        expect(action.x).toBeCloseTo(0, 3);
+        expect(action.z).toBeCloseTo(21, 3);
+      }
+      expect(view.container.querySelector("[data-snap-guide]")).toBeNull();
+    });
+
+    it("bypasses snapping while Alt is held", async () => {
+      const view = render(<FastStage />);
+      const frame = startDrag(view);
+
+      fireEvent.pointerMove(frame, { pointerId: 1, altKey: true, ...client(2, 20) });
+
+      await waitFor(() =>
+        expect(Number(knobCircle(view).getAttribute("cx"))).toBeCloseTo(
+          LOGICAL_WIDTH / 2 + 2 * topPpm(makeProject().enclosure),
+          4,
+        ),
+      );
+      expect(view.container.querySelector("[data-snap-guide]")).toBeNull();
+
+      fireEvent.pointerUp(frame, { pointerId: 1, altKey: true, ...client(2, 20) });
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      if (action?.type === "movePart") {
+        expect(action.x).toBeCloseTo(2, 3);
+        expect(action.z).toBeCloseTo(20, 3);
+      }
+    });
+
+    it("locks the drag to the dominant axis while Shift is held", async () => {
+      const view = render(<FastStage />);
+      const frame = startDrag(view);
+      const ppm = topPpm(makeProject().enclosure);
+
+      // Dominant horizontal movement: z stays at the drag origin.
+      fireEvent.pointerMove(frame, { pointerId: 1, shiftKey: true, ...client(5, 3) });
+
+      await waitFor(() =>
+        expect(Number(knobCircle(view).getAttribute("cx"))).toBeCloseTo(
+          LOGICAL_WIDTH / 2 + 5 * ppm,
+          4,
+        ),
+      );
+      expect(Number(knobCircle(view).getAttribute("cy"))).toBeCloseTo(
+        LOGICAL_HEIGHT / 2,
+        4,
+      );
+
+      fireEvent.pointerUp(frame, { pointerId: 1, shiftKey: true, ...client(5, 3) });
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      if (action?.type === "movePart") {
+        expect(action.x).toBeCloseTo(5, 3);
+        expect(action.z).toBeCloseTo(0, 3);
+      }
+    });
+  });
+});

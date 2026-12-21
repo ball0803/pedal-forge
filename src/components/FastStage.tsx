@@ -1,0 +1,1797 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import clsx from "clsx";
+import { ipc } from "@/lib/ipc";
+import { commandHint, runCommand } from "@/lib/commands";
+import {
+  clamp,
+  partOverlay,
+  rgbCss,
+  toErrorMessage,
+  topPpm,
+} from "@/lib/format";
+import {
+  clampPartPosition,
+  knobDiameter,
+  partCenterX,
+  partScale,
+} from "@/lib/partGeometry";
+import { snapPartMove, snapThresholdMm, type SnapGuide } from "@/lib/snapping";
+import { effectiveLayerFlags, labelsInDrawOrder } from "@/lib/layers";
+import {
+  CANVAS_FAST_LABEL,
+  CANVAS_HINT_FAST_IDLE,
+  CANVAS_HINT_FAST_SELECTED,
+  FONT_FAMILIES,
+  FONT_WEIGHTS,
+  PREVIEW_TITLE,
+  STAGE_FAST_LIVE,
+  STAGE_FAST_LIVE_HINT,
+  STAGE_PREVIEW,
+  STAGE_PREVIEW_CLOSE,
+  STAGE_PREVIEW_HINT,
+  STAGE_PREVIEW_LOADING,
+  STAGE_PREVIEW_TITLE,
+  STAGE_SNAP,
+  STAGE_SNAP_HINT,
+} from "@/lib/labels";
+import {
+  FULL_SIZE,
+  LOGICAL_HEIGHT,
+  LOGICAL_WIDTH,
+  PREVIEW_ASPECT,
+  type Finish,
+  type Light,
+  type LightPatch,
+  type Part,
+  type PartKind,
+  type PreviewFrame,
+  type Project,
+  type Rgb,
+} from "@/lib/types";
+import { useAppStore } from "@/state/store";
+import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
+import { SnapGuides } from "./SnapGuides";
+import { IconButton } from "./ui";
+import { IconMinus, IconPlus, IconX } from "./icons";
+
+const WHEEL_ZOOM_STEP = 0.1;
+const VIEWPORT_MARGIN = 48;
+const MIN_FRAME_WIDTH = 160;
+const FACE_CX = LOGICAL_WIDTH / 2;
+const FACE_CY = LOGICAL_HEIGHT / 2;
+
+const FINISH_FILL: Record<Finish, string> = {
+  Brass: "#b9975a",
+  Nickel: "#dbdee0",
+  BlackOxide: "#17171a",
+};
+
+const artworkSrcCache = new Map<string, Promise<string>>();
+
+function loadArtworkSrc(file: string): Promise<string> {
+  const cached = artworkSrcCache.get(file);
+  if (cached) {
+    return cached;
+  }
+  const request = ipc.artworkSrc(file);
+  artworkSrcCache.set(file, request);
+  request.catch(() => {
+    artworkSrcCache.delete(file);
+  });
+  return request;
+}
+
+function releasePointerCapture(element: HTMLElement | null, pointerId: number): void {
+  if (!element) {
+    return;
+  }
+  try {
+    if (element.hasPointerCapture(pointerId)) {
+      element.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // The pointer was already released.
+  }
+}
+
+function pickFast(
+  project: Project,
+  u: number,
+  v: number,
+  flags = effectiveLayerFlags(project),
+): number | null {
+  const enc = project.enclosure;
+  const ppm = topPpm(enc);
+  const wx = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+  const wz = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+  let best: { id: number; distance: number } | null = null;
+  for (const part of project.parts) {
+    if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
+      continue;
+    }
+    const px = partCenterX(part, enc);
+    const s = partScale(part);
+    let radius: number;
+    switch (part.kind) {
+      case "Knob":
+        radius = knobDiameter(part) * 0.5;
+        break;
+      case "Footswitch":
+        radius = 14 * s;
+        break;
+      case "Jack":
+        radius = 12;
+        break;
+      case "Toggle":
+        radius = 8 * s;
+        break;
+      case "Led":
+        radius = 8;
+        break;
+      case "Asset":
+        radius = Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5 + 2;
+        break;
+    }
+    const distance = Math.hypot(wx - px, wz - part.z);
+    if (distance <= Math.max(radius, 6) && (!best || distance < best.distance)) {
+      best = { id: part.id, distance };
+    }
+  }
+  return best ? best.id : null;
+}
+
+function darkenRgb(rgb: Rgb, factor: number): Rgb {
+  return [rgb[0] * factor, rgb[1] * factor, rgb[2] * factor];
+}
+
+function mixWithWhite(rgb: Rgb, amount: number): Rgb {
+  return [
+    rgb[0] + (1 - rgb[0]) * amount,
+    rgb[1] + (1 - rgb[1]) * amount,
+    rgb[2] + (1 - rgb[2]) * amount,
+  ];
+}
+
+function shadeHex(hex: string, factor: number): string {
+  const value = Number.parseInt(hex.slice(1), 16);
+  const r = clamp(Math.round(((value >> 16) & 0xff) * factor), 0, 255);
+  const g = clamp(Math.round(((value >> 8) & 0xff) * factor), 0, 255);
+  const b = clamp(Math.round((value & 0xff) * factor), 0, 255);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function renderKnobTicks(
+  part: Part,
+  px: number,
+  py: number,
+  ppm: number,
+  aux: string,
+): ReactNode {
+  if (!part.indicator_ticks) {
+    return null;
+  }
+  const rMm = knobDiameter(part) * 0.5;
+  const steps = clamp(Math.round(part.indicator_steps ?? 10), 2, 20);
+  const ring = rMm * 1.26;
+  const baseL = Math.max(rMm * 0.12, 0.7);
+  const baseW = Math.max(rMm * 0.035, 0.25);
+  const ticks: ReactNode[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const a = ((135 - (270 * i) / steps) * Math.PI) / 180;
+    const dx = -Math.sin(a);
+    const dy = -Math.cos(a);
+    const major = i === 0 || i === steps;
+    const length = baseL * (major ? 1.5 : 1) * ppm;
+    const strokeWidth = Math.max(0.9, baseW * ppm * (major ? 1.4 : 1));
+    const cx = px + dx * ring * ppm;
+    const cy = py + dy * ring * ppm;
+    ticks.push(
+      <line
+        key={i}
+        className="fast-knob-tick"
+        x1={cx - dx * length * 0.5}
+        y1={cy - dy * length * 0.5}
+        x2={cx + dx * length * 0.5}
+        y2={cy + dy * length * 0.5}
+        stroke={aux}
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+      />,
+    );
+  }
+  return <>{ticks}</>;
+}
+
+function renderKnobIndicator(
+  part: Part,
+  px: number,
+  py: number,
+  ppm: number,
+  aux: string,
+): ReactNode {
+  const style = Math.round(part.indicator_style ?? 0);
+  if (!part.component || style <= 0) {
+    return null;
+  }
+  const rt = 5.4 * partScale(part) * ppm;
+  const angle = ((135 + 270 * clamp(part.value, 0, 1)) * Math.PI) / 180;
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  if (style === 1) {
+    const radius = Math.max(0.45 * ppm, rt * 0.16);
+    return (
+      <g className="fast-knob-indicator">
+        <circle
+          cx={px + dx * rt * 0.62}
+          cy={py + dy * rt * 0.62}
+          r={radius}
+          fill={aux}
+        />
+      </g>
+    );
+  }
+  if (style === 2) {
+    return (
+      <g className="fast-knob-indicator">
+        <line
+          x1={px + dx * rt * 0.1}
+          y1={py + dy * rt * 0.1}
+          x2={px + dx * rt * 0.72}
+          y2={py + dy * rt * 0.72}
+          stroke={aux}
+          strokeWidth={Math.max(1.5, 2 * rt * 0.13)}
+          strokeLinecap="round"
+        />
+      </g>
+    );
+  }
+  const perpX = -dy;
+  const perpY = dx;
+  const tipX = px + dx * rt * 0.82;
+  const tipY = py + dy * rt * 0.82;
+  const baseX = px + dx * rt * 0.3;
+  const baseY = py + dy * rt * 0.3;
+  const halfWidth = rt * 0.24;
+  const leftX = baseX + perpX * halfWidth;
+  const leftY = baseY + perpY * halfWidth;
+  const rightX = baseX - perpX * halfWidth;
+  const rightY = baseY - perpY * halfWidth;
+  return (
+    <g className="fast-knob-indicator">
+      <polygon
+        points={`${tipX},${tipY} ${leftX},${leftY} ${rightX},${rightY}`}
+        fill={aux}
+      />
+    </g>
+  );
+}
+
+interface FastDragInfo {
+  id: number;
+  kind: PartKind;
+  pointerId: number;
+  offX: number;
+  offZ: number;
+  origX: number;
+  origZ: number;
+  /** Centre at drag start, used by the Shift axis lock. */
+  origCx: number;
+  origCz: number;
+}
+
+interface DragPosition {
+  id: number;
+  x: number;
+  z: number;
+}
+
+interface PendingMove {
+  x: number;
+  z: number;
+  guides: SnapGuide[];
+}
+
+interface FastLightDragInfo {
+  id: number;
+  mode: "move" | "aim";
+  pointerId: number;
+  offX: number;
+  offZ: number;
+  startX: number;
+  startY: number;
+  startYaw: number;
+  startPitch: number;
+}
+
+function topPointProjector(ppm: number): PointProjector {
+  return (point) => ({
+    x: LOGICAL_WIDTH / 2 + point[0] * ppm,
+    y: LOGICAL_HEIGHT / 2 + point[2] * ppm,
+  });
+}
+
+export function FastStage() {
+  const project = useAppStore((s) => s.project);
+  const selection = useAppStore((s) => s.selection);
+  const zoom = useAppStore((s) => s.zoom);
+  const snapEnabled = useAppStore((s) => s.snapEnabled);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const dragRef = useRef<FastDragInfo | null>(null);
+  const lightDragRef = useRef<FastLightDragInfo | null>(null);
+  const pendingLightRef = useRef<{ id: number; patch: LightPatch } | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingMoveRef = useRef<PendingMove | null>(null);
+  const latestPosRef = useRef<PendingMove | null>(null);
+  const mountedRef = useRef(true);
+  const previewTokenRef = useRef(0);
+
+  const [fitW, setFitW] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [dragPos, setDragPos] = useState<DragPosition | null>(null);
+  const [guides, setGuides] = useState<SnapGuide[]>([]);
+  const [pendingCommit, setPendingCommit] = useState<DragPosition | null>(null);
+  const [artSrc, setArtSrc] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewFrame, setPreviewFrame] = useState<PreviewFrame | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewTokenRef.current += 1;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      const drag = dragRef.current;
+      if (drag) {
+        dragRef.current = null;
+        releasePointerCapture(frameRef.current, drag.pointerId);
+      }
+      const lightDrag = lightDragRef.current;
+      if (lightDrag) {
+        lightDragRef.current = null;
+        releasePointerCapture(frameRef.current, lightDrag.pointerId);
+      }
+    };
+  }, []);
+
+  /* Fit the pedal frame inside the viewport; zoom scales only the CSS size. */
+  useLayoutEffect(() => {
+    const element = viewportRef.current;
+    if (!element) {
+      return;
+    }
+    const measure = (): void => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const base = Math.max(
+        MIN_FRAME_WIDTH,
+        Math.min(rect.width - VIEWPORT_MARGIN, (rect.height - VIEWPORT_MARGIN) * PREVIEW_ASPECT),
+      );
+      setFitW((current) => (Math.abs(current - base) < 0.5 ? current : base));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  /* Ctrl/Cmd + wheel over the viewport zooms the frame (no raster work). */
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) {
+      return;
+    }
+    const onWheel = (event: WheelEvent): void => {
+      if (!(event.ctrlKey || event.metaKey)) {
+        return;
+      }
+      event.preventDefault();
+      const store = useAppStore.getState();
+      const direction = event.deltaY < 0 ? 1 : -1;
+      store.setZoom(store.zoom + direction * WHEEL_ZOOM_STEP);
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const artFile = project?.enclosure.art?.file ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    setArtSrc(null);
+    if (!artFile) {
+      return;
+    }
+    loadArtworkSrc(artFile)
+      .then((src) => {
+        if (!cancelled) {
+          setArtSrc(src);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          // Missing artwork silently leaves the enclosure surface visible.
+          setArtSrc(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [artFile]);
+
+  /* Once the core confirms a moved part, stop drawing the optimistic position. */
+  useEffect(() => {
+    setPendingCommit(null);
+  }, [project]);
+
+  useEffect(() => {
+    if (!previewOpen || !previewFrame) {
+      return;
+    }
+    const canvas = previewCanvasRef.current;
+    if (!canvas) {
+      return;
+    }
+    const nextMeta = previewFrame.meta;
+    try {
+      canvas.width = nextMeta.width;
+      canvas.height = nextMeta.height;
+      const context = canvas.getContext("2d");
+      if (!context) {
+        return;
+      }
+      const pixels = new Uint8ClampedArray(previewFrame.pixels);
+      // jsdom has no ImageData constructor; putImageData only needs its shape.
+      const image =
+        typeof ImageData === "undefined"
+          ? ({ data: pixels, width: nextMeta.width, height: nextMeta.height } as ImageData)
+          : new ImageData(pixels, nextMeta.width, nextMeta.height);
+      context.putImageData(image, 0, 0);
+    } catch (error) {
+      useAppStore.getState().setStatus("error", `Preview failed: ${toErrorMessage(error)}`);
+    }
+  }, [previewOpen, previewFrame]);
+
+  useEffect(() => {
+    if (!previewOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      previewTokenRef.current += 1;
+      setPreviewOpen(false);
+      setPreviewLoading(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [previewOpen]);
+
+  const closePreview = (): void => {
+    previewTokenRef.current += 1;
+    setPreviewOpen(false);
+    setPreviewLoading(false);
+  };
+
+  const togglePreview = (): void => {
+    if (previewOpen) {
+      closePreview();
+      return;
+    }
+    const state = useAppStore.getState();
+    const current = state.project;
+    if (!current) {
+      return;
+    }
+    const token = ++previewTokenRef.current;
+    setPreviewOpen(true);
+    setPreviewLoading(true);
+    setPreviewFrame(null);
+    void ipc
+      .renderPreview({
+        project: current,
+        view3d: true,
+        width: FULL_SIZE.width,
+        height: FULL_SIZE.height,
+        yaw: state.orbit.yaw,
+        pitch: state.orbit.pitch,
+        orthographic: state.projection === "orthographic",
+      })
+      .then((frame) => {
+        if (!mountedRef.current || token !== previewTokenRef.current) {
+          return;
+        }
+        setPreviewFrame(frame);
+        setPreviewLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current || token !== previewTokenRef.current) {
+          return;
+        }
+        setPreviewOpen(false);
+        setPreviewLoading(false);
+        useAppStore.getState().setStatus("error", toErrorMessage(error));
+      });
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) {
+      return;
+    }
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    if (!frame || !current) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const ppm = topPpm(current.enclosure);
+    const flags = effectiveLayerFlags(current);
+    const lights = current.lights ?? [];
+    const pickableLights = lights.filter(
+      (light) => !flags.hiddenLights.has(light.id) && !flags.lockedLights.has(light.id),
+    );
+    const stateSelection = useAppStore.getState().selection;
+    const selectedLightId = stateSelection.kind === "light" ? stateSelection.id : null;
+    const lightHit = pickLightGizmo(
+      pickableLights,
+      topPointProjector(ppm),
+      u * LOGICAL_WIDTH,
+      v * LOGICAL_HEIGHT,
+      selectedLightId,
+    );
+    if (lightHit) {
+      const light = lights.find((candidate) => candidate.id === lightHit.id);
+      if (light) {
+        event.preventDefault();
+        try {
+          frame.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture is best-effort.
+        }
+        const store = useAppStore.getState();
+        store.select({ kind: "light", id: light.id });
+        const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+        const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+        lightDragRef.current = {
+          id: light.id,
+          mode: lightHit.mode,
+          pointerId: event.pointerId,
+          offX: lightHit.mode === "move" ? worldX - light.x : 0,
+          offZ: lightHit.mode === "move" ? worldZ - light.z : 0,
+          startX: event.clientX,
+          startY: event.clientY,
+          startYaw: light.yaw,
+          startPitch: light.pitch,
+        };
+        store.beginGesture();
+        setGuides([]);
+        setDragging(true);
+        return;
+      }
+    }
+    const hitId = pickFast(current, u, v);
+    if (hitId !== null) {
+      event.preventDefault();
+      try {
+        frame.setPointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture is best-effort.
+      }
+      const store = useAppStore.getState();
+      store.select({ kind: "part", id: hitId });
+      const part = current.parts.find((candidate) => candidate.id === hitId);
+      if (!part) {
+        return;
+      }
+      const ppm = topPpm(current.enclosure);
+      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+      const centreX = partCenterX(part, current.enclosure);
+      dragRef.current = {
+        id: part.id,
+        kind: part.kind,
+        pointerId: event.pointerId,
+        offX: part.kind === "Jack" ? 0 : worldX - centreX,
+        offZ: worldZ - part.z,
+        origX: part.x,
+        origZ: part.z,
+        origCx: centreX,
+        origCz: part.z,
+      };
+      latestPosRef.current = null;
+      pendingMoveRef.current = null;
+      setGuides([]);
+      setDragging(true);
+      return;
+    }
+    event.preventDefault();
+    useAppStore.getState().select({ kind: "enclosure" });
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const lightDrag = lightDragRef.current;
+    if (lightDrag && lightDrag.pointerId === event.pointerId) {
+      const frame = frameRef.current;
+      const current = useAppStore.getState().project;
+      if (!frame || !current) {
+        return;
+      }
+      const light = (current.lights ?? []).find((candidate) => candidate.id === lightDrag.id);
+      if (!light) {
+        return;
+      }
+      let patch: LightPatch;
+      if (lightDrag.mode === "aim") {
+        const dx = event.clientX - lightDrag.startX;
+        const dy = event.clientY - lightDrag.startY;
+        const yaw = Math.round(clamp(lightDrag.startYaw + dx * 0.5, -360, 360) * 10) / 10;
+        const pitch = Math.round(clamp(lightDrag.startPitch + dy * 0.5, -89, 89) * 10) / 10;
+        patch = { yaw, pitch };
+      } else {
+        const rect = frame.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) {
+          return;
+        }
+        const u = (event.clientX - rect.left) / rect.width;
+        const v = (event.clientY - rect.top) / rect.height;
+        const ppm = topPpm(current.enclosure);
+        const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+        const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+        const x = Math.round(clamp(worldX - lightDrag.offX, -500, 500) * 10) / 10;
+        const z = Math.round(clamp(worldZ - lightDrag.offZ, -500, 500) * 10) / 10;
+        patch = { x, z };
+      }
+      pendingLightRef.current = { id: lightDrag.id, patch };
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const pending = pendingLightRef.current;
+        pendingLightRef.current = null;
+        if (!pending) {
+          return;
+        }
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updateLight", id: pending.id, patch: pending.patch });
+      });
+      return;
+    }
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    const frame = frameRef.current;
+    const current = useAppStore.getState().project;
+    if (!frame || !current) {
+      return;
+    }
+    const part = current.parts.find((candidate) => candidate.id === drag.id);
+    if (!part) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const u = (event.clientX - rect.left) / rect.width;
+    const v = (event.clientY - rect.top) / rect.height;
+    const ppm = topPpm(current.enclosure);
+    const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+    const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+    const rawX = drag.kind === "Jack" ? 0 : worldX - drag.offX;
+    const rawZ = worldZ - drag.offZ;
+    const clamped = clampPartPosition(part, rawX, rawZ, current.enclosure);
+    let baseX = clamped.x;
+    let baseZ = clamped.z;
+    let lockAxis: "x" | "z" | null = null;
+    if (event.shiftKey && drag.kind !== "Jack") {
+      const dx = baseX - drag.origCx;
+      const dz = baseZ - drag.origCz;
+      if (Math.abs(dx) >= Math.abs(dz)) {
+        lockAxis = "z";
+        baseZ = drag.origCz;
+      } else {
+        lockAxis = "x";
+        baseX = drag.origCx;
+      }
+    }
+    const snapped = snapPartMove(
+      current,
+      part.id,
+      { x: baseX, z: baseZ },
+      {
+        thresholdMm: snapThresholdMm(rect.width, ppm),
+        enabled: useAppStore.getState().snapEnabled && !event.altKey,
+        lockAxis,
+        clampPosition: (x, z) => clampPartPosition(part, x, z, current.enclosure),
+      },
+    );
+    const next: PendingMove = { x: snapped.x, z: snapped.z, guides: snapped.guides };
+    latestPosRef.current = next;
+    pendingMoveRef.current = next;
+    if (rafRef.current !== null) {
+      return;
+    }
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      const move = pendingMoveRef.current;
+      const active = dragRef.current;
+      pendingMoveRef.current = null;
+      if (!move || !active) {
+        return;
+      }
+      setDragPos({ id: active.id, x: move.x, z: move.z });
+      setGuides(move.guides);
+    });
+  };
+
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const lightDrag = lightDragRef.current;
+    if (lightDrag && lightDrag.pointerId === event.pointerId) {
+      lightDragRef.current = null;
+      const pendingLight = pendingLightRef.current;
+      pendingLightRef.current = null;
+      releasePointerCapture(frameRef.current, event.pointerId);
+      setDragging(false);
+      if (pendingLight) {
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updateLight", id: pendingLight.id, patch: pendingLight.patch });
+      }
+      void useAppStore.getState().endGesture();
+      return;
+    }
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    releasePointerCapture(frameRef.current, event.pointerId);
+    dragRef.current = null;
+    pendingMoveRef.current = null;
+    const latest = latestPosRef.current;
+    latestPosRef.current = null;
+    setDragging(false);
+    setDragPos(null);
+    setGuides([]);
+    if (!latest) {
+      return;
+    }
+    const changed =
+      drag.kind === "Jack"
+        ? Math.abs(latest.z - drag.origZ) > 1e-6
+        : Math.abs(latest.x - drag.origX) > 1e-6 || Math.abs(latest.z - drag.origZ) > 1e-6;
+    if (!changed) {
+      return;
+    }
+    setPendingCommit({ id: drag.id, x: latest.x, z: latest.z });
+    void useAppStore
+      .getState()
+      .dispatch({
+        type: "movePart",
+        id: drag.id,
+        x: latest.x,
+        z: latest.z,
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setPendingCommit((current) =>
+            current && current.id === drag.id ? null : current,
+          );
+        }
+      });
+  };
+
+  if (!project) {
+    return null;
+  }
+
+  const enc = project.enclosure;
+  const ppm = topPpm(enc);
+  const frameW = fitW * zoom;
+  const frameH = frameW / PREVIEW_ASPECT;
+
+  const positionOf = (part: Part): { x: number; z: number } => {
+    if (dragPos && dragPos.id === part.id) {
+      return { x: dragPos.x, z: dragPos.z };
+    }
+    if (pendingCommit && pendingCommit.id === part.id) {
+      return { x: pendingCommit.x, z: pendingCommit.z };
+    }
+    return { x: part.x, z: part.z };
+  };
+
+  const faceW = enc.w * ppm;
+  const faceH = enc.d * ppm;
+  const faceX = FACE_CX - faceW / 2;
+  const faceY = FACE_CY - faceH / 2;
+  const faceRx = Math.min(enc.corner * ppm, faceW / 2, faceH / 2);
+  const faceFill =
+    enc.material === "Brushed"
+      ? "#a8abb0"
+      : enc.material === "DarkSteel"
+        ? "#47474a"
+        : rgbCss(enc.color);
+
+  const art = enc.art ?? null;
+  const showArt = art !== null && artSrc !== null;
+  const artRotation = art ? ((art.rotation % 360) + 360) % 360 : 0;
+  const artSwapped = artRotation === 90 || artRotation === 270;
+  const artBoxW = artSwapped ? faceH : faceW;
+  const artBoxH = artSwapped ? faceW : faceH;
+  const artFit =
+    art?.fit === "Cover"
+      ? "xMidYMid slice"
+      : art?.fit === "Contain"
+        ? "xMidYMid meet"
+        : "none";
+
+  const screwX = enc.w / 2 - enc.corner - 2.6;
+  const screwY = enc.d / 2 - enc.corner - 2.6;
+  const screwPositions: readonly [number, number][] = [
+    [-screwX, -screwY],
+    [screwX, -screwY],
+    [-screwX, screwY],
+    [screwX, screwY],
+  ];
+
+  const layerFlags = effectiveLayerFlags(project);
+  const partNodes: ReactNode[] = project.parts
+    .filter((part) => !layerFlags.hiddenParts.has(part.id))
+    .map((part) => {
+    const pos = positionOf(part);
+    const xMm = part.kind === "Jack" ? partCenterX(part, enc) : pos.x;
+    const zMm = pos.z;
+    const px = FACE_CX + xMm * ppm;
+    const py = FACE_CY + zMm * ppm;
+    const color = rgbCss(part.color);
+    const aux = rgbCss(part.aux_color);
+    const finish = FINISH_FILL[part.finish];
+
+    switch (part.kind) {
+      case "Knob": {
+        if (part.component === "grayhill-947705-017") {
+          const r = knobDiameter(part) * 0.5 * ppm;
+          return (
+            <g
+              key={part.id}
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              <ellipse
+                cx={px}
+                cy={py + r * 0.12 + 1.5}
+                rx={r * 1.03}
+                ry={r * 0.98}
+                fill="rgba(0,0,0,0.38)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r}
+                fill={color}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, r * 0.06)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r * 0.93}
+                fill="none"
+                stroke="rgba(0,0,0,0.22)"
+                strokeWidth={Math.max(0.75, r * 0.06)}
+                strokeDasharray={`${Math.max(1.5, r * 0.14)} ${Math.max(1.5, r * 0.12)}`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r * 0.78}
+                fill={rgbCss(mixWithWhite(part.color, 0.1))}
+                stroke="rgba(0,0,0,0.25)"
+                strokeWidth={Math.max(0.5, r * 0.02)}
+              />
+              <ellipse
+                cx={px - r * 0.24}
+                cy={py - r * 0.28}
+                rx={r * 0.36}
+                ry={r * 0.2}
+                fill="rgba(255,255,255,0.16)"
+              />
+              {renderKnobTicks(part, px, py, ppm, aux)}
+              {renderKnobIndicator(part, px, py, ppm, aux)}
+            </g>
+          );
+        }
+        if (part.component === "nkk-mrk112-a" || part.component === "nkk-mrk206-a") {
+          const s = partScale(part);
+          const r = 9.5 * s * ppm;
+          const isMrk206 = part.component === "nkk-mrk206-a";
+          const skirt = rgbCss(mixWithWhite(part.color, 0.4));
+          const bevel = rgbCss(mixWithWhite(part.color, 0.18));
+          const bossR = (isMrk206 ? 1.6 : 1.3) * s * ppm;
+          return (
+            <g
+              key={part.id}
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              <ellipse
+                cx={px}
+                cy={py + r * 0.1 + 1.5}
+                rx={r * 1.03}
+                ry={r * 0.98}
+                fill="rgba(0,0,0,0.38)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r}
+                fill={skirt}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, r * 0.045)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r * 0.92}
+                fill="none"
+                stroke="rgba(0,0,0,0.26)"
+                strokeWidth={Math.max(1, r * 0.07)}
+                strokeDasharray={`${Math.max(2, r * 0.14)} ${Math.max(2, r * 0.12)}`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r * 0.8}
+                fill={bevel}
+                stroke="rgba(0,0,0,0.28)"
+                strokeWidth={Math.max(0.75, r * 0.03)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r * 0.66}
+                fill={color}
+                stroke="rgba(0,0,0,0.35)"
+                strokeWidth={Math.max(0.75, r * 0.025)}
+              />
+              <ellipse
+                cx={px - r * 0.25}
+                cy={py - r * 0.3}
+                rx={r * 0.34}
+                ry={r * 0.18}
+                fill="rgba(255,255,255,0.16)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={bossR}
+                fill={finish}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.6, bossR * 0.18)}
+              />
+              <circle cx={px} cy={py} r={0.5 * s * ppm} fill="rgba(0,0,0,0.55)" />
+              {renderKnobTicks(part, px, py, ppm, aux)}
+              {renderKnobIndicator(part, px, py, ppm, aux)}
+            </g>
+          );
+        }
+        const r = knobDiameter(part) * 0.5 * ppm;
+        const angle = ((135 + 270 * clamp(part.value, 0, 1)) * Math.PI) / 180;
+        const sin = Math.sin(angle);
+        const cos = Math.cos(angle);
+        const pointerScale = clamp(part.pointer_scale ?? 1, 0.3, 2.5);
+        return (
+          <g
+            key={part.id}
+            data-part-id={part.id}
+            data-part-kind={part.kind}
+            data-component-model={part.component || undefined}
+          >
+            <ellipse
+              cx={px}
+              cy={py + r * 0.12 + 1.5}
+              rx={r * 1.03}
+              ry={r * 0.98}
+              fill="rgba(0,0,0,0.38)"
+            />
+            <circle
+              cx={px}
+              cy={py}
+              r={r}
+              fill={finish}
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={Math.max(1, r * 0.05)}
+            />
+            <circle
+              cx={px}
+              cy={py}
+              r={r * 0.86}
+              fill={color}
+              stroke="rgba(0,0,0,0.3)"
+              strokeWidth={Math.max(0.75, r * 0.025)}
+            />
+            <ellipse
+              cx={px - r * 0.28}
+              cy={py - r * 0.32}
+              rx={r * 0.42}
+              ry={r * 0.24}
+              fill="rgba(255,255,255,0.16)"
+              transform={`rotate(-32 ${px - r * 0.28} ${py - r * 0.32})`}
+            />
+            <line
+              x1={px + cos * r * 0.14}
+              y1={py + sin * r * 0.14}
+              x2={px + cos * r * 0.74}
+              y2={py + sin * r * 0.74}
+              stroke={aux}
+              strokeWidth={Math.max(1.5, r * 0.12 * pointerScale)}
+              strokeLinecap="round"
+            />
+            {renderKnobTicks(part, px, py, ppm, aux)}
+            {renderKnobIndicator(part, px, py, ppm, aux)}
+          </g>
+        );
+      }
+      case "Toggle": {
+        if (part.component === "mts-102-a2") {
+          const s = partScale(part);
+          const r = 5.5 * s * ppm;
+          const dir = part.on ? -1 : 1;
+          const leverEndX = px + dir * 3.3 * s * ppm;
+          return (
+            <g
+              key={part.id}
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              <ellipse
+                cx={px}
+                cy={py + r * 0.3}
+                rx={r * 1.03}
+                ry={r * 0.9}
+                fill="rgba(0,0,0,0.32)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r}
+                fill={finish}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, r * 0.07)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r * 0.9}
+                fill="none"
+                stroke="rgba(0,0,0,0.3)"
+                strokeWidth={Math.max(0.75, r * 0.07)}
+                strokeDasharray={`${Math.max(1.5, r * 0.14)} ${Math.max(1.5, r * 0.12)}`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={r * 0.68}
+                fill={finish}
+                stroke="rgba(0,0,0,0.45)"
+                strokeWidth={Math.max(0.6, r * 0.04)}
+              />
+              <ellipse
+                cx={px - r * 0.22}
+                cy={py - r * 0.24}
+                rx={r * 0.34}
+                ry={r * 0.18}
+                fill="rgba(255,255,255,0.12)"
+              />
+              <g className="fast-toggle-lever">
+                <line
+                  x1={px}
+                  y1={py + 0.5 * ppm}
+                  x2={leverEndX}
+                  y2={py + 0.5 * ppm}
+                  stroke="rgba(0,0,0,0.28)"
+                  strokeWidth={Math.max(2, 3.4 * s * ppm)}
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={px}
+                  y1={py}
+                  x2={leverEndX}
+                  y2={py}
+                  stroke="rgba(12,14,18,0.85)"
+                  strokeWidth={Math.max(2, 3.4 * s * ppm)}
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={px}
+                  y1={py}
+                  x2={leverEndX}
+                  y2={py}
+                  stroke={finish}
+                  strokeWidth={Math.max(1.5, 2.6 * s * ppm)}
+                  strokeLinecap="round"
+                />
+                <circle
+                  cx={leverEndX}
+                  cy={py}
+                  r={1.5 * s * ppm}
+                  fill={finish}
+                  stroke="rgba(0,0,0,0.55)"
+                  strokeWidth={Math.max(0.75, 0.45 * s * ppm)}
+                />
+                <ellipse
+                  cx={leverEndX - 0.45 * s * ppm}
+                  cy={py - 0.45 * s * ppm}
+                  rx={0.55 * s * ppm}
+                  ry={0.32 * s * ppm}
+                  fill="rgba(255,255,255,0.35)"
+                />
+              </g>
+            </g>
+          );
+        }
+        const s = partScale(part);
+        const outerR = 7.5 * s * ppm;
+        const innerR = 4.5 * s * ppm;
+        const ballR = 3.2 * s * ppm;
+        const ballY = py + (part.on ? -2.2 : 2.2) * s * ppm;
+        return (
+          <g
+            key={part.id}
+            data-part-id={part.id}
+            data-part-kind={part.kind}
+            data-component-model={part.component || undefined}
+          >
+            <ellipse
+              cx={px}
+              cy={py + outerR * 0.35}
+              rx={outerR * 1.05}
+              ry={outerR * 0.6}
+              fill="rgba(0,0,0,0.3)"
+            />
+            <circle
+              cx={px}
+              cy={py}
+              r={outerR}
+              fill={finish}
+              stroke="rgba(0,0,0,0.5)"
+              strokeWidth={Math.max(0.75, outerR * 0.08)}
+            />
+            <ellipse
+              cx={px - outerR * 0.3}
+              cy={py - outerR * 0.35}
+              rx={outerR * 0.4}
+              ry={outerR * 0.2}
+              fill="rgba(255,255,255,0.22)"
+            />
+            <circle cx={px} cy={py} r={innerR} fill="rgba(10,10,12,0.86)" />
+            <circle
+              cx={px}
+              cy={ballY}
+              r={ballR}
+              fill={color}
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={Math.max(0.75, ballR * 0.18)}
+            />
+            <circle
+              cx={px - ballR * 0.32}
+              cy={ballY - ballR * 0.34}
+              r={ballR * 0.28}
+              fill="rgba(255,255,255,0.45)"
+            />
+          </g>
+        );
+      }
+      case "Led": {
+        const R = Math.max(part.size, 4) * 0.5 * ppm;
+        const lensFill = part.on ? color : rgbCss(darkenRgb(part.color, 0.42));
+        return (
+          <g
+            key={part.id}
+            data-part-id={part.id}
+            data-part-kind={part.kind}
+            data-component-model={part.component || undefined}
+          >
+            {part.on && <circle cx={px} cy={py} r={R * 1.7} fill={color} opacity={0.22} />}
+            <circle
+              cx={px}
+              cy={py}
+              r={R * 1.15}
+              fill={finish}
+              stroke="rgba(0,0,0,0.5)"
+              strokeWidth={Math.max(0.75, R * 0.08)}
+            />
+            <circle
+              cx={px}
+              cy={py}
+              r={R}
+              fill={lensFill}
+              stroke="rgba(0,0,0,0.65)"
+              strokeWidth={Math.max(0.75, R * 0.08)}
+            />
+            {part.on && (
+              <circle
+                cx={px - R * 0.28}
+                cy={py - R * 0.3}
+                r={R * 0.34}
+                fill="rgba(255,255,255,0.85)"
+              />
+            )}
+          </g>
+        );
+      }
+      case "Footswitch": {
+        if (part.component === "3pdt-led-footswitch") {
+          const s = partScale(part);
+          const ringR = 10.65 * s * ppm;
+          const bodyR = 8.0 * s * ppm;
+          const nutR = 7.0 * s * ppm;
+          const capR = 5.59 * s * ppm;
+          const tipR = 4.85 * s * ppm;
+          const tipFill = part.cap_top_color ? color : finish;
+          const nutPoints = Array.from({ length: 6 }, (_, index) => {
+            const angle = (Math.PI / 3) * index;
+            return `${px + Math.cos(angle) * nutR},${py + Math.sin(angle) * nutR}`;
+          }).join(" ");
+          return (
+            <g
+              key={part.id}
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              {part.on && (
+                <circle
+                  cx={px}
+                  cy={py}
+                  r={ringR * 1.18}
+                  fill={aux}
+                  opacity={0.22}
+                />
+              )}
+              <ellipse
+                cx={px}
+                cy={py + ringR * 0.2}
+                rx={ringR * 1.02}
+                ry={ringR * 0.9}
+                fill="rgba(0,0,0,0.32)"
+              />
+              <circle
+                className="fast-footswitch-ring"
+                cx={px}
+                cy={py}
+                r={ringR}
+                fill={aux}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, ringR * 0.05)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={bodyR}
+                fill={finish}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, bodyR * 0.05)}
+              />
+              <polygon
+                points={nutPoints}
+                fill={shadeHex(finish, 0.8)}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, nutR * 0.045)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={capR}
+                fill={shadeHex(finish, 1.12)}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, capR * 0.055)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={tipR}
+                fill={tipFill}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, tipR * 0.045)}
+              />
+              <ellipse
+                cx={px - tipR * 0.28}
+                cy={py - tipR * 0.3}
+                rx={tipR * 0.4}
+                ry={tipR * 0.2}
+                fill="rgba(255,255,255,0.2)"
+              />
+            </g>
+          );
+        }
+        const s = partScale(part);
+        const outerR = 14 * s * ppm;
+        const innerR = 9.5 * s * ppm;
+        const capFill = part.cap_top_color ? color : finish;
+        return (
+          <g
+            key={part.id}
+            data-part-id={part.id}
+            data-part-kind={part.kind}
+            data-component-model={part.component || undefined}
+          >
+            <ellipse
+              cx={px}
+              cy={py + outerR * 0.25}
+              rx={outerR * 1.02}
+              ry={outerR * 0.85}
+              fill="rgba(0,0,0,0.32)"
+            />
+            <circle
+              cx={px}
+              cy={py}
+              r={outerR}
+              fill={finish}
+              stroke="rgba(0,0,0,0.5)"
+              strokeWidth={Math.max(0.8, outerR * 0.06)}
+            />
+            <circle
+              cx={px}
+              cy={py}
+              r={outerR * 0.76}
+              fill="none"
+              stroke="rgba(10,10,12,0.55)"
+              strokeWidth={Math.max(0.8, outerR * 0.06)}
+            />
+            <circle
+              cx={px}
+              cy={py}
+              r={innerR}
+              fill={capFill}
+              stroke="rgba(0,0,0,0.5)"
+              strokeWidth={Math.max(0.75, innerR * 0.06)}
+            />
+            <ellipse
+              cx={px - innerR * 0.3}
+              cy={py - innerR * 0.32}
+              rx={innerR * 0.42}
+              ry={innerR * 0.22}
+              fill="rgba(255,255,255,0.2)"
+            />
+          </g>
+        );
+      }
+      case "Jack": {
+        const side = part.side < 0 ? -1 : 1;
+        const wallX = FACE_CX + (side * faceW) / 2;
+        const layers = [
+          { lxStart: 0, lxEnd: 0.75, halfHeight: 6.2 },
+          { lxStart: 0.55, lxEnd: 2.05, halfHeight: 5.7 },
+          { lxStart: 1.65, lxEnd: 3.38, halfHeight: 4.6 },
+        ];
+        const strokeWidth = Math.max(0.75, ppm * 0.12);
+        const shadowEndX = wallX + side * 3.38 * ppm;
+        const shadowHeight = 2 * 6.2 * ppm;
+        return (
+          <g
+            key={part.id}
+            data-part-id={part.id}
+            data-part-kind={part.kind}
+            data-component-model={part.component || undefined}
+          >
+            <rect
+              x={Math.min(wallX, shadowEndX)}
+              y={py - 6.2 * ppm + 0.5 * ppm}
+              width={Math.abs(shadowEndX - wallX)}
+              height={shadowHeight}
+              rx={Math.min(shadowHeight / 2, 1.6 * ppm)}
+              fill="rgba(0,0,0,0.32)"
+            />
+            {layers.map((layer) => {
+              const x1 = wallX + side * layer.lxStart * ppm;
+              const x2 = wallX + side * layer.lxEnd * ppm;
+              const height = 2 * layer.halfHeight * ppm;
+              return (
+                <rect
+                  key={layer.lxStart}
+                  x={Math.min(x1, x2)}
+                  y={py - layer.halfHeight * ppm}
+                  width={Math.abs(x2 - x1)}
+                  height={height}
+                  rx={Math.min(height / 2, 1.6 * ppm)}
+                  fill={finish}
+                  stroke="rgba(0,0,0,0.5)"
+                  strokeWidth={strokeWidth}
+                />
+              );
+            })}
+            <ellipse
+              cx={wallX + side * 2.35 * ppm}
+              cy={py - 2.1 * ppm}
+              rx={0.82 * ppm}
+              ry={0.42 * ppm}
+              fill="rgba(255,255,255,0.22)"
+            />
+          </g>
+        );
+      }
+      case "Asset": {
+        if (!part.asset_data) {
+          return null;
+        }
+        const aspect = Math.max(0.05, part.asset_aspect ?? 1);
+        const w = part.size * aspect * ppm;
+        const h = part.size * ppm;
+        return (
+          <g
+            key={part.id}
+            data-part-id={part.id}
+            data-part-kind={part.kind}
+            data-component-model={part.component || undefined}
+          >
+            <image
+              href={part.asset_data}
+              x={px - w / 2}
+              y={py - h / 2}
+              width={w}
+              height={h}
+              preserveAspectRatio="none"
+              transform={`rotate(${part.rotation ?? 0} ${px} ${py})`}
+            />
+          </g>
+        );
+      }
+    }
+  });
+
+  let ring: { cx: number; cy: number; r: number } | null = null;
+  if (selection.kind === "part") {
+    const part = project.parts.find((candidate) => candidate.id === selection.id);
+    if (part && !layerFlags.hiddenParts.has(part.id)) {
+      const pos = positionOf(part);
+      const overlay = partOverlay({ ...part, x: pos.x, z: pos.z }, enc, ppm);
+      ring = {
+        cx: overlay.u * LOGICAL_WIDTH,
+        cy: overlay.v * LOGICAL_HEIGHT,
+        r: overlay.r_rel * LOGICAL_WIDTH,
+      };
+    }
+  }
+
+  const visibleLabels = labelsInDrawOrder(project)
+    .filter(
+      (label) =>
+        label.text.trim().length > 0 && !layerFlags.hiddenLabels.has(label.id),
+    )
+    .map((label) => ({
+      label,
+      u: 0.5 + (label.x * ppm) / LOGICAL_WIDTH,
+      v: 0.5 + (label.z * ppm) / LOGICAL_HEIGHT,
+      fontRel: label.size * (ppm / LOGICAL_WIDTH) * 1.38,
+    }))
+    .filter(({ u, v }) => u >= 0 && u <= 1 && v >= 0 && v <= 1);
+
+  const previewLabels = previewFrame
+    ? previewFrame.meta.labels.filter((label) => label.visible)
+    : [];
+
+  const hint =
+    selection.kind === "part" || selection.kind === "label" || selection.kind === "light"
+      ? CANVAS_HINT_FAST_SELECTED
+      : CANVAS_HINT_FAST_IDLE;
+  const fastLights = (project.lights ?? []).filter(
+    (light) => !layerFlags.hiddenLights.has(light.id),
+  );
+  const fastLightProjector = topPointProjector(ppm);
+
+  return (
+    <section className="dock stage-card" aria-label="Preview">
+      <header className="dock-head stage-head">
+        <h2 className="dock-title">{PREVIEW_TITLE}</h2>
+        <div className="stage-head-right">
+          <span className="stage-timing" title={STAGE_FAST_LIVE_HINT}>
+            {STAGE_FAST_LIVE}
+          </span>
+        </div>
+      </header>
+
+      <div className="stage-viewport" ref={viewportRef}>
+        <div
+          ref={frameRef}
+          className={clsx("stage-frame", "is-fast", dragging && "is-dragging")}
+          style={{
+            width: frameW > 0 ? `${frameW}px` : undefined,
+            height: frameH > 0 ? `${frameH}px` : undefined,
+          }}
+          role="application"
+          tabIndex={0}
+          aria-label={CANVAS_FAST_LABEL}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+        >
+          <svg
+            className="fast-svg"
+            viewBox={`0 0 ${LOGICAL_WIDTH} ${LOGICAL_HEIGHT}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="fast-sheen" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity={0.08} />
+                <stop offset="48%" stopColor="#ffffff" stopOpacity={0} />
+                <stop offset="100%" stopColor="#000000" stopOpacity={0.18} />
+              </linearGradient>
+              <clipPath id="fast-face-clip">
+                <rect x={faceX} y={faceY} width={faceW} height={faceH} rx={faceRx} />
+              </clipPath>
+            </defs>
+
+            <rect
+              x={faceX + 2}
+              y={faceY + 7}
+              width={faceW}
+              height={faceH}
+              rx={faceRx}
+              fill="rgba(0,0,0,0.5)"
+            />
+            <rect
+              x={faceX}
+              y={faceY}
+              width={faceW}
+              height={faceH}
+              rx={faceRx}
+              fill={faceFill}
+            />
+            {showArt && art && artSrc && (
+              <g clipPath="url(#fast-face-clip)">
+                <g transform={`rotate(${artRotation} ${FACE_CX} ${FACE_CY})`}>
+                  <image
+                    href={artSrc}
+                    x={FACE_CX - artBoxW / 2}
+                    y={FACE_CY - artBoxH / 2}
+                    width={artBoxW}
+                    height={artBoxH}
+                    preserveAspectRatio={artFit}
+                  />
+                </g>
+              </g>
+            )}
+            <rect
+              x={faceX}
+              y={faceY}
+              width={faceW}
+              height={faceH}
+              rx={faceRx}
+              fill="url(#fast-sheen)"
+            />
+            <rect
+              x={faceX}
+              y={faceY}
+              width={faceW}
+              height={faceH}
+              rx={faceRx}
+              fill="none"
+              stroke="rgba(8,10,14,0.85)"
+              strokeWidth={2}
+            />
+            <rect
+              x={faceX + 1.5}
+              y={faceY + 1.5}
+              width={Math.max(0, faceW - 3)}
+              height={Math.max(0, faceH - 3)}
+              rx={Math.max(0, faceRx - 1.5)}
+              fill="none"
+              stroke="rgba(255,255,255,0.14)"
+              strokeWidth={1}
+            />
+            {enc.screws &&
+              screwPositions.map(([sx, sy], index) => {
+                const cx = FACE_CX + sx * ppm;
+                const cy = FACE_CY + sy * ppm;
+                return (
+                  <g key={`screw-${index}`}>
+                    <circle cx={cx} cy={cy} r={2.1 * ppm} fill="#8c8f94" />
+                    <circle cx={cx} cy={cy} r={1.1 * ppm} fill="#1b1c1f" />
+                  </g>
+                );
+              })}
+
+            {partNodes}
+
+            {ring && (
+              <>
+                <circle
+                  cx={ring.cx}
+                  cy={ring.cy}
+                  r={ring.r}
+                  fill="none"
+                  stroke="#0b0e13"
+                  strokeWidth={4}
+                />
+                <circle
+                  cx={ring.cx}
+                  cy={ring.cy}
+                  r={ring.r}
+                  fill="none"
+                  stroke="#f4f7fb"
+                  strokeWidth={1.75}
+                />
+              </>
+            )}
+
+            {fastLights.map((light: Light) => (
+              <LightGizmo
+                key={`light-${light.id}`}
+                light={light}
+                selected={selection.kind === "light" && selection.id === light.id}
+                projector={fastLightProjector}
+              />
+            ))}
+          </svg>
+
+          <SnapGuides
+            guides={guides}
+            project={(x, z) => ({ x: FACE_CX + x * ppm, y: FACE_CY + z * ppm })}
+          />
+
+          {frameW > 0 && visibleLabels.length > 0 && (
+            <div className="stage-labels" aria-hidden="true">
+              {visibleLabels.map(({ label, u, v, fontRel }) => (
+                <span
+                  key={label.id}
+                  className="stage-label"
+                  data-label-id={label.id}
+                  style={{
+                    left: `${u * 100}%`,
+                    top: `${v * 100}%`,
+                    fontSize: `${fontRel * frameW}px`,
+                    color: rgbCss(label.color),
+                    fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
+                    fontWeight: FONT_WEIGHTS[label.font] ?? 600,
+                    transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
+                  }}
+                >
+                  {label.text}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {previewOpen && (
+            <div
+              className="fast-preview"
+              role="region"
+              aria-label={STAGE_PREVIEW_TITLE}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              <canvas ref={previewCanvasRef} />
+              {previewLoading && (
+                <div className="fast-preview-loading">{STAGE_PREVIEW_LOADING}</div>
+              )}
+              {previewFrame && previewLabels.length > 0 && (
+                <div className="stage-labels" aria-hidden="true">
+                  {previewLabels.map((label) => (
+                    <span
+                      key={label.id}
+                      className="stage-label"
+                      style={{
+                        left: `${label.u * 100}%`,
+                        top: `${label.v * 100}%`,
+                        fontSize: `${label.font_rel * frameW}px`,
+                        color: rgbCss(label.color),
+                        fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
+                        fontWeight: FONT_WEIGHTS[label.font] ?? 600,
+                        transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
+                      }}
+                    >
+                      {label.text}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className="fast-preview-close"
+                aria-label={STAGE_PREVIEW_CLOSE}
+                title={STAGE_PREVIEW_CLOSE}
+                onClick={closePreview}
+              >
+                <IconX size={13} />
+              </button>
+              <span className="fast-preview-bar">{STAGE_PREVIEW_TITLE}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="stage-hint" role="note">
+          {hint}
+        </div>
+
+        <div className="stage-zoom" role="group" aria-label="Zoom">
+          <IconButton
+            label="Zoom out"
+            title={commandHint("view.zoomOut")}
+            size="sm"
+            onClick={() => runCommand("view.zoomOut")}
+          >
+            <IconMinus size={14} />
+          </IconButton>
+          <span className="stage-zoom-value" title="Current zoom">
+            {Math.round(zoom * 100)}%
+          </span>
+          <IconButton
+            label="Zoom in"
+            title={commandHint("view.zoomIn")}
+            size="sm"
+            onClick={() => runCommand("view.zoomIn")}
+          >
+            <IconPlus size={14} />
+          </IconButton>
+          <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit"
+            title={commandHint("view.fit")}
+            onClick={() => runCommand("view.fit")}
+          >
+            Fit
+          </button>
+          <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit stage-snap"
+            aria-pressed={snapEnabled}
+            title={STAGE_SNAP_HINT}
+            onClick={() => runCommand("view.snap")}
+          >
+            {STAGE_SNAP}
+          </button>
+          <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit"
+            title={STAGE_PREVIEW_HINT}
+            disabled={previewLoading}
+            onClick={togglePreview}
+          >
+            {previewOpen ? STAGE_PREVIEW_CLOSE : STAGE_PREVIEW}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
