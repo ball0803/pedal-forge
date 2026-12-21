@@ -1,0 +1,323 @@
+import { useEffect } from "react";
+import { useAppStore } from "@/state/store";
+import { runCommand, ZOOM_STEP } from "@/lib/commands";
+import { isSelectionLocked } from "@/lib/layers";
+
+const NUDGE_STEP = 0.5;
+const NUDGE_COARSE_STEP = 2;
+
+/* Inputs that don't take typed text let global shortcuts keep working while
+   focused (a slider keeps focus after a drag); text entry owns its keys. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  "range",
+  "checkbox",
+  "radio",
+  "color",
+  "button",
+  "submit",
+  "reset",
+  "file",
+  "image",
+]);
+
+function isTextEntry(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  const tag = target.tagName;
+  if (tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  if (tag === "INPUT") {
+    const type = (target as HTMLInputElement).type.toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
+}
+
+function isRangeInput(target: EventTarget | null): boolean {
+  return target instanceof HTMLInputElement && target.type === "range";
+}
+
+function roundMm(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function nudge(event: KeyboardEvent, key: string, coarse: boolean): void {
+  const store = useAppStore.getState();
+  const selection = store.selection;
+  const project = store.project;
+  if (
+    !project ||
+    (selection.kind !== "part" && selection.kind !== "label" && selection.kind !== "light")
+  ) {
+    return;
+  }
+  if (isSelectionLocked(project, selection)) {
+    return;
+  }
+
+  const step = coarse ? NUDGE_COARSE_STEP : NUDGE_STEP;
+  let dx = 0;
+  let dz = 0;
+  switch (key) {
+    case "ArrowLeft":
+      dx = -step;
+      break;
+    case "ArrowRight":
+      dx = step;
+      break;
+    case "ArrowUp":
+      dz = -step;
+      break;
+    case "ArrowDown":
+      dz = step;
+      break;
+    default:
+      return;
+  }
+
+  if (selection.kind === "part") {
+    const part = project.parts.find((candidate) => candidate.id === selection.id);
+    if (!part) {
+      return;
+    }
+    // Jacks live on the enclosure sides, so only the vertical arrows move them.
+    if (part.kind === "Jack" && dx !== 0) {
+      return;
+    }
+    event.preventDefault();
+    const id = part.id;
+    // Offsets are applied to the latest project once earlier keys have landed,
+    // so fast repeated presses never overwrite one another.
+    void store.applyLatest(
+      (latest) => {
+        const target = latest.parts.find((candidate) => candidate.id === id);
+        if (!target) {
+          return null;
+        }
+        const patch =
+          target.kind === "Jack"
+            ? { z: roundMm(target.z + dz) }
+            : { x: roundMm(target.x + dx), z: roundMm(target.z + dz) };
+        return { type: "updatePart", id: target.id, patch };
+      },
+      { coalesce: `nudge:${id}` },
+    );
+    return;
+  }
+
+  if (selection.kind === "light") {
+    const light = project.lights.find((candidate) => candidate.id === selection.id);
+    if (!light) {
+      return;
+    }
+    event.preventDefault();
+    const id = light.id;
+    void store.applyLatest(
+      (latest) => {
+        const target = latest.lights.find((candidate) => candidate.id === id);
+        if (!target) {
+          return null;
+        }
+        return {
+          type: "updateLight",
+          id: target.id,
+          patch: { x: roundMm(target.x + dx), z: roundMm(target.z + dz) },
+        };
+      },
+      { coalesce: `nudge-light:${id}` },
+    );
+    return;
+  }
+
+  const label = project.labels.find((candidate) => candidate.id === selection.id);
+  if (!label) {
+    return;
+  }
+  event.preventDefault();
+  const id = label.id;
+  void store.applyLatest(
+    (latest) => {
+      const target = latest.labels.find((candidate) => candidate.id === id);
+      if (!target) {
+        return null;
+      }
+      return {
+        type: "updateLabel",
+        id: target.id,
+        patch: { x: roundMm(target.x + dx), z: roundMm(target.z + dz) },
+      };
+    },
+    { coalesce: `nudge-label:${id}` },
+  );
+}
+
+/**
+ * Global editor shortcuts. Fields keep their own keys (Escape reverts and
+ * blurs inside the field); dialogs handle their own Escape and focus traps.
+ */
+export function useKeyboard(): void {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isTextEntry(event.target)) {
+        return;
+      }
+      const store = useAppStore.getState();
+      if (store.dialog !== null || store.project === null || event.altKey) {
+        return;
+      }
+      const key = event.key;
+      const lower = key.toLowerCase();
+      const mod = event.ctrlKey || event.metaKey;
+
+      if (mod) {
+        if (lower === "z") {
+          event.preventDefault();
+          if (event.shiftKey) {
+            useAppStore.getState().redo();
+          } else {
+            useAppStore.getState().undo();
+          }
+          return;
+        }
+        if (lower === "y") {
+          event.preventDefault();
+          useAppStore.getState().redo();
+          return;
+        }
+        if (lower === "d") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("edit.duplicate");
+          }
+          return;
+        }
+        if (lower === "n") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("file.new");
+          }
+          return;
+        }
+        if (lower === "o") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("file.open");
+          }
+          return;
+        }
+        if (lower === "s") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("file.save");
+          }
+          return;
+        }
+        if (lower === "e") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("file.export");
+          }
+          return;
+        }
+        if (key === "/" || key === "?") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("view.shortcuts");
+          }
+          return;
+        }
+        if (key === "=" || key === "+") {
+          event.preventDefault();
+          const current = useAppStore.getState();
+          current.setZoom(current.zoom + ZOOM_STEP);
+          return;
+        }
+        if (key === "-" || key === "_") {
+          event.preventDefault();
+          const current = useAppStore.getState();
+          current.setZoom(current.zoom - ZOOM_STEP);
+          return;
+        }
+        return;
+      }
+
+      if (key === "Delete" || key === "Backspace") {
+        if (
+          (store.selection.kind === "part" ||
+            store.selection.kind === "label" ||
+            store.selection.kind === "light") &&
+          !(store.project && isSelectionLocked(store.project, store.selection))
+        ) {
+          event.preventDefault();
+          if (store.selection.kind === "part") {
+            void store.dispatch({ type: "deletePart", id: store.selection.id });
+          } else if (store.selection.kind === "label") {
+            void store.dispatch({ type: "deleteLabel", id: store.selection.id });
+          } else {
+            void store.dispatch({ type: "deleteLight", id: store.selection.id });
+          }
+        }
+        return;
+      }
+
+      if (key === "Escape") {
+        if (store.selection.kind !== "enclosure") {
+          event.preventDefault();
+          useAppStore.getState().select({ kind: "enclosure" });
+        }
+        return;
+      }
+
+      if (key.startsWith("Arrow")) {
+        // A focused slider owns its arrow keys for native stepping.
+        if (isRangeInput(event.target)) {
+          return;
+        }
+        nudge(event, key, event.shiftKey);
+        return;
+      }
+
+      if (event.repeat) {
+        return;
+      }
+
+      if (key === "2") {
+        event.preventDefault();
+        useAppStore.getState().setViewMode("3d");
+        return;
+      }
+      if (key === "3") {
+        event.preventDefault();
+        useAppStore.getState().setViewMode("fast");
+        return;
+      }
+      if (lower === "v") {
+        event.preventDefault();
+        runCommand("view.toggle");
+        return;
+      }
+      if (lower === "s") {
+        event.preventDefault();
+        runCommand("view.snap");
+        return;
+      }
+      if (key === "0") {
+        event.preventDefault();
+        runCommand("view.fit");
+        return;
+      }
+      if (key === "?") {
+        event.preventDefault();
+        runCommand("view.shortcuts");
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+}
