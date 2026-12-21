@@ -1,0 +1,749 @@
+import { create } from "zustand";
+import { ipc } from "@/lib/ipc";
+import { DEFAULT_ORBIT, clamp, clampOrbit, toErrorMessage, type Orbit } from "@/lib/format";
+import { DESKTOP_ONLY_EXPORT, SETTINGS_SAVED } from "@/lib/labels";
+import type {
+  Action,
+  BakeEvent,
+  BlenderInfo,
+  PresetInfo,
+  Project,
+  Projection,
+  Selection,
+  Settings,
+  ViewMode,
+} from "@/lib/types";
+
+export type BakeDone = Extract<BakeEvent, { type: "done" }>;
+export type DialogName = "export" | "settings" | "shortcuts" | "about" | "assetPicker";
+export type StatusKind = "info" | "success" | "error";
+
+export interface StatusMessage {
+  kind: StatusKind;
+  message: string;
+}
+
+export interface BakeState {
+  running: boolean;
+  log: string[];
+  done: BakeDone | null;
+  error: string | null;
+  cancelled: boolean;
+  startedAt: number | null;
+}
+
+export interface DispatchOptions {
+  /** Consecutive dispatches with the same key within the window share one undo step. */
+  coalesce?: string;
+}
+
+export const MIN_ZOOM = 0.5;
+export const MAX_ZOOM = 2.5;
+export const COALESCE_WINDOW_MS = 1200;
+export const MAX_BAKE_LOG = 200;
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function idleBake(): BakeState {
+  return {
+    running: false,
+    log: [],
+    done: null,
+    error: null,
+    cancelled: false,
+    startedAt: null,
+  };
+}
+
+/** The pristine data half of the store, shared by creation and tests. */
+export function createInitialData() {
+  return {
+    project: null as Project | null,
+    defaultProject: null as Project | null,
+    presets: [] as PresetInfo[],
+    settings: {
+      blender_path: null,
+      export_dir: null,
+      render_projection: "perspective",
+    } as Settings,
+    blender: { found: false, path: null, error: null } as BlenderInfo,
+    exportRoot: "",
+    isDesktop: false,
+    bootError: null as string | null,
+    selection: { kind: "enclosure" } as Selection,
+    viewMode: "3d" as ViewMode,
+    /** Projection of the live 3D preview. */
+    projection: "perspective" as Projection,
+    zoom: 1,
+    snapEnabled: true,
+    orbit: { ...DEFAULT_ORBIT } as Orbit,
+    status: { kind: "info", message: "" } as StatusMessage,
+    previewMs: null as number | null,
+    past: [] as Project[],
+    future: [] as Project[],
+    gestureBase: null as Project | null,
+    lastCoalesceKey: null as string | null,
+    lastCoalesceAt: 0,
+    savedSnapshot: null as string | null,
+    savedPath: null as string | null,
+    canUndo: false,
+    canRedo: false,
+    isDirty: false,
+    dialog: null as DialogName | null,
+    bake: idleBake(),
+  };
+}
+
+type Derived = Pick<AppState, "canUndo" | "canRedo" | "isDirty">;
+
+function derive(state: Pick<AppState, "past" | "future" | "project" | "savedSnapshot">): Derived {
+  return {
+    canUndo: state.past.length > 0,
+    canRedo: state.future.length > 0,
+    isDirty: state.project !== null && JSON.stringify(state.project) !== state.savedSnapshot,
+  };
+}
+
+function validSelection(selection: Selection, project: Project): Selection {
+  if (selection.kind === "part") {
+    return project.parts.some((part) => part.id === selection.id)
+      ? selection
+      : { kind: "enclosure" };
+  }
+  if (selection.kind === "label") {
+    return project.labels.some((label) => label.id === selection.id)
+      ? selection
+      : { kind: "enclosure" };
+  }
+  if (selection.kind === "light") {
+    return project.lights.some((light) => light.id === selection.id)
+      ? selection
+      : { kind: "enclosure" };
+  }
+  return selection;
+}
+
+/** Selection follow-ups that make adding and removing feel direct. */
+function selectionAfterAction(
+  action: Action,
+  selection: Selection,
+  before: Project,
+  after: Project,
+): Selection {
+  let next: Selection = selection;
+  switch (action.type) {
+    case "addPart": {
+      const last = after.parts[after.parts.length - 1];
+      if (last) {
+        next = { kind: "part", id: last.id };
+      }
+      break;
+    }
+    case "addLabel": {
+      const last = after.labels[after.labels.length - 1];
+      if (last) {
+        next = { kind: "label", id: last.id };
+      }
+      break;
+    }
+    case "addLight": {
+      const last = after.lights[after.lights.length - 1];
+      if (last) {
+        next = { kind: "light", id: last.id };
+      }
+      break;
+    }
+    case "duplicateLight": {
+      const known = new Set(before.lights.map((light) => light.id));
+      const created = after.lights.find((light) => !known.has(light.id));
+      if (created) {
+        next = { kind: "light", id: created.id };
+      }
+      break;
+    }
+    case "duplicatePart": {
+      const known = new Set(before.parts.map((part) => part.id));
+      const created = after.parts.find((part) => !known.has(part.id));
+      if (created) {
+        next = { kind: "part", id: created.id };
+      }
+      break;
+    }
+    case "duplicateLabel": {
+      const known = new Set(before.labels.map((label) => label.id));
+      const created = after.labels.find((label) => !known.has(label.id));
+      if (created) {
+        next = { kind: "label", id: created.id };
+      }
+      break;
+    }
+    case "deletePart":
+      if (selection.kind === "part" && selection.id === action.id) {
+        next = { kind: "enclosure" };
+      }
+      break;
+    case "deleteLabel":
+      if (selection.kind === "label" && selection.id === action.id) {
+        next = { kind: "enclosure" };
+      }
+      break;
+    case "deleteLight":
+      if (selection.kind === "light" && selection.id === action.id) {
+        next = { kind: "enclosure" };
+      }
+      break;
+    default:
+      break;
+  }
+  return validSelection(next, after);
+}
+
+/* Every domain action travels through one promise chain, so the core always
+   sees the result of the previous action and responses never land out of order. */
+let actionQueue: Promise<unknown> = Promise.resolve();
+
+/* Identifies the live Blender bake independently of the wall clock, so events
+   from an earlier run are ignored even if two runs start in the same millisecond. */
+let bakeRunCounter = 0;
+let activeBakeRun = 0;
+
+function enqueue<T>(task: () => Promise<T> | T): Promise<T> {
+  const run = actionQueue.then(task, task);
+  actionQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+export interface AppState {
+  /* Core-backed data */
+  project: Project | null;
+  defaultProject: Project | null;
+  presets: PresetInfo[];
+  settings: Settings;
+  blender: BlenderInfo;
+  exportRoot: string;
+  isDesktop: boolean;
+  bootError: string | null;
+
+  /* View state (never part of history) */
+  selection: Selection;
+  viewMode: ViewMode;
+  projection: Projection;
+  zoom: number;
+  /** Smart alignment, spacing and angle snapping while dragging parts. */
+  snapEnabled: boolean;
+  /** Orbit angles of the 3D preview, in degrees. */
+  orbit: Orbit;
+  status: StatusMessage;
+  previewMs: number | null;
+
+  /* History and persistence tracking */
+  past: Project[];
+  future: Project[];
+  gestureBase: Project | null;
+  lastCoalesceKey: string | null;
+  lastCoalesceAt: number;
+  savedSnapshot: string | null;
+  savedPath: string | null;
+
+  /* Derived */
+  canUndo: boolean;
+  canRedo: boolean;
+  isDirty: boolean;
+
+  /* Dialogs and Blender bake */
+  dialog: DialogName | null;
+  bake: BakeState;
+
+  /* Actions */
+  bootstrap(): Promise<void>;
+  refreshBootstrap(): Promise<void>;
+  dispatch(action: Action, opts?: DispatchOptions): Promise<void>;
+  /**
+   * Builds an action from the latest project once earlier queued actions have
+   * landed. Used for relative edits such as keyboard nudges, so rapid keys
+   * never compute offsets from a stale snapshot.
+   */
+  applyLatest(
+    build: (project: Project) => Action | null,
+    opts?: DispatchOptions,
+  ): Promise<void>;
+  beginGesture(): void;
+  gestureAction(action: Action): Promise<void>;
+  endGesture(): Promise<void>;
+  undo(): void;
+  redo(): void;
+  select(selection: Selection): void;
+  setViewMode(mode: ViewMode): void;
+  setProjection(projection: Projection): void;
+  setZoom(zoom: number): void;
+  setSnapEnabled(enabled: boolean): void;
+  setOrbit(yaw: number, pitch: number): void;
+  resetOrbit(): void;
+  setPreviewMs(ms: number | null): void;
+  setStatus(kind: StatusKind, message: string): void;
+  openDialog(dialog: DialogName): void;
+  closeDialog(): void;
+  newProject(): void;
+  saveProject(): Promise<void>;
+  openProject(): Promise<void>;
+  updateSettings(
+    settings: Settings,
+    options?: { closeDialog?: boolean; silent?: boolean },
+  ): Promise<void>;
+  startBake(): Promise<void>;
+  cancelBake(): Promise<void>;
+  openFolder(path: string): Promise<void>;
+}
+
+export const useAppStore = create<AppState>()((set, get) => {
+  const update = (partial: Partial<AppState>): void => {
+    set((state) => {
+      const next = { ...state, ...partial };
+      return { ...partial, ...derive(next) };
+    });
+  };
+
+  return {
+    ...createInitialData(),
+
+    async bootstrap() {
+      set({ bootError: null });
+      try {
+        const res = await ipc.bootstrap();
+        update({
+          project: clone(res.project),
+          defaultProject: clone(res.project),
+          presets: res.presets,
+          settings: res.settings,
+          blender: res.blender,
+          exportRoot: res.export_root,
+          isDesktop: res.is_desktop,
+          bootError: null,
+          selection: { kind: "enclosure" },
+          viewMode: "3d",
+          // `--top` used to open the flat layout; the 3D preview now provides it
+          // by snapping to the top axis in an orthographic projection.
+          projection: res.view3d ? "perspective" : "orthographic",
+          zoom: 1,
+          orbit: res.view3d ? { ...DEFAULT_ORBIT } : { yaw: 0, pitch: 90 },
+          status: { kind: "info", message: "Ready" },
+          past: [],
+          future: [],
+          gestureBase: null,
+          lastCoalesceKey: null,
+          lastCoalesceAt: 0,
+          savedSnapshot: JSON.stringify(res.project),
+          savedPath: null,
+        });
+      } catch (error) {
+        set({ bootError: toErrorMessage(error) });
+      }
+    },
+
+    async refreshBootstrap() {
+      try {
+        const res = await ipc.bootstrap();
+        const current = get();
+        update({
+          settings: res.settings,
+          blender: res.blender,
+          exportRoot: res.export_root,
+          presets: res.presets.length > 0 ? res.presets : current.presets,
+        });
+      } catch (error) {
+        set({ status: { kind: "error", message: toErrorMessage(error) } });
+      }
+    },
+
+    dispatch(action, opts) {
+      return get().applyLatest(() => action, opts);
+    },
+
+    applyLatest(build, opts) {
+      return enqueue(async () => {
+        const project = get().project;
+        if (!project) {
+          return;
+        }
+        const action = build(project);
+        if (!action) {
+          return;
+        }
+        try {
+          const next = await ipc.applyAction(project, action);
+          const state = get();
+          const now = Date.now();
+          const key = opts?.coalesce ?? null;
+          let past = state.past;
+          let future = state.future;
+          let lastCoalesceKey = state.lastCoalesceKey;
+          let lastCoalesceAt = state.lastCoalesceAt;
+
+          if (state.gestureBase === null) {
+            const continues =
+              key !== null &&
+              key === state.lastCoalesceKey &&
+              now - state.lastCoalesceAt < COALESCE_WINDOW_MS;
+            if (continues) {
+              lastCoalesceAt = now;
+            } else {
+              past = [...state.past, clone(project)];
+              future = [];
+              lastCoalesceKey = key;
+              lastCoalesceAt = key !== null ? now : 0;
+            }
+          }
+
+          update({
+            project: next,
+            past,
+            future,
+            lastCoalesceKey,
+            lastCoalesceAt,
+            selection: selectionAfterAction(action, state.selection, project, next),
+          });
+        } catch (error) {
+          set({ status: { kind: "error", message: toErrorMessage(error) } });
+        }
+      });
+    },
+
+    beginGesture() {
+      const state = get();
+      if (!state.project || state.gestureBase !== null) {
+        return;
+      }
+      set({ gestureBase: clone(state.project) });
+    },
+
+    gestureAction(action) {
+      if (get().gestureBase === null) {
+        return get().dispatch(action);
+      }
+      return enqueue(async () => {
+        const project = get().project;
+        if (!project || get().gestureBase === null) {
+          return;
+        }
+        try {
+          const next = await ipc.applyAction(project, action);
+          const state = get();
+          if (state.gestureBase === null) {
+            return;
+          }
+          update({
+            project: next,
+            selection: validSelection(state.selection, next),
+          });
+        } catch (error) {
+          set({ status: { kind: "error", message: toErrorMessage(error) } });
+        }
+      });
+    },
+
+    endGesture() {
+      if (get().gestureBase === null) {
+        return Promise.resolve();
+      }
+      return enqueue(() => {
+        const state = get();
+        const base = state.gestureBase;
+        if (!base) {
+          return;
+        }
+        const changed =
+          state.project !== null && JSON.stringify(state.project) !== JSON.stringify(base);
+        if (changed) {
+          update({
+            past: [...state.past, base],
+            future: [],
+            gestureBase: null,
+            lastCoalesceKey: null,
+            lastCoalesceAt: 0,
+          });
+        } else {
+          update({ gestureBase: null });
+        }
+      });
+    },
+
+    undo() {
+      const state = get();
+      if (state.past.length === 0 || !state.project) {
+        return;
+      }
+      const previous = state.past[state.past.length - 1];
+      const project = clone(previous);
+      update({
+        project,
+        past: state.past.slice(0, -1),
+        future: [...state.future, clone(state.project)],
+        selection: validSelection(state.selection, project),
+        gestureBase: null,
+        lastCoalesceKey: null,
+        lastCoalesceAt: 0,
+        status: { kind: "info", message: "Undo" },
+      });
+    },
+
+    redo() {
+      const state = get();
+      if (state.future.length === 0 || !state.project) {
+        return;
+      }
+      const next = state.future[state.future.length - 1];
+      const project = clone(next);
+      update({
+        project,
+        past: [...state.past, clone(state.project)],
+        future: state.future.slice(0, -1),
+        selection: validSelection(state.selection, project),
+        gestureBase: null,
+        lastCoalesceKey: null,
+        lastCoalesceAt: 0,
+        status: { kind: "info", message: "Redo" },
+      });
+    },
+
+    select(selection) {
+      const project = get().project;
+      set({ selection: project ? validSelection(selection, project) : selection });
+    },
+
+    setViewMode(viewMode) {
+      set({ viewMode });
+    },
+
+    setProjection(projection) {
+      set({ projection });
+    },
+
+    setZoom(zoom) {
+      set({ zoom: clamp(zoom, MIN_ZOOM, MAX_ZOOM) });
+    },
+    setSnapEnabled(enabled) {
+      set({ snapEnabled: enabled });
+    },
+    setOrbit(yaw, pitch) {
+      set({ orbit: clampOrbit(yaw, pitch) });
+    },
+    resetOrbit() {
+      set({ orbit: { ...DEFAULT_ORBIT } });
+    },
+
+    setPreviewMs(ms) {
+      set({ previewMs: ms });
+    },
+
+    setStatus(kind, message) {
+      set({ status: { kind, message } });
+    },
+
+    openDialog(dialog) {
+      set({ dialog });
+    },
+
+    closeDialog() {
+      set({ dialog: null });
+    },
+
+    newProject() {
+      const state = get();
+      if (!state.defaultProject) {
+        return;
+      }
+      update({
+        project: clone(state.defaultProject),
+        past: [],
+        future: [],
+        selection: { kind: "enclosure" },
+        zoom: 1,
+        savedSnapshot: null,
+        savedPath: null,
+        gestureBase: null,
+        lastCoalesceKey: null,
+        lastCoalesceAt: 0,
+        status: { kind: "info", message: "Started a new default project" },
+      });
+    },
+
+    async saveProject() {
+      const project = get().project;
+      if (!project) {
+        return;
+      }
+      const snapshot = JSON.stringify(project);
+      try {
+        const path = await ipc.saveProject(clone(project));
+        if (!path) {
+          return;
+        }
+        update({
+          savedPath: path,
+          savedSnapshot: snapshot,
+          status: { kind: "success", message: `Saved to ${path}` },
+        });
+      } catch (error) {
+        set({ status: { kind: "error", message: toErrorMessage(error) } });
+      }
+    },
+
+    async openProject() {
+      try {
+        const result = await ipc.openProject();
+        if (!result) {
+          return;
+        }
+        update({
+          project: clone(result.project),
+          past: [],
+          future: [],
+          selection: { kind: "enclosure" },
+          zoom: 1,
+          gestureBase: null,
+          lastCoalesceKey: null,
+          lastCoalesceAt: 0,
+          savedPath: result.path,
+          savedSnapshot: JSON.stringify(result.project),
+          status: { kind: "success", message: `Opened ${result.path}` },
+        });
+      } catch (error) {
+        set({ status: { kind: "error", message: toErrorMessage(error) } });
+      }
+    },
+
+    async updateSettings(settings, options) {
+      try {
+        const res = await ipc.saveSettings(settings);
+        const closeDialog = options?.closeDialog ?? true;
+        update({
+          settings: res.settings,
+          blender: res.blender,
+          exportRoot: res.export_root,
+          ...(closeDialog ? { dialog: null } : {}),
+          ...(options?.silent
+            ? {}
+            : { status: { kind: "success", message: SETTINGS_SAVED } }),
+        });
+      } catch (error) {
+        set({ status: { kind: "error", message: toErrorMessage(error) } });
+      }
+    },
+
+    async startBake() {
+      const state = get();
+      if (!state.isDesktop) {
+        set({ status: { kind: "error", message: DESKTOP_ONLY_EXPORT } });
+        return;
+      }
+      if (state.bake.running) {
+        return;
+      }
+      const project = state.project;
+      if (!project) {
+        return;
+      }
+
+      const runId = ++bakeRunCounter;
+      activeBakeRun = runId;
+      const startedAt = Date.now();
+      set({
+        bake: {
+          running: true,
+          log: [],
+          done: null,
+          error: null,
+          cancelled: false,
+          startedAt,
+        },
+      });
+
+      const isCurrentRun = (current: AppState): boolean =>
+        activeBakeRun === runId && current.bake.startedAt === startedAt;
+
+      const onEvent = (event: BakeEvent): void => {
+        if (activeBakeRun !== runId) {
+          return;
+        }
+        if (event.type === "progress") {
+          set((current) => {
+            if (!isCurrentRun(current) || !current.bake.running) {
+              return current;
+            }
+            const log = [...current.bake.log, event.message];
+            const trimmed =
+              log.length > MAX_BAKE_LOG ? log.slice(log.length - MAX_BAKE_LOG) : log;
+            return { bake: { ...current.bake, log: trimmed } };
+          });
+          return;
+        }
+        const error = event.error ?? (event.ok ? null : "Export failed");
+        const status: StatusMessage = event.cancelled
+          ? { kind: "info", message: "Export cancelled." }
+          : event.ok
+            ? {
+                kind: "success",
+                message: event.summary
+                  ? `Export complete — ${event.summary}`
+                  : "Export complete",
+              }
+            : { kind: "error", message: error ?? "Export failed" };
+        set((current) => {
+          if (!isCurrentRun(current)) {
+            return current;
+          }
+          return {
+            bake: {
+              ...current.bake,
+              running: false,
+              done: event,
+              cancelled: event.cancelled,
+              error,
+            },
+            status,
+          };
+        });
+      };
+
+      try {
+        // The command only starts the job: it resolves once the Blender
+        // process has been spawned (or rejects synchronously when the
+        // preflight fails). Progress and the result arrive on the channel,
+        // so the bake keeps running after this promise settles.
+        await ipc.startBake(clone(project), onEvent);
+      } catch (error) {
+        const message = toErrorMessage(error);
+        set((current) => {
+          if (!isCurrentRun(current)) {
+            return current;
+          }
+          return {
+            bake: { ...current.bake, running: false, error: message },
+            status: { kind: "error", message },
+          };
+        });
+      }
+    },
+
+    async cancelBake() {
+      try {
+        await ipc.cancelBake();
+      } catch (error) {
+        set({ status: { kind: "error", message: toErrorMessage(error) } });
+      }
+    },
+
+    async openFolder(path) {
+      try {
+        await ipc.openFolder(path);
+      } catch (error) {
+        set({ status: { kind: "error", message: toErrorMessage(error) } });
+      }
+    },
+  };
+});
