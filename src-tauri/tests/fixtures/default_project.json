@@ -1,0 +1,559 @@
+{
+  "schema_version": 1,
+  "next_id": 15,
+  "name": "velvet-drive",
+  "enclosure": {
+    "preset": "1590B · 60.5 × 112 × 31",
+    "w": 60.5,
+    "d": 112.0,
+    "h": 31.0,
+    "corner": 4.2,
+    "material": "Powder",
+    "color": [
+      0.7254902,
+      0.6745098,
+      0.5882353
+    ],
+    "screws": true,
+    "art": null
+  },
+  "parts": [
+    {
+      "id": 1,
+      "kind": "Knob",
+      "name": "Drive",
+      "x": -17.0,
+      "z": -39.0,
+      "size": 17.0,
+      "style": 0,
+      "finish": "Brass",
+      "color": [
+        0.20784314,
+        0.3764706,
+        0.3647059
+      ],
+      "aux_color": [
+        0.7254902,
+        0.6745098,
+        0.5882353
+      ],
+      "on": false,
+      "side": 0,
+      "value": 0.58,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.0,
+      "color_roughness": 0.36,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 2,
+      "kind": "Knob",
+      "name": "Tone",
+      "x": 0.0,
+      "z": -39.0,
+      "size": 17.0,
+      "style": 1,
+      "finish": "Brass",
+      "color": [
+        0.20784314,
+        0.3764706,
+        0.3647059
+      ],
+      "aux_color": [
+        0.7254902,
+        0.6745098,
+        0.5882353
+      ],
+      "on": false,
+      "side": 0,
+      "value": 0.46,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.0,
+      "color_roughness": 0.36,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 3,
+      "kind": "Knob",
+      "name": "Level",
+      "x": 17.0,
+      "z": -39.0,
+      "size": 17.0,
+      "style": 0,
+      "finish": "Brass",
+      "color": [
+        0.20784314,
+        0.3764706,
+        0.3647059
+      ],
+      "aux_color": [
+        0.7254902,
+        0.6745098,
+        0.5882353
+      ],
+      "on": false,
+      "side": 0,
+      "value": 0.64,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.0,
+      "color_roughness": 0.36,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 4,
+      "kind": "Led",
+      "name": "Status LED",
+      "x": -19.0,
+      "z": -13.0,
+      "size": 8.0,
+      "style": 0,
+      "finish": "Brass",
+      "color": [
+        1.0,
+        0.23137255,
+        0.18431373
+      ],
+      "aux_color": [
+        0.3529412,
+        0.050980393,
+        0.039215688
+      ],
+      "on": true,
+      "side": 0,
+      "value": 0.5,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.0,
+      "color_roughness": 0.36,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 5,
+      "kind": "Toggle",
+      "name": "Mode toggle",
+      "x": 19.0,
+      "z": -13.0,
+      "size": 15.0,
+      "style": 0,
+      "finish": "Brass",
+      "color": [
+        0.6627451,
+        0.7764706,
+        0.75686276
+      ],
+      "aux_color": [
+        0.6627451,
+        0.7764706,
+        0.75686276
+      ],
+      "on": true,
+      "side": 0,
+      "value": 0.5,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.35,
+      "color_roughness": 0.28,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 6,
+      "kind": "Footswitch",
+      "name": "Footswitch",
+      "x": 0.0,
+      "z": 33.0,
+      "size": 28.0,
+      "style": 0,
+      "finish": "Brass",
+      "color": [
+        0.20784314,
+        0.3764706,
+        0.3647059
+      ],
+      "aux_color": [
+        0.7254902,
+        0.6745098,
+        0.5882353
+      ],
+      "on": false,
+      "side": 0,
+      "value": 0.5,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.0,
+      "color_roughness": 0.36,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 7,
+      "kind": "Jack",
+      "name": "Input jack",
+      "x": 0.0,
+      "z": 12.0,
+      "size": 0.0,
+      "style": 0,
+      "finish": "Brass",
+      "color": [
+        0.7882353,
+        0.654902,
+        0.41568628
+      ],
+      "aux_color": [
+        0.02,
+        0.02,
+        0.02
+      ],
+      "on": false,
+      "side": -1,
+      "value": 0.5,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.0,
+      "color_roughness": 0.36,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 8,
+      "kind": "Jack",
+      "name": "Output jack",
+      "x": 0.0,
+      "z": 12.0,
+      "size": 0.0,
+      "style": 0,
+      "finish": "Brass",
+      "color": [
+        0.7882353,
+        0.654902,
+        0.41568628
+      ],
+      "aux_color": [
+        0.02,
+        0.02,
+        0.02
+      ],
+      "on": false,
+      "side": 1,
+      "value": 0.5,
+      "component": "",
+      "embed": 0.0,
+      "scale": 1.0,
+      "pointer_scale": 1.0,
+      "cap_top_color": true,
+      "color_metallic": 0.0,
+      "color_roughness": 0.36,
+      "aux_metallic": 0.0,
+      "aux_roughness": 0.4,
+      "rotation": 0.0,
+      "asset_data": "",
+      "asset_aspect": 1.0,
+      "indicator_style": 0,
+      "indicator_ticks": false,
+      "indicator_minmax": false,
+      "indicator_steps": 10,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    }
+  ],
+  "labels": [
+    {
+      "id": 9,
+      "text": "VELVET DRIVE",
+      "x": 0.0,
+      "z": -54.0,
+      "size": 3.4,
+      "color": [
+        0.039215688,
+        0.03137255,
+        0.023529412
+      ],
+      "rotation": 0.0,
+      "font": 0,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 10,
+      "text": "DRIVE",
+      "x": -17.0,
+      "z": -26.0,
+      "size": 2.35,
+      "color": [
+        0.039215688,
+        0.03137255,
+        0.023529412
+      ],
+      "rotation": 0.0,
+      "font": 0,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 11,
+      "text": "TONE",
+      "x": 0.0,
+      "z": -26.0,
+      "size": 2.35,
+      "color": [
+        0.039215688,
+        0.03137255,
+        0.023529412
+      ],
+      "rotation": 0.0,
+      "font": 0,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 12,
+      "text": "LEVEL",
+      "x": 17.0,
+      "z": -26.0,
+      "size": 2.35,
+      "color": [
+        0.039215688,
+        0.03137255,
+        0.023529412
+      ],
+      "rotation": 0.0,
+      "font": 0,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 13,
+      "text": "STATUS",
+      "x": -19.0,
+      "z": -5.5,
+      "size": 1.8,
+      "color": [
+        0.039215688,
+        0.03137255,
+        0.023529412
+      ],
+      "rotation": 0.0,
+      "font": 0,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    },
+    {
+      "id": 14,
+      "text": "MODE",
+      "x": 19.0,
+      "z": -5.5,
+      "size": 1.8,
+      "color": [
+        0.039215688,
+        0.03137255,
+        0.023529412
+      ],
+      "rotation": 0.0,
+      "font": 0,
+      "visible": true,
+      "locked": false,
+      "color_tag": 0
+    }
+  ],
+  "lights": [],
+  "layers": [
+    {
+      "kind": "group",
+      "group": {
+        "id": 1,
+        "name": "Parts",
+        "collapsed": false,
+        "visible": true,
+        "locked": false,
+        "color_tag": 0,
+        "children": [
+          {
+            "kind": "part",
+            "id": 1
+          },
+          {
+            "kind": "part",
+            "id": 2
+          },
+          {
+            "kind": "part",
+            "id": 3
+          },
+          {
+            "kind": "part",
+            "id": 4
+          },
+          {
+            "kind": "part",
+            "id": 5
+          },
+          {
+            "kind": "part",
+            "id": 6
+          },
+          {
+            "kind": "part",
+            "id": 7
+          },
+          {
+            "kind": "part",
+            "id": 8
+          }
+        ]
+      }
+    },
+    {
+      "kind": "group",
+      "group": {
+        "id": 2,
+        "name": "Labels",
+        "collapsed": false,
+        "visible": true,
+        "locked": false,
+        "color_tag": 0,
+        "children": [
+          {
+            "kind": "label",
+            "id": 14
+          },
+          {
+            "kind": "label",
+            "id": 13
+          },
+          {
+            "kind": "label",
+            "id": 12
+          },
+          {
+            "kind": "label",
+            "id": 11
+          },
+          {
+            "kind": "label",
+            "id": 10
+          },
+          {
+            "kind": "label",
+            "id": 9
+          }
+        ]
+      }
+    },
+    {
+      "kind": "group",
+      "group": {
+        "id": 3,
+        "name": "Scene lights",
+        "collapsed": false,
+        "visible": true,
+        "locked": false,
+        "color_tag": 0,
+        "children": []
+      }
+    }
+  ]
+}

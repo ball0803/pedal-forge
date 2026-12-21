@@ -1,0 +1,683 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PartKind {
+    Knob,
+    Toggle,
+    Led,
+    Footswitch,
+    Jack,
+    /// Imported SVG / transparent PNG symbol or icon printed on the faceplate.
+    Asset,
+}
+
+impl PartKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            PartKind::Knob => "Knob",
+            PartKind::Toggle => "Toggle",
+            PartKind::Led => "LED",
+            PartKind::Footswitch => "Footswitch",
+            PartKind::Jack => "1/4\" jack",
+            PartKind::Asset => "Asset",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Finish {
+    Brass,
+    Nickel,
+    BlackOxide,
+}
+
+impl Finish {
+    pub fn label(self) -> &'static str {
+        match self {
+            Finish::Brass => "Brass (aged gold)",
+            Finish::Nickel => "Nickel / chrome",
+            Finish::BlackOxide => "Black oxide",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EnclosureMaterial {
+    Powder,
+    Brushed,
+    DarkSteel,
+    Cream,
+    Gloss,
+    Rubber,
+}
+
+impl EnclosureMaterial {
+    pub fn label(self) -> &'static str {
+        match self {
+            EnclosureMaterial::Powder => "Powder coat (painted)",
+            EnclosureMaterial::Brushed => "Brushed aluminium",
+            EnclosureMaterial::DarkSteel => "Raw dark steel",
+            EnclosureMaterial::Cream => "Cream / ivory",
+            EnclosureMaterial::Gloss => "Gloss enamel",
+            EnclosureMaterial::Rubber => "Textured rubber / tolex",
+        }
+    }
+    pub fn uses_color(self) -> bool {
+        matches!(
+            self,
+            EnclosureMaterial::Powder | EnclosureMaterial::Cream | EnclosureMaterial::Gloss | EnclosureMaterial::Rubber
+        )
+    }
+}
+
+pub const ENCLOSURE_PRESETS: &[(&str, f32, f32, f32, f32)] = &[
+    // name, width X, depth Z (portrait height), height Y, corner radius — Hammond dimensions (mm)
+    ("1590B · 60.5 × 112 × 31", 60.5, 112.0, 31.0, 4.2),
+    ("125B · 66 × 121 × 36", 66.0, 121.0, 36.0, 4.6),
+    ("1590A · 38.5 × 92.5 × 31", 38.5, 92.5, 31.0, 3.6),
+    ("1590BB · 94 × 119 × 34", 94.0, 119.0, 34.0, 4.4),
+    ("1590B landscape · 112 × 60.5 × 31", 112.0, 60.5, 31.0, 4.2),
+];
+
+/// Metadata for one enclosure preset, sent to the interface.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PresetInfo {
+    pub name: String,
+    pub w: f32,
+    pub d: f32,
+    pub h: f32,
+    pub corner: f32,
+}
+
+pub fn preset_infos() -> Vec<PresetInfo> {
+    ENCLOSURE_PRESETS
+        .iter()
+        .map(|(name, w, d, h, corner)| PresetInfo {
+            name: (*name).to_string(),
+            w: *w,
+            d: *d,
+            h: *h,
+            corner: *corner,
+        })
+        .collect()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Part {
+    /// Stable identity, unique within a project.
+    pub id: u64,
+    pub kind: PartKind,
+    pub name: String,
+    pub x: f32,
+    pub z: f32,
+    pub size: f32,
+    pub style: u8,
+    pub finish: Finish,
+    pub color: [f32; 3],
+    pub aux_color: [f32; 3],
+    pub on: bool,
+    pub side: i8,
+    pub value: f32,
+    /// Standard component model id (`""` = built-in procedural style).
+    #[serde(default)]
+    pub component: String,
+    /// How far the component sinks below the panel surface in mm (0 = model mounting plane).
+    #[serde(default)]
+    pub embed: f32,
+    /// Visual scale of standard components / footswitch (1.0 = model default).
+    #[serde(default = "one")]
+    pub scale: f32,
+    /// Size multiplier for the built-in knob pointer bar (1.0 = default).
+    #[serde(default = "one")]
+    pub pointer_scale: f32,
+    /// Footswitch: colour only the circular top insert (false = pure hardware finish).
+    #[serde(default = "default_true")]
+    pub cap_top_color: bool,
+    /// Surface response for `color`.
+    #[serde(default)]
+    pub color_metallic: f32,
+    #[serde(default = "default_color_roughness")]
+    pub color_roughness: f32,
+    /// Surface response for `aux_color`.
+    #[serde(default)]
+    pub aux_metallic: f32,
+    #[serde(default = "default_aux_roughness")]
+    pub aux_roughness: f32,
+    /// Rotation in degrees (used by Asset symbols).
+    #[serde(default)]
+    pub rotation: f32,
+    /// Embedded PNG data URL for Asset symbols/icons.
+    #[serde(default)]
+    pub asset_data: String,
+    /// Natural aspect ratio (width / height) of the embedded asset image.
+    #[serde(default = "one")]
+    pub asset_aspect: f32,
+    /// Knob indicator mark: 0 none, 1 Henson dot, 2 Asato bar, 3 Forge arrow.
+    #[serde(default)]
+    pub indicator_style: u8,
+    /// Knob indicator: draw tick steps around the sweep.
+    #[serde(default)]
+    pub indicator_ticks: bool,
+    /// Knob indicator: draw MIN / MAX labels at the sweep ends.
+    #[serde(default)]
+    pub indicator_minmax: bool,
+    /// Knob indicator: number of steps in the tick ring.
+    #[serde(default = "default_steps")]
+    pub indicator_steps: u8,
+    /// Layer visibility (hidden layers are skipped by previews, picking and exports).
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// Locked layers stay selectable in the Layers panel but cannot be edited.
+    #[serde(default)]
+    pub locked: bool,
+    /// Layers panel colour tag: 0 = none, 1..=8 = palette slot.
+    #[serde(default)]
+    pub color_tag: u8,
+}
+
+pub fn one() -> f32 {
+    1.0
+}
+pub fn default_true() -> bool {
+    true
+}
+pub fn default_color_roughness() -> f32 {
+    0.36
+}
+pub fn default_aux_roughness() -> f32 {
+    0.4
+}
+pub fn default_steps() -> u8 {
+    10
+}
+
+/// How an imported artwork PNG is fitted onto the enclosure's top face.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtFit {
+    /// Fill the face, cropping the overflowing axis (keeps the image aspect).
+    Cover,
+    /// Show the whole image, leaving the enclosure colour visible around it.
+    Contain,
+    /// Distort the image to the face's exact proportions.
+    Stretch,
+}
+
+/// Artwork wrapped onto the UV-mapped enclosure.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct EnclosureArt {
+    /// Managed file name inside the artwork folder (content-addressed PNG).
+    pub file: String,
+    /// Original file name, shown in the interface.
+    #[serde(default)]
+    pub name: String,
+    /// Pixel dimensions of the source PNG (used for aspect-preserving fits).
+    pub width: u32,
+    pub height: u32,
+    pub fit: ArtFit,
+    /// Clockwise rotation applied to the image on the face: 0, 90, 180 or 270.
+    pub rotation: u16,
+    /// Bleed the pixel colour at the face edge down the enclosure walls.
+    #[serde(default = "default_true")]
+    pub wrap_sides: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Enclosure {
+    pub preset: String,
+    pub w: f32,
+    pub d: f32,
+    pub h: f32,
+    pub corner: f32,
+    pub material: EnclosureMaterial,
+    pub color: [f32; 3],
+    pub screws: bool,
+    #[serde(default)]
+    pub art: Option<EnclosureArt>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Label {
+    /// Stable identity, unique within a project.
+    pub id: u64,
+    pub text: String,
+    pub x: f32,
+    pub z: f32,
+    pub size: f32, // glyph height in mm
+    pub color: [f32; 3],
+    pub rotation: f32, // degrees
+    pub font: u8,      // 0 Barlow Condensed SemiBold, 1 Barlow Medium
+    /// Layer visibility (hidden layers are skipped by previews and exports).
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// Locked layers stay selectable in the Layers panel but cannot be edited.
+    #[serde(default)]
+    pub locked: bool,
+    /// Layers panel colour tag: 0 = none, 1..=8 = palette slot.
+    #[serde(default)]
+    pub color_tag: u8,
+}
+
+/// A Blender-style light type. Lights are scene objects, not parts of the pedal.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LightKind {
+    /// Omnidirectional point light with inverse-square falloff.
+    Point,
+    /// Directional sun light (position only places the viewport gizmo).
+    Sun,
+    /// Cone-shaped spot light aimed along the light direction.
+    Spot,
+    /// One-sided area light emitting from a square panel.
+    Area,
+}
+
+impl LightKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            LightKind::Point => "Point",
+            LightKind::Sun => "Sun",
+            LightKind::Spot => "Spot",
+            LightKind::Area => "Area",
+        }
+    }
+}
+
+/// A light object illuminating the pedal. Coordinates are world millimetres
+/// (x across, y up from the pedal base, z toward the footswitch). `yaw` rotates
+/// around the vertical axis (0° looks along −Z toward the back of the pedal) and
+/// `pitch` tilts the beam down from horizontal (90° points straight down).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Light {
+    /// Stable identity, unique within a project (shares the id space with parts/labels).
+    pub id: u64,
+    pub name: String,
+    pub kind: LightKind,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Azimuth in degrees around the vertical axis.
+    pub yaw: f32,
+    /// Downward tilt in degrees from horizontal (−89 = upward, 90 = straight down).
+    pub pitch: f32,
+    /// Light colour in sRGB (0..1 per channel).
+    pub color: [f32; 3],
+    /// Blender-style power: Watts for Point/Spot/Area, Strength for Sun.
+    pub power: f32,
+    /// Emitter size in millimetres (point/spot radius, area square side).
+    pub size: f32,
+    /// Spot cone opening angle in degrees (Spot only).
+    pub spot_angle: f32,
+    /// Spot edge softness, 0 (hard) .. 1 (soft).
+    pub spot_blend: f32,
+    /// Whether the light contributes to the scene.
+    pub enabled: bool,
+    /// Layer visibility (hidden lights are skipped by previews and exports).
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// Locked layers stay selectable in the Layers panel but cannot be edited.
+    #[serde(default)]
+    pub locked: bool,
+    /// Layers panel colour tag: 0 = none, 1..=8 = palette slot.
+    #[serde(default)]
+    pub color_tag: u8,
+}
+
+impl Light {
+    /// World-space emission direction derived from `yaw` and `pitch`.
+    pub fn direction(&self) -> [f32; 3] {
+        let yaw = self.yaw.to_radians();
+        let pitch = self.pitch.to_radians();
+        let cp = pitch.cos();
+        [cp * yaw.sin(), -pitch.sin(), -cp * yaw.cos()]
+    }
+}
+
+/// Highest valid layer colour tag (tags 1..=8 map into the palette).
+pub const MAX_COLOR_TAG: u8 = 8;
+
+/// Identifies any layer node in the layer tree.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LayerRef {
+    Part { id: u64 },
+    Label { id: u64 },
+    Light { id: u64 },
+    Group { id: u64 },
+}
+
+/// A collapsible folder in the Layers panel. Group ids use their own sequence,
+/// separate from item ids (`LayerRef` carries the kind, so both can share values).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LayerGroup {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
+    /// When false, every child is hidden on canvas and in exports.
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// When true, every child is locked for editing.
+    #[serde(default)]
+    pub locked: bool,
+    /// Layers panel colour tag: 0 = none, 1..=8 = palette slot.
+    #[serde(default)]
+    pub color_tag: u8,
+    #[serde(default)]
+    pub children: Vec<LayerNode>,
+}
+
+/// One node in the Layers panel tree. The list is ordered front-to-back
+/// (index 0 is the top row). Every part, label and light appears exactly once.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LayerNode {
+    Group { group: LayerGroup },
+    Part { id: u64 },
+    Label { id: u64 },
+    Light { id: u64 },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Project {
+    pub schema_version: u32,
+    pub next_id: u64,
+    pub name: String,
+    pub enclosure: Enclosure,
+    pub parts: Vec<Part>,
+    pub labels: Vec<Label>,
+    /// Scene lights (not part of the pedal geometry).
+    #[serde(default)]
+    pub lights: Vec<Light>,
+    /// Layers panel organization tree. Normalized on load when missing.
+    #[serde(default)]
+    pub layers: Vec<LayerNode>,
+}
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+pub fn srgb_to_linear(c: [f32; 3]) -> [f32; 3] {
+    [
+        srgb_channel(c[0]),
+        srgb_channel(c[1]),
+        srgb_channel(c[2]),
+    ]
+}
+
+fn srgb_channel(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn hex(c: u32) -> [f32; 3] {
+    [
+        ((c >> 16) & 0xff) as f32 / 255.0,
+        ((c >> 8) & 0xff) as f32 / 255.0,
+        (c & 0xff) as f32 / 255.0,
+    ]
+}
+
+pub fn default_project() -> Project {
+    // Hardware palette inspired by the Neural DSP Archetype Mateus Asato pedals:
+    // aged brass hardware, muted teal knobs/caps, cream powder-coated 1590B body.
+    let brass = Finish::Brass;
+    let teal = hex(0x35605d);
+    let cream = hex(0xb9ac96);
+    let dark_text = hex(0x0a0806);
+
+    let mut parts = Vec::new();
+    let mut next_id: u64 = 1;
+    let mut alloc_id = || {
+        let id = next_id;
+        next_id += 1;
+        id
+    };
+
+    let knob_specs = [("Drive", -17.0, -39.0, 0.58), ("Tone", 0.0, -39.0, 0.46), ("Level", 17.0, -39.0, 0.64)];
+    for (i, (name, x, z, value)) in knob_specs.iter().enumerate() {
+        parts.push(Part {
+            id: alloc_id(),
+            kind: PartKind::Knob,
+            name: name.to_string(),
+            x: *x,
+            z: *z,
+            size: 17.0,
+            style: if i == 0 { 0 } else if i == 1 { 1 } else { 0 },
+            finish: brass,
+            color: teal,
+            aux_color: cream,
+            on: false,
+            side: 0,
+            value: *value,
+            component: String::new(),
+            embed: 0.0,
+            scale: 1.0,
+            pointer_scale: 1.0,
+            cap_top_color: true,
+            color_metallic: 0.0,
+            color_roughness: 0.36,
+            aux_metallic: 0.0,
+            aux_roughness: 0.4,
+            rotation: 0.0,
+            asset_data: String::new(),
+            asset_aspect: 1.0,
+            indicator_style: 0,
+            indicator_ticks: false,
+            indicator_minmax: false,
+            indicator_steps: 10,
+            visible: true,
+            locked: false,
+            color_tag: 0,
+        });
+    }
+    parts.push(Part {
+        id: alloc_id(),
+        kind: PartKind::Led,
+        name: "Status LED".into(),
+        x: -19.0,
+        z: -13.0,
+        size: 8.0,
+        style: 0,
+        finish: brass,
+        color: hex(0xff3b2f),
+        aux_color: hex(0x5a0d0a),
+        on: true,
+        side: 0,
+        value: 0.5,
+        component: String::new(),
+        embed: 0.0,
+        scale: 1.0,
+        pointer_scale: 1.0,
+        cap_top_color: true,
+        color_metallic: 0.0,
+        color_roughness: 0.36,
+        aux_metallic: 0.0,
+        aux_roughness: 0.4,
+        rotation: 0.0,
+        asset_data: String::new(),
+        asset_aspect: 1.0,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+    });
+    parts.push(Part {
+        id: alloc_id(),
+        kind: PartKind::Toggle,
+        name: "Mode toggle".into(),
+        x: 19.0,
+        z: -13.0,
+        size: 15.0,
+        style: 0,
+        finish: brass,
+        color: hex(0xa9c6c1),
+        aux_color: hex(0xa9c6c1),
+        on: true,
+        side: 0,
+        value: 0.5,
+        component: String::new(),
+        embed: 0.0,
+        scale: 1.0,
+        pointer_scale: 1.0,
+        cap_top_color: true,
+        color_metallic: 0.35,
+        color_roughness: 0.28,
+        aux_metallic: 0.0,
+        aux_roughness: 0.4,
+        rotation: 0.0,
+        asset_data: String::new(),
+        asset_aspect: 1.0,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+    });
+    parts.push(Part {
+        id: alloc_id(),
+        kind: PartKind::Footswitch,
+        name: "Footswitch".into(),
+        x: 0.0,
+        z: 33.0,
+        size: 28.0,
+        style: 0,
+        finish: brass,
+        color: teal,
+        aux_color: cream,
+        on: false,
+        side: 0,
+        value: 0.5,
+        component: String::new(),
+        embed: 0.0,
+        scale: 1.0,
+        pointer_scale: 1.0,
+        cap_top_color: true,
+        color_metallic: 0.0,
+        color_roughness: 0.36,
+        aux_metallic: 0.0,
+        aux_roughness: 0.4,
+        rotation: 0.0,
+        asset_data: String::new(),
+        asset_aspect: 1.0,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+    });
+    parts.push(Part {
+        id: alloc_id(),
+        kind: PartKind::Jack,
+        name: "Input jack".into(),
+        x: 0.0,
+        z: 12.0,
+        size: 0.0,
+        style: 0,
+        finish: brass,
+        color: brass_color(),
+        aux_color: [0.02, 0.02, 0.02],
+        on: false,
+        side: -1,
+        value: 0.5,
+        component: String::new(),
+        embed: 0.0,
+        scale: 1.0,
+        pointer_scale: 1.0,
+        cap_top_color: true,
+        color_metallic: 0.0,
+        color_roughness: 0.36,
+        aux_metallic: 0.0,
+        aux_roughness: 0.4,
+        rotation: 0.0,
+        asset_data: String::new(),
+        asset_aspect: 1.0,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+    });
+    parts.push(Part {
+        id: alloc_id(),
+        kind: PartKind::Jack,
+        name: "Output jack".into(),
+        x: 0.0,
+        z: 12.0,
+        size: 0.0,
+        style: 0,
+        finish: brass,
+        color: brass_color(),
+        aux_color: [0.02, 0.02, 0.02],
+        on: false,
+        side: 1,
+        value: 0.5,
+        component: String::new(),
+        embed: 0.0,
+        scale: 1.0,
+        pointer_scale: 1.0,
+        cap_top_color: true,
+        color_metallic: 0.0,
+        color_roughness: 0.36,
+        aux_metallic: 0.0,
+        aux_roughness: 0.4,
+        rotation: 0.0,
+        asset_data: String::new(),
+        asset_aspect: 1.0,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+    });
+
+    let labels = vec![
+        Label { id: alloc_id(), text: "VELVET DRIVE".into(), x: 0.0, z: -54.0, size: 3.4, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "DRIVE".into(), x: -17.0, z: -26.0, size: 2.35, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "TONE".into(), x: 0.0, z: -26.0, size: 2.35, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "LEVEL".into(), x: 17.0, z: -26.0, size: 2.35, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "STATUS".into(), x: -19.0, z: -5.5, size: 1.8, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "MODE".into(), x: 19.0, z: -5.5, size: 1.8, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+    ];
+
+    let next_id = next_id;
+    let lights: Vec<Light> = Vec::new();
+    let layers = crate::layers::default_groups(&parts, &labels, &lights, 1);
+    Project {
+        schema_version: SCHEMA_VERSION,
+        next_id,
+        name: "velvet-drive".into(),
+        enclosure: Enclosure {
+            preset: "1590B · 60.5 × 112 × 31".into(),
+            w: 60.5,
+            d: 112.0,
+            h: 31.0,
+            corner: 4.2,
+            material: EnclosureMaterial::Powder,
+            color: cream,
+            screws: true,
+            art: None,
+        },
+        parts,
+        labels,
+        lights,
+        layers,
+    }
+}
+
+pub fn brass_color() -> [f32; 3] {
+    hex(0xc9a76a)
+}
