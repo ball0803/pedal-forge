@@ -14,23 +14,33 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { clamp, hexToRgb, rgbToHex } from "@/lib/format";
 import {
+  GRADIENT_PRESETS,
+  MAX_GRADIENT_STOPS,
+  gradientCss,
+  gradientMatchesPreset,
   hsvToRgb,
   huePoint,
   hueTriangle,
+  makeDefaultGradient,
   normalizeHex,
   normalizeHue,
   pointToHue,
   pushRecentColor,
   readRecentColors,
   rgbToHsv,
+  sampleGradient,
   sampleHueTriangle,
+  sortGradientStops,
   svToTrianglePoint,
   writeRecentColors,
+  type GradientColorStop,
+  type GradientPreset,
   type Hsv,
+  type PaintMode,
   type Point,
 } from "@/lib/color";
 import type { Rgb } from "@/lib/types";
-import { IconX } from "./icons";
+import { IconRotate, IconX } from "./icons";
 
 /** Geometry of the wheel in CSS pixels; mirrors the custom properties in global.css. */
 export const HUE_WHEEL_GEOMETRY = {
@@ -46,6 +56,15 @@ export const HUE_WHEEL_GEOMETRY = {
 const PICKER_WIDTH = 304;
 const VIEWPORT_MARGIN = 8;
 const ANCHOR_GAP = 8;
+const PAINT_MODES: readonly { value: PaintMode; label: string }[] = [
+  { value: "solid", label: "Solid" },
+  { value: "linear", label: "Linear" },
+  { value: "radial", label: "Radial" },
+];
+
+interface GradientStop extends GradientColorStop {
+  id: string;
+}
 const PALETTE = [
   "#e3a640",
   "#f2ba57",
@@ -167,15 +186,52 @@ export function ColorPicker({
   historyRef.current = history;
   const [draft, setDraft] = useState(hex);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+  const [mode, setMode] = useState<PaintMode>("solid");
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const [gradientAngle, setGradientAngle] = useState(180);
+  const [stops, setStops] = useState<GradientStop[]>([]);
+  const stopsRef = useRef(stops);
+  stopsRef.current = stops;
+  const [activeStopId, setActiveStopId] = useState<string | null>(null);
+  const activeStopIdRef = useRef(activeStopId);
+  activeStopIdRef.current = activeStopId;
 
   const panelRef = useRef<HTMLDivElement>(null);
   const wheelRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hueHandleRef = useRef<HTMLDivElement>(null);
   const svHandleRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<"hue" | "sv" | null>(null);
+  const gradientDragRef = useRef<string | null>(null);
+  const stopCounterRef = useRef(0);
   const restoreFocusRef = useRef(true);
   const skipHexBlurRef = useRef(false);
+
+  const setActiveStopColor = useCallback((nextHex: string): void => {
+    if (modeRef.current === "solid") {
+      return;
+    }
+    const id = activeStopIdRef.current;
+    if (!id) {
+      return;
+    }
+    const currentStops = stopsRef.current;
+    if (!currentStops.some((stop) => stop.id === id)) {
+      return;
+    }
+    const nextStops = currentStops.map((stop) =>
+      stop.id === id ? { ...stop, color: nextHex } : stop,
+    );
+    stopsRef.current = nextStops;
+    setStops(nextStops);
+  }, []);
+
+  const createStopId = useCallback((): string => {
+    stopCounterRef.current += 1;
+    return `gradient-stop-${stopCounterRef.current}`;
+  }, []);
 
   /* Keep the most recent colour at the top, including the one the picker
      opened with, and persist the list between sessions. */
@@ -198,7 +254,8 @@ export function ColorPicker({
     }
     hsvRef.current = next;
     setHsv(next);
-  }, [value]);
+    setActiveStopColor(nextHex);
+  }, [value, setActiveStopColor]);
 
   useEffect(() => {
     setDraft(hex);
@@ -239,7 +296,14 @@ export function ColorPicker({
     update();
     window.addEventListener("resize", update);
     document.addEventListener("scroll", update, true);
+    const panel = panelRef.current;
+    const observer =
+      typeof ResizeObserver !== "undefined" && panel ? new ResizeObserver(update) : null;
+    if (observer && panel) {
+      observer.observe(panel);
+    }
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", update);
       document.removeEventListener("scroll", update, true);
     };
@@ -285,11 +349,16 @@ export function ColorPicker({
     writeRecentColors(next);
   }, []);
 
-  const commitHsv = useCallback((next: Hsv): void => {
-    hsvRef.current = next;
-    setHsv(next);
-    onChangeRef.current(hsvToRgb(next.h, next.s, next.v));
-  }, []);
+  const commitHsv = useCallback(
+    (next: Hsv): void => {
+      hsvRef.current = next;
+      setHsv(next);
+      const nextRgb = hsvToRgb(next.h, next.s, next.v);
+      setActiveStopColor(rgbToHex(nextRgb));
+      onChangeRef.current(nextRgb);
+    },
+    [setActiveStopColor],
+  );
 
   const applyRgb = useCallback(
     (rgb: Rgb, rememberColor: boolean): void => {
@@ -463,6 +532,234 @@ export function ColorPicker({
     applyRgb(initialValueRef.current, true);
   };
 
+  /* Gradient modes ------------------------------------------------------- */
+
+  const changeMode = (next: PaintMode): void => {
+    if (next === modeRef.current) {
+      return;
+    }
+    if (next !== "solid") {
+      const current = hsvRef.current;
+      const currentHex = rgbToHex(hsvToRgb(current.h, current.s, current.v));
+      let nextStops = stopsRef.current;
+      let active = activeStopIdRef.current;
+      if (nextStops.length === 0) {
+        nextStops = makeDefaultGradient(currentHex).map((stop) => ({
+          ...stop,
+          id: createStopId(),
+        }));
+        active = nextStops[0].id;
+      } else if (!nextStops.some((stop) => stop.id === active)) {
+        nextStops = sortGradientStops(nextStops);
+        active = nextStops[0].id;
+      }
+      /* Keep the active stop in step with edits made in Solid mode. */
+      nextStops = nextStops.map((stop) =>
+        stop.id === active && normalizeHex(stop.color) !== currentHex
+          ? { ...stop, color: currentHex }
+          : stop,
+      );
+      stopsRef.current = nextStops;
+      setStops(nextStops);
+      activeStopIdRef.current = active;
+      setActiveStopId(active);
+    }
+    modeRef.current = next;
+    setMode(next);
+  };
+
+  const rotateGradient = (): void => {
+    if (modeRef.current !== "linear") {
+      return;
+    }
+    setGradientAngle((angle) => (angle + 90) % 360);
+  };
+
+  const selectStop = (id: string): void => {
+    const stop = stopsRef.current.find((candidate) => candidate.id === id);
+    if (!stop) {
+      return;
+    }
+    const alreadyActive = activeStopIdRef.current === id;
+    activeStopIdRef.current = id;
+    setActiveStopId(id);
+    if (!alreadyActive) {
+      const parsed = hexToRgb(stop.color);
+      if (parsed) {
+        applyRgb(parsed, true);
+      }
+    }
+  };
+
+  const addStopAt = (position: number): string | null => {
+    const currentStops = stopsRef.current;
+    if (currentStops.length >= MAX_GRADIENT_STOPS) {
+      return null;
+    }
+    const nextPosition = Math.round(clamp(position, 0, 100));
+    const color = sampleGradient(currentStops, nextPosition);
+    const id = createStopId();
+    const nextStops = sortGradientStops([...currentStops, { id, position: nextPosition, color }]);
+    stopsRef.current = nextStops;
+    setStops(nextStops);
+    activeStopIdRef.current = id;
+    setActiveStopId(id);
+    const parsed = hexToRgb(color);
+    if (parsed) {
+      applyRgb(parsed, false);
+    }
+    return id;
+  };
+
+  const moveStop = (id: string, position: number): void => {
+    const nextPosition = Math.round(clamp(position, 0, 100));
+    const currentStops = stopsRef.current;
+    const target = currentStops.find((stop) => stop.id === id);
+    if (!target || target.position === nextPosition) {
+      return;
+    }
+    const nextStops = sortGradientStops(
+      currentStops.map((stop) =>
+        stop.id === id ? { ...stop, position: nextPosition } : stop,
+      ),
+    );
+    stopsRef.current = nextStops;
+    setStops(nextStops);
+  };
+
+  const removeStop = (id?: string): void => {
+    const sorted = sortGradientStops(stopsRef.current);
+    if (sorted.length <= 2) {
+      return;
+    }
+    const targetId = id ?? activeStopIdRef.current;
+    const index = sorted.findIndex((stop) => stop.id === targetId);
+    if (index < 0) {
+      return;
+    }
+    const remaining = sorted.filter((stop) => stop.id !== targetId);
+    const nextActive = remaining[Math.min(index, remaining.length - 1)];
+    stopsRef.current = remaining;
+    setStops(remaining);
+    activeStopIdRef.current = nextActive.id;
+    setActiveStopId(nextActive.id);
+    const parsed = hexToRgb(nextActive.color);
+    if (parsed) {
+      applyRgb(parsed, true);
+    }
+  };
+
+  const applyPreset = (preset: GradientPreset): void => {
+    const nextStops = sortGradientStops(
+      preset.stops.map((stop) => ({ ...stop, id: createStopId() })),
+    );
+    if (nextStops.length === 0) {
+      return;
+    }
+    stopsRef.current = nextStops;
+    setStops(nextStops);
+    const first = nextStops[0];
+    activeStopIdRef.current = first.id;
+    setActiveStopId(first.id);
+    const parsed = hexToRgb(first.color);
+    if (parsed) {
+      applyRgb(parsed, true);
+    }
+  };
+
+  const railPosition = (event: ReactPointerEvent<HTMLDivElement>): number => {
+    const rect = railRef.current?.getBoundingClientRect();
+    if (!rect || rect.height === 0) {
+      return 0;
+    }
+    return clamp(Math.round(((event.clientY - rect.top) / rect.height) * 100), 0, 100);
+  };
+
+  const onRailPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0 && event.pointerType === "mouse") {
+      return;
+    }
+    const target =
+      event.target instanceof HTMLElement
+        ? event.target.closest<HTMLElement>("[data-stop-id]")
+        : null;
+    let stopId: string | null;
+    if (target?.dataset.stopId) {
+      stopId = target.dataset.stopId;
+      selectStop(stopId);
+      target.focus({ preventScroll: true });
+    } else {
+      stopId = addStopAt(railPosition(event));
+      if (!stopId) {
+        return;
+      }
+    }
+    gradientDragRef.current = stopId;
+    event.preventDefault();
+    capturePointer(event.currentTarget, event.pointerId);
+  };
+
+  const onRailPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const id = gradientDragRef.current;
+    if (!id) {
+      return;
+    }
+    moveStop(id, railPosition(event));
+  };
+
+  const endGradientDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (!gradientDragRef.current) {
+      return;
+    }
+    gradientDragRef.current = null;
+    releasePointer(event.currentTarget, event.pointerId);
+    const current = hsvRef.current;
+    remember(rgbToHex(hsvToRgb(current.h, current.s, current.v)));
+  };
+
+  const onStopKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, id: string): void => {
+    const currentStops = stopsRef.current;
+    const stop = currentStops.find((candidate) => candidate.id === id);
+    if (!stop) {
+      return;
+    }
+    if (event.key === "Delete" || event.key === "Backspace") {
+      if (currentStops.length <= 2) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      removeStop(id);
+      return;
+    }
+    const step = event.shiftKey ? 5 : 1;
+    let next: number | null = null;
+    switch (event.key) {
+      case "ArrowUp":
+      case "ArrowLeft":
+        next = stop.position - step;
+        break;
+      case "ArrowDown":
+      case "ArrowRight":
+        next = stop.position + step;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = 100;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (activeStopIdRef.current !== id) {
+      selectStop(id);
+    }
+    moveStop(id, next);
+  };
+
   const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -486,6 +783,13 @@ export function ColorPicker({
   const triangle = hueTriangle(cx, cy, triangleRadius, hsv.h);
   const svAt = svToTrianglePoint(triangle, hsv.s, hsv.v);
   const rgb = value.map((channel) => Math.round(clamp(channel, 0, 1) * 255));
+  const gradientActive = mode !== "solid";
+  const gradientMode: Exclude<PaintMode, "solid"> = mode === "radial" ? "radial" : "linear";
+  const sortedStops = sortGradientStops(stops);
+  const activeStop = sortedStops.find((stop) => stop.id === activeStopId) ?? sortedStops[0];
+  const railBackground = gradientActive
+    ? gradientCss(sortedStops, gradientMode, gradientAngle)
+    : "none";
   const style: CSSProperties = position
     ? { left: position.left, top: position.top, visibility: "visible" }
     : { left: -9999, top: -9999, visibility: "hidden" };
@@ -534,7 +838,85 @@ export function ColorPicker({
         </button>
       </header>
 
-      <div className="cp-stage">
+      <div className="cp-mode-bar">
+        <div className="segmented segmented--block cp-mode-tabs" role="group" aria-label="Colour mode">
+          {PAINT_MODES.map((option) => {
+            const active = mode === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={clsx("segmented-item", active && "is-active")}
+                aria-pressed={active}
+                onClick={() => changeMode(option.value)}
+              >
+                <span className="segmented-text">{option.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        {gradientActive && (
+          <button
+            type="button"
+            className="cp-rotate-btn"
+            disabled={mode === "radial"}
+            aria-label="Rotate gradient 90 degrees"
+            title={
+              mode === "radial"
+                ? "Rotation applies to Linear gradients"
+                : `Rotate linear gradient (currently ${gradientAngle}°)`
+            }
+            onClick={rotateGradient}
+          >
+            <IconRotate size={13} />
+            <span>{gradientAngle}°</span>
+          </button>
+        )}
+      </div>
+
+      <div className={clsx("cp-stage", gradientActive && "cp-stage--gradient")}>
+        {gradientActive && (
+          <div
+            ref={railRef}
+            className="cp-gradient-rail"
+            role="group"
+            aria-label="Gradient stops"
+            onPointerDown={onRailPointerDown}
+            onPointerMove={onRailPointerMove}
+            onPointerUp={endGradientDrag}
+            onPointerCancel={endGradientDrag}
+            onLostPointerCapture={() => {
+              gradientDragRef.current = null;
+            }}
+          >
+            <div
+              className="cp-gradient-strip"
+              style={{ background: railBackground }}
+              aria-hidden="true"
+            />
+            {sortedStops.map((stop, index) => {
+              const active = stop.id === activeStop?.id;
+              const percent = Math.round(clamp(stop.position, 0, 100));
+              return (
+                <div
+                  key={stop.id}
+                  data-stop-id={stop.id}
+                  className={clsx("cp-stop-handle", active && "is-active")}
+                  style={{ top: `${clamp(stop.position, 0, 100)}%`, backgroundColor: stop.color }}
+                  role="slider"
+                  tabIndex={0}
+                  aria-label={`Gradient stop ${index + 1} of ${sortedStops.length}`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={percent}
+                  aria-valuetext={`${percent}% · ${stop.color}`}
+                  title={`${percent}% · ${stop.color}`}
+                  onKeyDown={(event) => onStopKeyDown(event, stop.id)}
+                />
+              );
+            })}
+          </div>
+        )}
         <div
           ref={wheelRef}
           className="cp-wheel"
@@ -624,6 +1006,42 @@ export function ColorPicker({
           </span>
         </div>
       </div>
+
+      {gradientActive && (
+        <section className="cp-section" aria-label="Gradient presets">
+          <div className="cp-section-head">
+            <span className="cp-section-title">Gradient presets</span>
+            <button
+              type="button"
+              className="cp-clear"
+              aria-label="Remove selected gradient stop"
+              disabled={sortedStops.length <= 2}
+              onClick={() => removeStop()}
+            >
+              Remove stop
+            </button>
+          </div>
+          <div className="cp-preset-row" role="group" aria-label="Gradient presets">
+            {GRADIENT_PRESETS.map((preset) => {
+              const active = gradientMatchesPreset(sortedStops, preset);
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={clsx("cp-preset", active && "is-active")}
+                  style={{
+                    backgroundImage: gradientCss(preset.stops, gradientMode, gradientAngle),
+                  }}
+                  aria-label={`Use ${preset.name} gradient`}
+                  aria-pressed={active}
+                  title={`${preset.name} gradient`}
+                  onClick={() => applyPreset(preset)}
+                />
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <section className="cp-section" aria-label="Recent colours">
         <div className="cp-section-head">

@@ -204,6 +204,184 @@ export function sampleHueTriangle(triangle: HueTriangle, point: Point): Triangle
   };
 }
 
+/* Gradients ---------------------------------------------------------------- */
+
+export type PaintMode = "solid" | "linear" | "radial";
+
+/** A stop shared by the editable gradient state and the preset definitions. */
+export interface GradientColorStop {
+  position: number;
+  color: string;
+}
+
+export interface GradientPreset {
+  id: string;
+  name: string;
+  stops: readonly GradientColorStop[];
+}
+
+export const MAX_GRADIENT_STOPS = 8;
+
+/** Presets use the studio's brass/copper palette plus a few vivid pairings. */
+export const GRADIENT_PRESETS: readonly GradientPreset[] = [
+  {
+    id: "brass",
+    name: "Brass",
+    stops: [
+      { position: 0, color: "#f2ba57" },
+      { position: 50, color: "#e3a640" },
+      { position: 100, color: "#5f3f12" },
+    ],
+  },
+  {
+    id: "dusk",
+    name: "Dusk",
+    stops: [
+      { position: 0, color: "#ffb36b" },
+      { position: 50, color: "#d9557a" },
+      { position: 100, color: "#35286e" },
+    ],
+  },
+  {
+    id: "mint",
+    name: "Mint",
+    stops: [
+      { position: 0, color: "#c9f5d4" },
+      { position: 50, color: "#36a59d" },
+      { position: 100, color: "#0d3b45" },
+    ],
+  },
+  {
+    id: "ocean",
+    name: "Ocean",
+    stops: [
+      { position: 0, color: "#a6ecff" },
+      { position: 50, color: "#3b82d6" },
+      { position: 100, color: "#111b4a" },
+    ],
+  },
+  {
+    id: "ember",
+    name: "Ember",
+    stops: [
+      { position: 0, color: "#ffe18a" },
+      { position: 50, color: "#e9663f" },
+      { position: 100, color: "#45101c" },
+    ],
+  },
+];
+
+/** Returns a new stop list sorted from 0% to 100%, keeping ids intact. */
+export function sortGradientStops<T extends GradientColorStop>(stops: readonly T[]): T[] {
+  return stops
+    .map((stop, index) => ({ stop, index }))
+    .sort((a, b) => {
+      const delta = clamp(a.stop.position, 0, 100) - clamp(b.stop.position, 0, 100);
+      return delta !== 0 ? delta : a.index - b.index;
+    })
+    .map((entry) => entry.stop);
+}
+
+/** Mixes two hex colours; amount 0 returns `from` and 1 returns `to`. */
+export function mixHex(from: string, to: string, amount: number): string {
+  const a = hexToRgb(from);
+  const b = hexToRgb(to);
+  if (!a || !b) {
+    return normalizeHex(from) ?? "#000000";
+  }
+  const t = clamp(amount, 0, 1);
+  return rgbToHex([
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ]);
+}
+
+/** Builds a two-stop starter gradient anchored on the current colour. */
+export function makeDefaultGradient(hex: string): GradientColorStop[] {
+  const base = normalizeHex(hex) ?? "#000000";
+  const rgb = hexToRgb(base) ?? [0, 0, 0];
+  const luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  const end = luma > 0.55 ? "#000000" : "#ffffff";
+  return [
+    { position: 0, color: base },
+    { position: 100, color: mixHex(base, end, 0.48) },
+  ];
+}
+
+/**
+ * CSS for a gradient preview. Linear gradients use CSS degrees (180° is
+ * top-to-bottom, 90° is left-to-right); radial gradients ignore the angle.
+ */
+export function gradientCss(
+  stops: readonly GradientColorStop[],
+  mode: Exclude<PaintMode, "solid">,
+  angle = 180,
+): string {
+  const sorted = sortGradientStops(stops);
+  if (sorted.length === 0) {
+    return "none";
+  }
+  const list = sorted
+    .map((stop) => {
+      const color = normalizeHex(stop.color) ?? "#000000";
+      const position = Math.round(clamp(stop.position, 0, 100));
+      return `${color} ${position}%`;
+    })
+    .join(", ");
+  if (mode === "radial") {
+    return `radial-gradient(ellipse at 50% 50%, ${list})`;
+  }
+  const direction = Math.round(normalizeHue(angle)) % 360;
+  return `linear-gradient(${direction}deg, ${list})`;
+}
+
+/** Samples the gradient at `position` (0..100), interpolating in sRGB. */
+export function sampleGradient(stops: readonly GradientColorStop[], position: number): string {
+  const sorted = sortGradientStops(stops);
+  if (sorted.length === 0) {
+    return "#000000";
+  }
+  const p = clamp(position, 0, 100);
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  if (p <= first.position) {
+    return normalizeHex(first.color) ?? "#000000";
+  }
+  if (p >= last.position) {
+    return normalizeHex(last.color) ?? "#000000";
+  }
+  for (let index = 1; index < sorted.length; index += 1) {
+    const right = sorted[index];
+    if (p <= right.position) {
+      const left = sorted[index - 1];
+      const span = right.position - left.position;
+      const t = span > 1e-9 ? (p - left.position) / span : 1;
+      return mixHex(left.color, right.color, t);
+    }
+  }
+  return normalizeHex(last.color) ?? "#000000";
+}
+
+/** True when the editable stops match a preset's colours and positions. */
+export function gradientMatchesPreset(
+  stops: readonly GradientColorStop[],
+  preset: GradientPreset,
+): boolean {
+  const a = sortGradientStops(stops);
+  const b = sortGradientStops(preset.stops);
+  if (a.length !== b.length) {
+    return false;
+  }
+  return a.every((stop, index) => {
+    const other = b[index];
+    return (
+      Math.abs(clamp(stop.position, 0, 100) - clamp(other.position, 0, 100)) < 0.5 &&
+      normalizeHex(stop.color) === normalizeHex(other.color)
+    );
+  });
+}
+
 /* Recent colours ----------------------------------------------------------- */
 
 function browserStorage(): Storage | null {

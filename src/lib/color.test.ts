@@ -1,15 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  GRADIENT_PRESETS,
   clearStoredRecentColors,
+  gradientCss,
+  gradientMatchesPreset,
   hsvToRgb,
   huePoint,
   hueTriangle,
+  makeDefaultGradient,
+  mixHex,
   normalizeHue,
   pointToHue,
   pushRecentColor,
   readRecentColors,
   rgbToHsv,
+  sampleGradient,
   sampleHueTriangle,
+  sortGradientStops,
   svToTrianglePoint,
   writeRecentColors,
 } from "@/lib/color";
@@ -123,6 +130,79 @@ describe("hue wheel and triangle geometry", () => {
     expect(outside.v).toBeGreaterThanOrEqual(0);
     expect(outside.v).toBeLessThanOrEqual(1);
     expect(outside.point).not.toEqual({ x: -500, y: 120 });
+  });
+});
+
+describe("gradient helpers", () => {
+  it("sorts stops by position while keeping their ids", () => {
+    const sorted = sortGradientStops([
+      { id: "c", position: 100, color: "#000000" },
+      { id: "a", position: 0, color: "#000000" },
+      { id: "b", position: 50, color: "#000000" },
+    ]);
+    expect(sorted.map((stop) => stop.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("mixes colours and samples within the endpoints", () => {
+    expect(mixHex("#000000", "#ffffff", 0.5)).toBe("#808080");
+    expect(mixHex("#ff0000", "#0000ff", 0)).toBe("#ff0000");
+    expect(mixHex("#ff0000", "#0000ff", 1)).toBe("#0000ff");
+
+    const stops = [
+      { position: 0, color: "#000000" },
+      { position: 100, color: "#ffffff" },
+    ];
+    expect(sampleGradient(stops, 0)).toBe("#000000");
+    expect(sampleGradient(stops, 100)).toBe("#ffffff");
+    expect(sampleGradient(stops, 50)).toBe("#808080");
+    expect(sampleGradient(stops, -20)).toBe("#000000");
+    expect(sampleGradient(stops, 140)).toBe("#ffffff");
+  });
+
+  it("builds a starter gradient anchored on the current colour", () => {
+    const stops = makeDefaultGradient("#b9ac96");
+    expect(stops).toHaveLength(2);
+    expect(stops[0]).toEqual({ position: 0, color: "#b9ac96" });
+    expect(stops[1].position).toBe(100);
+    expect(stops[1].color).not.toBe("#b9ac96");
+
+    const dark = makeDefaultGradient("#102030");
+    expect(dark[0].color).toBe("#102030");
+    expect(dark[1].color).not.toBe(dark[0].color);
+  });
+
+  it("renders vertical linear and radial gradients", () => {
+    const stops = [
+      { position: 100, color: "#0000FF" },
+      { position: 0, color: "#FF0000" },
+    ];
+    expect(gradientCss(stops, "linear")).toBe(
+      "linear-gradient(180deg, #ff0000 0%, #0000ff 100%)",
+    );
+    expect(gradientCss(stops, "linear", 90)).toBe(
+      "linear-gradient(90deg, #ff0000 0%, #0000ff 100%)",
+    );
+    expect(gradientCss(stops, "linear", -90)).toBe(
+      "linear-gradient(270deg, #ff0000 0%, #0000ff 100%)",
+    );
+    expect(gradientCss(stops, "radial", 45)).toBe(
+      "radial-gradient(ellipse at 50% 50%, #ff0000 0%, #0000ff 100%)",
+    );
+    expect(gradientCss([], "linear")).toBe("none");
+  });
+
+  it("matches presets by colours and stop positions", () => {
+    const preset = GRADIENT_PRESETS[0];
+    expect(GRADIENT_PRESETS).toHaveLength(5);
+    expect(gradientMatchesPreset(preset.stops, preset)).toBe(true);
+    expect(gradientMatchesPreset([...preset.stops].reverse(), preset)).toBe(true);
+    expect(
+      gradientMatchesPreset(
+        preset.stops.map((stop) => ({ ...stop, color: "#123456" })),
+        preset,
+      ),
+    ).toBe(false);
+    expect(gradientMatchesPreset(preset.stops.slice(0, 2), preset)).toBe(false);
   });
 });
 
