@@ -230,7 +230,10 @@ export function ColorPicker({
   const onGradientChangeRef = useRef(onGradientChange);
   onGradientChangeRef.current = onGradientChange;
 
-  const hex = rgbToHex(value);
+  /* Render from the live local colour rather than the prop so async hosts
+     cannot make the readout flicker through stale values mid-drag. */
+  const currentRgb = hsvToRgb(hsv.h, hsv.s, hsv.v);
+  const hex = rgbToHex(currentRgb);
   const [history, setHistory] = useState<string[]>(() =>
     pushRecentColor(readRecentColors(), hex),
   );
@@ -278,6 +281,12 @@ export function ColorPicker({
   const stopCounterRef = useRef(stops.length);
   const restoreFocusRef = useRef(true);
   const skipHexBlurRef = useRef(false);
+  /* Hosts update asynchronously: remember what we emitted so stale prop
+     echoes cannot reset the live drag state. */
+  const pendingValueRef = useRef<Set<string>>(new Set());
+  const pendingGradientRef = useRef<Set<string>>(new Set());
+  const lastValuePropRef = useRef<string | null>(null);
+  const lastGradientPropRef = useRef<string | null>(null);
 
   const setActiveStopColor = useCallback((nextHex: string): void => {
     if (modeRef.current === "solid") {
@@ -311,10 +320,16 @@ export function ColorPicker({
       return;
     }
     gradientSignatureRef.current = signature;
-    onGradientChangeRef.current?.(paint);
+    const report = onGradientChangeRef.current;
+    if (report) {
+      pendingGradientRef.current.add(signature);
+      report(paint);
+    }
   }, [mode, gradientAngle, stops]);
 
-  /* Follow external gradient changes (undo, preset reset) without echoing. */
+  /* Follow external gradient changes (undo, preset reset) without echoing.
+     In-flight echoes of our own edits are ignored so drags stay smooth while
+     the host's async update queue catches up. */
   useEffect(() => {
     if (gradient === undefined) {
       return;
@@ -324,9 +339,24 @@ export function ColorPicker({
       gradientAngleRef.current,
       stopsRef.current,
     );
-    if (gradientPaintSignature(gradient) === gradientPaintSignature(currentPaint)) {
+    const currentSignature = gradientPaintSignature(currentPaint);
+    const propSignature = gradientPaintSignature(gradient);
+    if (propSignature === lastGradientPropRef.current) {
+      if (propSignature === currentSignature) {
+        pendingGradientRef.current.clear();
+      }
       return;
     }
+    lastGradientPropRef.current = propSignature;
+    if (propSignature === currentSignature) {
+      pendingGradientRef.current.clear();
+      return;
+    }
+    if (pendingGradientRef.current.has(propSignature)) {
+      pendingGradientRef.current.delete(propSignature);
+      return;
+    }
+    pendingGradientRef.current.clear();
     const nextMode: PaintMode = gradient ? gradient.mode : "solid";
     const nextAngle = gradient ? gradient.angle : gradientAngleRef.current;
     const nextStops = gradient
@@ -339,7 +369,7 @@ export function ColorPicker({
         )
       : [];
     const nextActive = nextStops[0]?.id ?? null;
-    gradientSignatureRef.current = gradientPaintSignature(gradient);
+    gradientSignatureRef.current = propSignature;
     modeRef.current = nextMode;
     setMode(nextMode);
     gradientAngleRef.current = nextAngle;
@@ -362,9 +392,22 @@ export function ColorPicker({
     const current = hsvRef.current;
     const ownHex = rgbToHex(hsvToRgb(current.h, current.s, current.v));
     const nextHex = rgbToHex(value);
-    if (ownHex === nextHex) {
+    if (nextHex === lastValuePropRef.current) {
+      if (ownHex === nextHex) {
+        pendingValueRef.current.clear();
+      }
       return;
     }
+    lastValuePropRef.current = nextHex;
+    if (ownHex === nextHex) {
+      pendingValueRef.current.clear();
+      return;
+    }
+    if (pendingValueRef.current.has(nextHex)) {
+      pendingValueRef.current.delete(nextHex);
+      return;
+    }
+    pendingValueRef.current.clear();
     const next = rgbToHsv(value);
     if (next.s <= 1e-6 || next.v <= 1e-6) {
       next.h = current.h;
@@ -471,7 +514,9 @@ export function ColorPicker({
       hsvRef.current = next;
       setHsv(next);
       const nextRgb = hsvToRgb(next.h, next.s, next.v);
-      setActiveStopColor(rgbToHex(nextRgb));
+      const nextHex = rgbToHex(nextRgb);
+      setActiveStopColor(nextHex);
+      pendingValueRef.current.add(nextHex);
       onChangeRef.current(nextRgb);
     },
     [setActiveStopColor],
@@ -970,7 +1015,7 @@ export function ColorPicker({
   const hueAt = huePoint(hsv.h, cx, cy, ringMid);
   const triangle = hueTriangle(cx, cy, triangleRadius, hsv.h);
   const svAt = svToTrianglePoint(triangle, hsv.s, hsv.v);
-  const rgb = value.map((channel) => Math.round(clamp(channel, 0, 1) * 255));
+  const rgb = currentRgb.map((channel) => Math.round(clamp(channel, 0, 1) * 255));
   const gradientActive = mode !== "solid";
   const gradientMode: Exclude<PaintMode, "solid"> = mode === "radial" ? "radial" : "linear";
   const sortedStops = sortGradientStops(stops);

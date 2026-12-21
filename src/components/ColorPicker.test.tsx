@@ -74,6 +74,56 @@ function GradientHarness({
   );
 }
 
+let lagValueQueue: Rgb[] = [];
+let lagGradientQueue: (GradientPaint | null)[] = [];
+
+/** Simulates the app store: prop updates arrive later, one at a time. */
+function LagEchoHarness({ initialGradient = null }: { initialGradient?: GradientPaint | null }) {
+  const [value, setValue] = useState<Rgb>(INITIAL);
+  const [gradient, setGradient] = useState<GradientPaint | null>(initialGradient);
+  return (
+    <>
+      <ColorField
+        label="Colour"
+        value={value}
+        onChange={(next) => {
+          lagValueQueue.push(next);
+        }}
+        gradient={gradient}
+        onGradientChange={(next) => {
+          lagGradientQueue.push(next);
+        }}
+      />
+      <output data-testid="value">{rgbToHex(value)}</output>
+      <button
+        type="button"
+        onClick={() => {
+          const next = lagValueQueue.shift();
+          if (next) {
+            setValue(next);
+          }
+        }}
+      >
+        Echo colour
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const next = lagGradientQueue.shift();
+          if (next !== undefined) {
+            setGradient(next);
+          }
+        }}
+      >
+        Echo gradient
+      </button>
+      <button type="button" onClick={() => setGradient(EXTERNAL_RADIAL)}>
+        Lag external radial
+      </button>
+    </>
+  );
+}
+
 function openPicker(view: ReturnType<typeof render>): HTMLElement {
   fireEvent.click(view.getByRole("button", { name: "Colour picker" }));
   return view.getByRole("dialog", { name: "Choose colour" });
@@ -87,6 +137,8 @@ beforeAll(() => {
 beforeEach(() => {
   cleanup();
   window.localStorage.clear();
+  lagValueQueue = [];
+  lagGradientQueue = [];
 });
 
 afterEach(() => {
@@ -198,6 +250,66 @@ describe("ColorPicker", () => {
     expect(within(dialog).queryByRole("group", { name: "Gradient stops" })).toBeNull();
     expect(within(dialog).queryByRole("group", { name: "Gradient presets" })).toBeNull();
     expect(within(dialog).queryByRole("slider", { name: "Gradient angle" })).toBeNull();
+  });
+
+  it("ignores stale host echoes so dragging does not jump", () => {
+    const view = render(<LagEchoHarness initialGradient={LINEAR_GRADIENT} />);
+    const dialog = openPicker(view);
+    const dial = within(dialog).getByRole("slider", { name: "Gradient angle" });
+
+    fireEvent.pointerDown(dial, { clientY: 200, button: 0, pointerId: 61 });
+    fireEvent.pointerMove(dial, { clientY: 190, pointerId: 61 });
+    fireEvent.pointerMove(dial, { clientY: 180, pointerId: 61 });
+    fireEvent.pointerMove(dial, { clientY: 170, pointerId: 61 });
+    fireEvent.pointerUp(dial, { pointerId: 61 });
+    expect(dial.getAttribute("aria-valuenow")).toBe("210");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use palette colour #e3a640" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use palette colour #d94f55" }));
+    expect(lagGradientQueue).toHaveLength(5);
+    expect(lagValueQueue).toHaveLength(2);
+
+    const hexInput = within(dialog).getByLabelText("Colour hex value") as HTMLInputElement;
+    const echoGradient = () =>
+      fireEvent.click(view.getByRole("button", { name: "Echo gradient" }));
+    const activeStopText = () =>
+      within(dialog)
+        .getAllByRole("slider")
+        .find((slider) => slider.className.includes("cp-stop-handle") && slider.className.includes("is-active"))
+        ?.getAttribute("aria-valuetext");
+
+    expect(hexInput.value).toBe("#d94f55");
+    expect(activeStopText()).toContain("#d94f55");
+
+    // Earlier angle echoes arrive while the picker is already at 210°.
+    echoGradient();
+    echoGradient();
+    echoGradient();
+    expect(dial.getAttribute("aria-valuenow")).toBe("210");
+
+    // Palette-change echoes (including an unchanged prop rerender) are skipped.
+    echoGradient();
+    expect(dial.getAttribute("aria-valuenow")).toBe("210");
+    expect(hexInput.value).toBe("#d94f55");
+    expect(activeStopText()).toContain("#d94f55");
+    echoGradient();
+    expect(hexInput.value).toBe("#d94f55");
+    expect(activeStopText()).toContain("#d94f55");
+
+    fireEvent.click(view.getByRole("button", { name: "Echo colour" }));
+    expect(hexInput.value).toBe("#d94f55");
+    expect(activeStopText()).toContain("#d94f55");
+    fireEvent.click(view.getByRole("button", { name: "Echo colour" }));
+    expect(view.getByTestId("value").textContent).toBe("#d94f55");
+    expect(hexInput.value).toBe("#d94f55");
+    expect(activeStopText()).toContain("#d94f55");
+
+    // A genuine external change is still accepted after the echoes settle.
+    fireEvent.click(view.getByRole("button", { name: "Lag external radial" }));
+    expect(within(dialog).getByRole("button", { name: "Radial" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(dial.getAttribute("aria-valuenow")).toBe("45");
   });
 
   it("edits gradient presets, stops and the vertical rail", () => {
