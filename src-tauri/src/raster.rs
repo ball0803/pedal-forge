@@ -1045,15 +1045,17 @@ fn build_toggle(scene: &mut Scene, p: &Part, top: f32) {
     });
     let x = p.x;
     let z = p.z;
-    scene.cyl([x, top, z], 1, 7.5, 0.7, 32, hw, true);
-    scene.cyl([x, top + 0.55, z], 1, 6.5, 2.4, 6, hw, false);
-    scene.cyl([x, top + 2.6, z], 1, 4.2, 5.2, 32, hw, true);
+    // Circular stepped base matching the built-in blueprint: washer disc, round
+    // nut tier and short collar. No tall bushing ring around the lever.
+    scene.cyl([x, top, z], 1, 7.5, 0.9, 32, hw, true);
+    scene.cyl([x, top + 0.75, z], 1, 4.5, 1.25, 32, hw, true);
+    scene.cyl([x, top + 1.9, z], 1, 2.8, 1.0, 32, hw, true);
     if p.style != 0 {
-        torus_y(scene, [x, top + 7.9, z], 4.9, 0.85, 32, 8, hw);
+        torus_y(scene, [x, top + 2.3, z], 3.65, 0.55, 32, 8, hw);
     }
-    // lever: pivot at y = top + 8.0, tilted around the pedal depth (z) axis
+    // lever: pivot at y = top + 2.9, tilted around the pedal depth (z) axis
     let tilt: f32 = if p.on { -0.34 } else { 0.34 };
-    let pivot = [x, top + 8.0, z];
+    let pivot = [x, top + 2.9, z];
     let (st, ct) = tilt.sin_cos();
     // rotation about Blender Y = rotation about our z axis: x' = c*x + s*y ; y' = -s*x + c*y
     let lever_xf = |v: [f32; 3]| -> [f32; 3] {
@@ -1062,26 +1064,26 @@ fn build_toggle(scene: &mut Scene, p: &Part, top: f32) {
     let lever_n = |n: [f32; 3]| -> [f32; 3] {
         [ct * n[0] + st * n[1], -st * n[0] + ct * n[1], n[2]]
     };
-    // tapered cylinder from y=0 to 8.2, r 1.95 -> 2.925
+    // slim stem from y=-0.5 (inside the collar) to y=6.8, r 0.85 -> 0.78
     let seg = 24usize;
-    let len = 8.2;
+    let (y0, y1) = (-0.5f32, 6.8f32);
+    let (r0, r1) = (0.85f32, 0.78f32);
     for i in 0..seg {
         let j = (i + 1) % seg;
         let a0 = std::f32::consts::TAU * i as f32 / seg as f32;
         let a1 = std::f32::consts::TAU * j as f32 / seg as f32;
-        let (r0, r1) = (1.95, 2.925);
         let bn0 = [a0.cos(), 0.0, a0.sin()];
         let bn1 = [a1.cos(), 0.0, a1.sin()];
-        let b0 = lever_xf([r0 * a0.cos(), 0.0, r0 * a0.sin()]);
-        let b1 = lever_xf([r0 * a1.cos(), 0.0, r0 * a1.sin()]);
-        let t0 = lever_xf([r1 * a0.cos(), len, r1 * a0.sin()]);
-        let t1 = lever_xf([r1 * a1.cos(), len, r1 * a1.sin()]);
+        let b0 = lever_xf([r0 * a0.cos(), y0, r0 * a0.sin()]);
+        let b1 = lever_xf([r0 * a1.cos(), y0, r0 * a1.sin()]);
+        let t0 = lever_xf([r1 * a0.cos(), y1, r1 * a0.sin()]);
+        let t1 = lever_xf([r1 * a1.cos(), y1, r1 * a1.sin()]);
         scene.tri_smooth([b0, b1, t1], [lever_n(bn0), lever_n(bn1), lever_n(bn1)], lever_mat);
         scene.tri_smooth([b0, t1, t0], [lever_n(bn0), lever_n(bn1), lever_n(bn0)], lever_mat);
     }
-    // ball tip
-    let ball_c = lever_xf([0.0, 8.45, 0.0]);
-    scene.sphere(ball_c, 2.55, 1.0, 20, 12, lever_mat);
+    // ball tip: a clear round handle on a thin stem, as in the blueprint
+    let ball_c = lever_xf([0.0, 8.85, 0.0]);
+    scene.sphere(ball_c, 2.35, 1.0, 20, 12, lever_mat);
 }
 
 fn build_footswitch(scene: &mut Scene, p: &Part, top: f32) {
@@ -1212,8 +1214,8 @@ fn build_knob_ticks(scene: &mut Scene, p: &Part, top: f32) {
     }
 }
 
-/// Builds a standard component (knob / rotary switch, toggle or footswitch) from its
-/// `.pfb` CAD meshes. `embed` sinks the model below the panel surface.
+/// Builds a standard component (knob, toggle, LED housing, footswitch or slider) from
+/// its `.pfb` CAD meshes. `embed` sinks the model below the panel surface.
 fn build_component(scene: &mut Scene, p: &Part, top: f32) {
     let Some(def) = components::component_def(&p.component) else {
         return;

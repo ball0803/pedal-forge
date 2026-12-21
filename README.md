@@ -143,9 +143,10 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   walls. No long threaded barrel protrudes from the enclosure.
 - **Footswitch cap colour**: the cap body uses the hardware finish; only the
   circular insert on top of the cap takes the part's cap colour.
-- **Mini toggle** (Taiway/NKK class): washer, hex nut, cylindrical collar and
-  ball-tip lever tilting ±19.5° (Asato style); Henson style adds a slim brass
-  trim ring. No floating dress ring.
+- **Mini toggle** (Taiway/NKK class): circular washer, round nut, short
+  cylindrical collar and a slim ball-tip lever tilting ±19.5° (Asato style),
+  matching the built-in blueprint; Henson style adds a slim brass trim ring.
+  No floating dress ring or bushing wrap around the lever.
 - **3PDT footswitch**: trim ring (Ø27.8 mm), hex nut, collar, lip and a metal
   Ø14.5 mm cap with 1 mm press travel; only the circular insert on top of the
   cap takes the cap colour. **Colour cap top** can be switched off in the

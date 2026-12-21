@@ -155,7 +155,7 @@ export const KNOB_STYLE_OPTIONS: readonly NumberOption[] = [
 ];
 
 export const TOGGLE_STYLE_OPTIONS: readonly NumberOption[] = [
-  { value: 0, label: "Asato · knurled ring, ball tip" },
+  { value: 0, label: "Asato · ball tip" },
   { value: 1, label: "Henson · brass bat" },
 ];
 

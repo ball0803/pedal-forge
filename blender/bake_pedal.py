@@ -537,26 +537,29 @@ def build_toggle(p, top):
     lever_mat = MATS.simple("lever_%s_%s_%s" % (lever_col, lm, lr), lever_col, metallic=lm, roughness=lr, coat=0.2 * (1.0 - lm))
     root = empty("toggle_" + p["name"], x, y, top)
     objs = []
-    objs.append(cyl("t_washer", 7.5, 0.7, 0, 0, 0.35, hw, parent=root, verts=64, bevel=0.14))
-    objs.append(cyl("t_hexnut", 6.5, 2.4, 0, 0, 1.75, hw, parent=root, verts=6, bevel=0.22))
-    objs.append(cyl("t_collar", 4.2, 5.2, 0, 0, 5.2, hw, parent=root, verts=64, bevel=0.3))
+    # Circular stepped base matching the built-in blueprint: washer disc, round
+    # nut tier and short collar. No tall bushing ring around the lever.
+    objs.append(cyl("t_washer", 7.5, 0.9, 0, 0, 0.45, hw, parent=root, verts=64, bevel=0.16))
+    objs.append(cyl("t_nut", 4.5, 1.25, 0, 0, 1.375, hw, parent=root, verts=64, bevel=0.2))
+    objs.append(cyl("t_collar", 2.8, 1.0, 0, 0, 2.4, hw, parent=root, verts=64, bevel=0.18))
     if style != 0:
-        objs.append(torus("t_ring", 4.9, 0.85, 0, 0, 7.9, hw, parent=root))
+        objs.append(torus("t_ring", 3.65, 0.55, 0, 0, 2.3, hw, parent=root))
     # lever pivot: tilts around the Y (depth) axis so it tips left/right on screen
     tilt = -0.34 if p.get("on", False) else 0.34
-    pivot = empty("t_pivot", 0, 0, 8.0, parent=root)
+    pivot = empty("t_pivot", 0, 0, 2.9, parent=root)
     pivot.rotation_euler = (0.0, tilt, 0.0)
-    objs.append(cyl("t_lever", 1.95, 8.2, 0, 0, 4.1, lever_mat, parent=pivot, verts=32, bevel=0.35, scale_top=1.5))
-    # ball tip
+    # slim stem from z=-0.5 (inside the collar) to z=6.8, r 0.85 -> 0.78
+    objs.append(cyl("t_lever", 0.85, 7.3, 0, 0, 3.15, lever_mat, parent=pivot, verts=32, bevel=0.14, scale_top=0.78))
+    # ball tip: a clear round handle on a thin stem, as in the blueprint
     bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=2.55)
+    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=2.35)
     me = bpy.data.meshes.new("t_ball")
     bm.to_mesh(me)
     bm.free()
     ball = bpy.data.objects.new("t_ball", me)
     link_obj(ball, pivot)
     ball.data.materials.append(lever_mat)
-    ball.location = (0, 0, 8.45)
+    ball.location = (0, 0, 8.85)
     shade_smooth(ball)
     objs.append(ball)
     return root, {"objs": objs, "pivot": pivot}
@@ -854,7 +857,7 @@ def build_asset(p, top):
 
 
 def build_component(p, top, comps_dir):
-    """Build a standard component (knob/rotary switch, toggle or footswitch) from CAD meshes."""
+    """Build a standard component (knob, toggle, LED housing, footswitch or slider) from CAD meshes."""
     kind = p.get("component_kind", "")
     x, y = p["x"], -p["z"]
     embed = p.get("embed", 0.0)

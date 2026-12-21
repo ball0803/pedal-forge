@@ -1325,9 +1325,11 @@ export function FastStage() {
         }
         const s = partScale(part);
         const outerR = 7.5 * s * ppm;
-        const innerR = 4.5 * s * ppm;
-        const ballR = 3.2 * s * ppm;
-        const ballY = py + (part.on ? -2.2 : 2.2) * s * ppm;
+        const nutR = 4.5 * s * ppm;
+        const collarR = 2.8 * s * ppm;
+        const ballR = 2.35 * s * ppm;
+        const dir = part.on ? -1 : 1;
+        const leverEndX = px + dir * 3.85 * s * ppm;
         return (
           <g
             key={part.id}
@@ -1357,21 +1359,73 @@ export function FastStage() {
               ry={outerR * 0.2}
               fill="rgba(255,255,255,0.22)"
             />
-            <circle cx={px} cy={py} r={innerR} fill="rgba(10,10,12,0.86)" />
             <circle
               cx={px}
-              cy={ballY}
-              r={ballR}
-              fill={color}
-              stroke="rgba(0,0,0,0.55)"
-              strokeWidth={Math.max(0.75, ballR * 0.18)}
+              cy={py}
+              r={nutR}
+              fill={finish}
+              stroke="rgba(0,0,0,0.45)"
+              strokeWidth={Math.max(0.75, outerR * 0.06)}
             />
             <circle
-              cx={px - ballR * 0.32}
-              cy={ballY - ballR * 0.34}
-              r={ballR * 0.28}
-              fill="rgba(255,255,255,0.45)"
+              cx={px}
+              cy={py}
+              r={collarR}
+              fill={finish}
+              stroke="rgba(0,0,0,0.4)"
+              strokeWidth={Math.max(0.6, outerR * 0.05)}
             />
+            <ellipse
+              cx={px - collarR * 0.3}
+              cy={py - collarR * 0.32}
+              rx={collarR * 0.45}
+              ry={collarR * 0.22}
+              fill="rgba(255,255,255,0.2)"
+            />
+            <g className="fast-toggle-lever">
+              <line
+                x1={px}
+                y1={py + 0.6 * ppm}
+                x2={leverEndX}
+                y2={py + 0.6 * ppm}
+                stroke="rgba(0,0,0,0.28)"
+                strokeWidth={Math.max(2, 2.4 * s * ppm)}
+                strokeLinecap="round"
+              />
+              <line
+                x1={px}
+                y1={py}
+                x2={leverEndX}
+                y2={py}
+                stroke="rgba(12,14,18,0.85)"
+                strokeWidth={Math.max(1.8, 2.2 * s * ppm)}
+                strokeLinecap="round"
+              />
+              <line
+                x1={px}
+                y1={py}
+                x2={leverEndX}
+                y2={py}
+                stroke={color}
+                strokeWidth={Math.max(1.1, 1.5 * s * ppm)}
+                strokeLinecap="round"
+              />
+              <circle
+                cx={leverEndX}
+                cy={py}
+                r={ballR}
+                fill={color}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, ballR * 0.18)}
+              />
+              <ellipse
+                cx={leverEndX - ballR * 0.32}
+                cy={py - ballR * 0.34}
+                rx={ballR * 0.3}
+                ry={ballR * 0.18}
+                fill="rgba(255,255,255,0.45)"
+              />
+            </g>
           </g>
         );
       }
