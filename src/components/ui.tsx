@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { clamp, formatNumber, hexToRgb, rgbCss, rgbToHex } from "@/lib/format";
 import type { Rgb } from "@/lib/types";
+import { ColorPicker } from "./ColorPicker";
 import { IconChevronDown, IconX } from "./icons";
 
 /**
@@ -534,10 +535,18 @@ export const ColorField = memo(function ColorField({
   const hex = rgbToHex(value);
   const [draft, setDraft] = useState(hex);
   const skipBlurRef = useRef(false);
+  const swatchRef = useRef<HTMLButtonElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
     setDraft(hex);
   }, [hex]);
+
+  useEffect(() => {
+    if (disabled) {
+      setPickerOpen(false);
+    }
+  }, [disabled]);
 
   const commit = (): void => {
     const parsed = hexToRgb(draft);
@@ -559,25 +568,18 @@ export const ColorField = memo(function ColorField({
     >
       <span className="field-label">{label}</span>
       <div className="color-row">
-        <span
-          className={clsx("color-swatch", disabled && "is-disabled")}
+        <button
+          ref={swatchRef}
+          type="button"
+          className="color-swatch"
           style={{ backgroundColor: rgbCss(value) }}
-        >
-          <input
-            type="color"
-            className="color-native"
-            value={hex}
-            disabled={disabled}
-            aria-label={`${label} picker`}
-            title={title}
-            onChange={(event) => {
-              const parsed = hexToRgb(event.target.value);
-              if (parsed) {
-                onChange(parsed);
-              }
-            }}
-          />
-        </span>
+          disabled={disabled}
+          aria-label={`${label} picker`}
+          aria-haspopup="dialog"
+          aria-expanded={pickerOpen}
+          title={title ?? `Choose ${label.toLowerCase()}`}
+          onClick={() => setPickerOpen((open) => !open)}
+        />
         <input
           className="text-input color-hex"
           type="text"
@@ -612,6 +614,15 @@ export const ColorField = memo(function ColorField({
           }}
         />
       </div>
+      {pickerOpen && !disabled && (
+        <ColorPicker
+          label={label}
+          value={value}
+          onChange={onChange}
+          onClose={() => setPickerOpen(false)}
+          anchorRef={swatchRef}
+        />
+      )}
       {disabled && title && <span className="field-hint">{title}</span>}
     </div>
   );
