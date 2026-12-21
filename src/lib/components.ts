@@ -209,7 +209,7 @@ export const COMPONENT_OPTIONS: readonly ComponentOption[] = [
     grooveHalfW: 1.25,
     grooveHalfL: 26.0,
     capHalfW: 7.5,
-    capHalfL: 13.5,
+    capHalfL: 12.7,
   },
 ];
 

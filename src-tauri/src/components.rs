@@ -109,7 +109,7 @@ pub fn slider_spec(component_id: &str) -> Option<SliderSpec> {
         "slidepot-60mm-akai" => (9.5, 6.425, 14.6),
         "slidepot-60mm-alps" => (6.5, 12.3, 10.42),
         "slidepot-60mm-grove" => (5.115, 10.765, 12.0),
-        "slidepot-60mm-bouton" => (7.5, 13.5, 11.61),
+        "slidepot-60mm-bouton" => (7.5, 12.7, 11.47),
         _ => return None,
     };
     Some(SliderSpec {
