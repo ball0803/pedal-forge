@@ -1561,3 +1561,1269 @@ pub fn pick(project: &Project, u: f32, v: f32) -> Option<Selection> {
     best.map(|(id, _)| Selection::Part { id })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::default_project;
+    use serde_json::json;
+
+    fn apply_ok(project: &Project, action: Action) -> Project {
+        apply(project, &action).expect("action should succeed")
+    }
+
+    #[test]
+    fn default_project_has_unique_stable_ids() {
+        let p = default_project();
+        assert_eq!(p.schema_version, 1);
+        assert_eq!(p.parts.len(), 8);
+        assert_eq!(p.labels.len(), 6);
+        let mut ids: Vec<u64> = p.parts.iter().map(|x| x.id).chain(p.labels.iter().map(|l| l.id)).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=14).collect::<Vec<u64>>());
+        assert_eq!(p.next_id, 15);
+    }
+
+    #[test]
+    fn add_part_increments_next_id_and_uses_defaults() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Knob });
+        assert_eq!(next.parts.len(), 9);
+        assert_eq!(next.next_id, 16);
+        let knob = next.parts.last().unwrap();
+        assert_eq!(knob.id, 15);
+        assert_eq!(knob.kind, PartKind::Knob);
+        assert_eq!(knob.name, "Knob 4");
+        assert_eq!(knob.size, 17.0);
+        assert_eq!(knob.style, 0);
+        assert_eq!(knob.finish, Finish::Brass);
+        assert_eq!(knob.color, hex(0x35605d));
+        assert_eq!(knob.aux_color, hex(0xd8d0bd));
+        assert!(!knob.on);
+        assert_eq!(knob.side, 0);
+        assert_eq!(knob.value, 0.5);
+        assert_eq!((knob.x, knob.z), (-15.0, -26.0));
+
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Toggle });
+        let toggle = next.parts.last().unwrap();
+        assert_eq!(toggle.name, "Toggle 2");
+        assert_eq!(toggle.size, 15.0);
+        assert!(toggle.on);
+
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Led });
+        let led = next.parts.last().unwrap();
+        assert_eq!(led.name, "LED 2");
+        assert_eq!(led.size, 6.0);
+        assert_eq!(led.color, hex(0xff3b2f));
+        assert_eq!(led.aux_color, hex(0x4a0b08));
+        assert!(led.on);
+
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Footswitch });
+        let fs = next.parts.last().unwrap();
+        assert_eq!(fs.name, "Footswitch");
+        assert_eq!(fs.size, 28.0);
+
+        // Default project already has a left (input) jack, so a new one is an output jack.
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Jack });
+        let jack = next.parts.last().unwrap();
+        assert_eq!(jack.name, "Output jack");
+        assert_eq!(jack.side, 1);
+        assert_eq!(jack.x, 0.0);
+        assert_eq!(jack.color, brass_color());
+
+        // Without any existing jack the first jack is the input jack.
+        let mut empty = p.clone();
+        empty.parts.retain(|x| x.kind != PartKind::Jack);
+        let next = apply_ok(&empty, Action::AddPart { kind: PartKind::Jack });
+        let jack = next.parts.last().unwrap();
+        assert_eq!(jack.name, "Input jack");
+        assert_eq!(jack.side, -1);
+    }
+
+    #[test]
+    fn add_part_clamps_to_small_enclosure() {
+        let p = default_project();
+        let small = apply_ok(&p, Action::ApplyPreset { preset: "1590A · 38.5 × 92.5 × 31".into() });
+        let next = apply_ok(&small, Action::AddPart { kind: PartKind::Knob });
+        let knob = next.parts.last().unwrap();
+        let m = 17.0 * 0.5;
+        assert!(knob.x <= 38.5 * 0.5 - m - 1.0 + 1e-4);
+        assert!(knob.x >= -38.5 * 0.5 + m + 1.0 - 1e-4);
+    }
+
+    #[test]
+    fn add_label_appends_with_defaults() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::AddLabel);
+        assert_eq!(next.labels.len(), 7);
+        assert_eq!(next.next_id, 16);
+        let l = next.labels.last().unwrap();
+        assert_eq!(l.id, 15);
+        assert_eq!(l.text, "LABEL");
+        assert_eq!(l.x, 0.0);
+        assert_eq!(l.z, 36.0);
+        assert_eq!(l.size, 2.2);
+        assert_eq!(l.color, hex(0x0a0806));
+        assert_eq!(l.rotation, 0.0);
+        assert_eq!(l.font, 0);
+    }
+
+    #[test]
+    fn duplicate_part_offsets_and_clamps() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::DuplicatePart { id: 1 });
+        assert_eq!(next.parts.len(), 9);
+        assert_eq!(next.next_id, 16);
+        let copy = next.parts.last().unwrap();
+        assert_eq!(copy.id, 15);
+        assert_eq!(copy.name, "Drive copy");
+        assert_eq!(copy.kind, PartKind::Knob);
+        assert_eq!(copy.x, -14.0);
+        assert_eq!(copy.z, -36.0);
+
+        // Move the knob to the right edge, then duplicate: the copy must clamp.
+        let max_x = 60.5 * 0.5 - 17.0 * 0.5 - 1.0;
+        let edged = apply_ok(&p, Action::MovePart { id: 1, x: 500.0, z: 500.0 });
+        let copy = {
+            let next = apply_ok(&edged, Action::DuplicatePart { id: 1 });
+            next.parts.last().unwrap().clone()
+        };
+        assert!(copy.x <= max_x + 1e-4);
+        assert_eq!(copy.x, edged.parts[0].x);
+        assert_eq!(copy.z, edged.parts[0].z);
+
+        let err = apply(&p, &Action::DuplicatePart { id: 999 }).unwrap_err();
+        assert_eq!(err, "Part not found");
+    }
+
+    #[test]
+    fn move_jack_ignores_x_and_keeps_zero() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: 25.0, z: 0.0 });
+        let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.kind, PartKind::Jack);
+        assert_eq!(jack.x, 0.0);
+        assert_eq!(jack.z, 0.0);
+
+        // z clamps to the jack envelope: -d/2+20 .. d/2-20
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: 0.0, z: 500.0 });
+        let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.z, 112.0 * 0.5 - 20.0);
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: 0.0, z: -500.0 });
+        let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.z, -112.0 * 0.5 + 20.0);
+    }
+
+    #[test]
+    fn move_knob_clamps_to_enclosure_bounds() {
+        let p = default_project();
+        let max_x = 60.5 * 0.5 - 8.5 - 1.0;
+        let max_z = 112.0 * 0.5 - 8.5 - 1.0;
+        let next = apply_ok(&p, Action::MovePart { id: 1, x: 999.0, z: 999.0 });
+        let part = next.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(part.x, max_x);
+        assert_eq!(part.z, max_z);
+        let next = apply_ok(&p, Action::MovePart { id: 1, x: -999.0, z: -999.0 });
+        let part = next.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(part.x, -max_x);
+        assert_eq!(part.z, -max_z);
+
+        let err = apply(&p, &Action::MovePart { id: 1, x: f32::NAN, z: 0.0 }).unwrap_err();
+        assert_eq!(err, "Position must be finite");
+        let err = apply(&p, &Action::MovePart { id: 1, x: 0.0, z: f32::INFINITY }).unwrap_err();
+        assert_eq!(err, "Position must be finite");
+        let err = apply(&p, &Action::MovePart { id: 404, x: 0.0, z: 0.0 }).unwrap_err();
+        assert_eq!(err, "Part not found");
+    }
+
+    #[test]
+    fn preset_applies_dims_and_clamps_parts() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::ApplyPreset { preset: "1590A · 38.5 × 92.5 × 31".into() });
+        let enc = &next.enclosure;
+        assert_eq!(enc.preset, "1590A · 38.5 × 92.5 × 31");
+        assert_eq!((enc.w, enc.d, enc.h, enc.corner), (38.5, 92.5, 31.0, 3.6));
+        // Drive knob was at x = -17 and must be clamped inside the narrower body.
+        let drive = next.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(drive.x, -38.5 * 0.5 + 8.5 + 1.0);
+        let level = next.parts.iter().find(|x| x.id == 3).unwrap();
+        assert_eq!(level.x, 38.5 * 0.5 - 8.5 - 1.0);
+
+        let err = apply(&p, &Action::ApplyPreset { preset: "Nope".into() }).unwrap_err();
+        assert!(err.contains("Unknown enclosure preset"));
+    }
+
+    #[test]
+    fn set_enclosure_custom_material_and_cream_colour() {
+        let p = default_project();
+        // Explicit dimensions mark the enclosure as custom.
+        let next = apply_ok(
+            &p,
+            Action::SetEnclosure {
+                patch: EnclosurePatch { w: Some(80.0), d: Some(120.0), ..Default::default() },
+            },
+        );
+        assert_eq!(next.enclosure.preset, "Custom");
+        assert_eq!(next.enclosure.w, 80.0);
+        assert_eq!(next.enclosure.d, 120.0);
+
+        // Clamp ranges.
+        let next = apply_ok(
+            &p,
+            Action::SetEnclosure {
+                patch: EnclosurePatch { w: Some(1.0), d: Some(9999.0), h: Some(1.0), corner: Some(50.0), ..Default::default() },
+            },
+        );
+        assert_eq!((next.enclosure.w, next.enclosure.d, next.enclosure.h, next.enclosure.corner), (35.0, 200.0, 18.0, 10.0));
+
+        // Cream without explicit colour resets the colour like the old UI.
+        let next = apply_ok(
+            &p,
+            Action::SetEnclosure {
+                patch: EnclosurePatch { material: Some(EnclosureMaterial::Cream), ..Default::default() },
+            },
+        );
+        assert_eq!(next.enclosure.color, hex(0xc8bca8));
+        // Cream with explicit colour keeps the explicit one.
+        let next = apply_ok(
+            &p,
+            Action::SetEnclosure {
+                patch: EnclosurePatch {
+                    material: Some(EnclosureMaterial::Cream),
+                    color: Some([0.1, 0.2, 0.3]),
+                    ..Default::default()
+                },
+            },
+        );
+        assert_eq!(next.enclosure.color, [0.1, 0.2, 0.3]);
+
+        // Preset inside the patch behaves like ApplyPreset.
+        let next = apply_ok(
+            &p,
+            Action::SetEnclosure {
+                patch: EnclosurePatch { preset: Some("125B · 66 × 121 × 36".into()), ..Default::default() },
+            },
+        );
+        assert_eq!(next.enclosure.w, 66.0);
+        assert_eq!(next.enclosure.d, 121.0);
+        assert_eq!(next.enclosure.h, 36.0);
+        assert_eq!(next.enclosure.corner, 4.6);
+        assert_eq!(next.enclosure.preset, "125B · 66 × 121 × 36");
+
+        let err = apply(
+            &p,
+            &Action::SetEnclosure { patch: EnclosurePatch { preset: Some("Bogus".into()), ..Default::default() } },
+        )
+        .unwrap_err();
+        assert!(err.contains("Unknown enclosure preset"));
+
+        let err = apply(
+            &p,
+            &Action::SetEnclosure { patch: EnclosurePatch { w: Some(f32::NAN), ..Default::default() } },
+        )
+        .unwrap_err();
+        assert!(err.contains("finite"));
+
+        // Material only leaves the preset untouched.
+        let next = apply_ok(
+            &p,
+            Action::SetEnclosure {
+                patch: EnclosurePatch { material: Some(EnclosureMaterial::Brushed), screws: Some(false), ..Default::default() },
+            },
+        );
+        assert_eq!(next.enclosure.preset, p.enclosure.preset);
+        assert_eq!(next.enclosure.material, EnclosureMaterial::Brushed);
+        assert!(!next.enclosure.screws);
+    }
+
+    #[test]
+    fn update_part_clamps_ranges_and_rejects_non_finite() {
+        let p = default_project();
+        let next = apply_ok(
+            &p,
+            Action::UpdatePart {
+                id: 1,
+                patch: PartPatch {
+                    name: Some("Gain".into()),
+                    size: Some(100.0),
+                    style: Some(9.0),
+                    value: Some(2.0),
+                    color: Some([1.5, -0.5, 0.5]),
+                    aux_color: Some([1.0, 0.0, 0.0]),
+                    ..Default::default()
+                },
+            },
+        );
+        let part = next.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(part.name, "Gain");
+        assert_eq!(part.size, 28.0);
+        assert_eq!(part.style, 2);
+        assert_eq!(part.value, 1.0);
+        assert_eq!(part.color, [1.0, 0.0, 0.5]);
+        assert_eq!(part.aux_color, [1.0, 0.0, 0.0]);
+        // Increasing the knob diameter clamps its position to stay inside the box.
+        assert!(part.x >= -60.5 * 0.5 + 14.0 + 1.0 - 1e-4);
+
+        let next = apply_ok(&p, Action::UpdatePart { id: 4, patch: PartPatch { size: Some(1.0), ..Default::default() } });
+        assert_eq!(next.parts.iter().find(|x| x.id == 4).unwrap().size, 4.0);
+        let next = apply_ok(&p, Action::UpdatePart { id: 5, patch: PartPatch { style: Some(5.0), size: Some(1.0), ..Default::default() } });
+        let toggle = next.parts.iter().find(|x| x.id == 5).unwrap();
+        assert_eq!(toggle.style, 1);
+        assert_eq!(toggle.size, 12.0);
+
+        // Jack side clamps to a sign.
+        let next = apply_ok(&p, Action::UpdatePart { id: 7, patch: PartPatch { side: Some(-3.0), ..Default::default() } });
+        assert_eq!(next.parts.iter().find(|x| x.id == 7).unwrap().side, -1);
+        let next = apply_ok(&p, Action::UpdatePart { id: 7, patch: PartPatch { side: Some(0.0), ..Default::default() } });
+        assert_eq!(next.parts.iter().find(|x| x.id == 7).unwrap().side, 1);
+
+        // Long names are capped at 80 chars.
+        let long = "x".repeat(200);
+        let next = apply_ok(&p, Action::UpdatePart { id: 1, patch: PartPatch { name: Some(long), ..Default::default() } });
+        assert_eq!(next.parts.iter().find(|x| x.id == 1).unwrap().name.chars().count(), 80);
+
+        // Non-finite numbers are rejected.
+        for patch in [
+            PartPatch { x: Some(f32::NAN), ..Default::default() },
+            PartPatch { z: Some(f32::INFINITY), ..Default::default() },
+            PartPatch { size: Some(f32::NAN), ..Default::default() },
+            PartPatch { style: Some(f32::NAN), ..Default::default() },
+            PartPatch { color: Some([0.0, f32::NAN, 0.0]), ..Default::default() },
+            PartPatch { aux_color: Some([0.0, 0.0, f32::INFINITY]), ..Default::default() },
+            PartPatch { side: Some(f32::NAN), ..Default::default() },
+            PartPatch { value: Some(f32::NAN), ..Default::default() },
+        ] {
+            let err = apply(&p, &Action::UpdatePart { id: 1, patch }).unwrap_err();
+            assert!(err.contains("finite"), "unexpected error: {err}");
+        }
+
+        let err = apply(&p, &Action::UpdatePart { id: 999, patch: PartPatch::default() }).unwrap_err();
+        assert_eq!(err, "Part not found");
+    }
+
+    #[test]
+    fn update_label_clamps_size_font_and_text() {
+        let p = default_project();
+        let next = apply_ok(
+            &p,
+            Action::UpdateLabel {
+                id: 9,
+                patch: LabelPatch {
+                    text: Some("y".repeat(300)),
+                    size: Some(100.0),
+                    font: Some(9.0),
+                    rotation: Some(45.0),
+                    color: Some([2.0, -1.0, 0.5]),
+                    ..Default::default()
+                },
+            },
+        );
+        let label = next.labels.iter().find(|l| l.id == 9).unwrap();
+        assert_eq!(label.text.chars().count(), 120);
+        assert_eq!(label.size, 8.0);
+        assert_eq!(label.font, 1);
+        assert_eq!(label.rotation, 45.0);
+        assert_eq!(label.color, [1.0, 0.0, 0.5]);
+
+        let next = apply_ok(&p, Action::UpdateLabel { id: 9, patch: LabelPatch { size: Some(0.1), font: Some(-2.0), ..Default::default() } });
+        let label = next.labels.iter().find(|l| l.id == 9).unwrap();
+        assert_eq!(label.size, 0.8);
+        assert_eq!(label.font, 0);
+
+        for patch in [
+            LabelPatch { x: Some(f32::NAN), ..Default::default() },
+            LabelPatch { z: Some(f32::INFINITY), ..Default::default() },
+            LabelPatch { size: Some(f32::NAN), ..Default::default() },
+            LabelPatch { rotation: Some(f32::NAN), ..Default::default() },
+            LabelPatch { color: Some([f32::NAN, 0.0, 0.0]), ..Default::default() },
+            LabelPatch { font: Some(f32::NAN), ..Default::default() },
+        ] {
+            let err = apply(&p, &Action::UpdateLabel { id: 9, patch }).unwrap_err();
+            assert!(err.contains("finite"), "unexpected error: {err}");
+        }
+
+        let err = apply(&p, &Action::UpdateLabel { id: 999, patch: LabelPatch::default() }).unwrap_err();
+        assert_eq!(err, "Label not found");
+    }
+
+    #[test]
+    fn set_project_name_is_capped() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::SetProjectName { name: "My Pedal".into() });
+        assert_eq!(next.name, "My Pedal");
+        let next = apply_ok(&p, Action::SetProjectName { name: "z".repeat(100) });
+        assert_eq!(next.name.chars().count(), 80);
+    }
+
+    #[test]
+    fn delete_part_and_label() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::DeletePart { id: 1 });
+        assert_eq!(next.parts.len(), 7);
+        assert!(next.parts.iter().all(|x| x.id != 1));
+        // Deleting a missing id is a no-op.
+        let again = apply_ok(&next, Action::DeletePart { id: 1 });
+        assert_eq!(again, next);
+
+        let next = apply_ok(&p, Action::DeleteLabel { id: 8 });
+        // id 8 is a part, not a label, so nothing is removed.
+        assert_eq!(next.labels.len(), p.labels.len());
+        let next = apply_ok(&p, Action::DeleteLabel { id: 9 });
+        assert_eq!(next.labels.len(), p.labels.len() - 1);
+        assert!(next.labels.iter().all(|l| l.id != 9));
+        let again = apply_ok(&next, Action::DeleteLabel { id: 9 });
+        assert_eq!(again, next);
+    }
+
+    #[test]
+    fn pick_on_knob_centre_returns_its_id() {
+        let p = default_project();
+        let enc = &p.enclosure;
+        let ppm = px_per_mm(enc.w, enc.d);
+        let knob = p.parts.iter().find(|x| x.id == 2).unwrap();
+        let u = 0.5 + knob.x * ppm / 1024.0;
+        let v = 0.5 + knob.z * ppm / 750.0;
+        assert_eq!(pick(&p, u, v), Some(Selection::Part { id: 2 }));
+
+        // A point far outside the pedal picks nothing.
+        assert_eq!(pick(&p, 0.001, 0.001), None);
+        assert_eq!(pick(&p, f32::NAN, 0.5), None);
+    }
+
+    #[test]
+    fn pick_jack_uses_side_edge() {
+        let p = default_project();
+        let enc = &p.enclosure;
+        let ppm = px_per_mm(enc.w, enc.d);
+        let jack = p.parts.iter().find(|x| x.id == 7).unwrap();
+        let wx = -enc.w * 0.5;
+        let u = 0.5 + wx * ppm / 1024.0;
+        let v = 0.5 + jack.z * ppm / 750.0;
+        assert_eq!(pick(&p, u, v), Some(Selection::Part { id: 7 }));
+    }
+
+    #[test]
+    fn tiny_enclosure_clamp_does_not_panic() {
+        let mut p = default_project();
+        p.enclosure.w = 35.0;
+        p.enclosure.d = 35.0;
+        let next = apply_ok(&p, Action::SetEnclosure { patch: EnclosurePatch { w: Some(35.0), d: Some(35.0), ..Default::default() } });
+        for part in &next.parts {
+            assert!(part.x.is_finite() && part.z.is_finite());
+        }
+        // Footswitch cannot fit in a 35 mm deep enclosure: range is inverted, so it sits at the centre.
+        let next = apply_ok(&next, Action::MovePart { id: 6, x: 5.0, z: 5.0 });
+        let fs = next.parts.iter().find(|x| x.id == 6).unwrap();
+        assert_eq!(fs.z, 0.0);
+    }
+
+    #[test]
+    fn action_json_round_trips() {
+        let move_part: Action = serde_json::from_value(json!({"type":"movePart","id":1,"x":3.0,"z":4.0})).unwrap();
+        match &move_part {
+            Action::MovePart { id, x, z } => {
+                assert_eq!(*id, 1);
+                assert_eq!(*x, 3.0);
+                assert_eq!(*z, 4.0);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&move_part).unwrap(), json!({"type":"movePart","id":1,"x":3.0,"z":4.0}));
+
+        let update_part: Action =
+            serde_json::from_value(json!({"type":"updatePart","id":1,"patch":{"aux_color":[1,0,0]}})).unwrap();
+        match &update_part {
+            Action::UpdatePart { id, patch } => {
+                assert_eq!(*id, 1);
+                assert_eq!(patch.aux_color, Some([1.0, 0.0, 0.0]));
+                assert!(patch.name.is_none());
+                assert!(patch.color.is_none());
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+        assert_eq!(
+            serde_json::to_value(&update_part).unwrap(),
+            json!({"type":"updatePart","id":1,"patch":{"aux_color":[1.0,0.0,0.0]}})
+        );
+
+        let delete_label: Action = serde_json::from_value(json!({"type":"deleteLabel","id":8})).unwrap();
+        assert!(matches!(delete_label, Action::DeleteLabel { id: 8 }));
+        assert_eq!(serde_json::to_value(&delete_label).unwrap(), json!({"type":"deleteLabel","id":8}));
+
+        // Other action spellings used by the interface.
+        for (value, expected_type) in [
+            (json!({"type":"setProjectName","name":"x"}), "setProjectName"),
+            (json!({"type":"applyPreset","preset":"x"}), "applyPreset"),
+            (json!({"type":"setEnclosure","patch":{}}), "setEnclosure"),
+            (json!({"type":"addPart","kind":"Knob"}), "addPart"),
+            (json!({"type":"addLabel"}), "addLabel"),
+            (json!({"type":"duplicatePart","id":3}), "duplicatePart"),
+            (json!({"type":"deletePart","id":3}), "deletePart"),
+            (json!({"type":"updateLabel","id":9,"patch":{"text":"hi"}}), "updateLabel"),
+        ] {
+            let action: Action = serde_json::from_value(value.clone()).unwrap();
+            let back = serde_json::to_value(&action).unwrap();
+            assert_eq!(back["type"], expected_type);
+            assert_eq!(back, value);
+        }
+
+        // Enum spellings match the TS contract.
+        let knob: Action = serde_json::from_value(json!({"type":"addPart","kind":"Led"})).unwrap();
+        assert!(matches!(knob, Action::AddPart { kind: PartKind::Led }));
+        let _: Action = serde_json::from_value(json!({"type":"updatePart","id":1,"patch":{"finish":"BlackOxide"}})).unwrap();
+        let _: Action = serde_json::from_value(json!({"type":"setEnclosure","patch":{"material":"DarkSteel"}})).unwrap();
+    }
+
+    #[test]
+    fn selection_json_matches_contract() {
+        assert_eq!(serde_json::to_value(Selection::Part { id: 1 }).unwrap(), json!({"kind":"part","id":1}));
+        assert_eq!(serde_json::to_value(Selection::Label { id: 9 }).unwrap(), json!({"kind":"label","id":9}));
+        assert_eq!(serde_json::to_value(Selection::Enclosure).unwrap(), json!({"kind":"enclosure"}));
+        let sel: Selection = serde_json::from_value(json!({"kind":"part","id":1})).unwrap();
+        assert_eq!(sel, Selection::Part { id: 1 });
+        let sel: Selection = serde_json::from_value(json!({"kind":"label","id":9})).unwrap();
+        assert_eq!(sel, Selection::Label { id: 9 });
+        let sel: Selection = serde_json::from_value(json!({"kind":"enclosure"})).unwrap();
+        assert_eq!(sel, Selection::Enclosure);
+    }
+
+    #[test]
+    fn set_component_swaps_models_and_validates_kind() {
+        let p = default_project();
+        // Knob id 1 -> NKK MRK112-A rotary switch
+        let p2 = apply_ok(&p, Action::SetComponent { id: 1, component: "nkk-mrk112-a".into() });
+        let knob = p2.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(knob.component, "nkk-mrk112-a");
+        assert_eq!(knob.embed, 0.0);
+        // effective size comes from the component, not part.size
+        assert_eq!(components::part_size(knob), 19.0);
+        let spec = crate::cycles::spec_json(&p2);
+        let sp = &spec["parts"][0];
+        assert_eq!(sp["component"], "nkk-mrk112-a");
+        assert_eq!(sp["component_kind"], "knob");
+        assert_eq!(sp["size"], 19.0);
+        assert_eq!(sp["component_meshes"].as_array().unwrap().len(), 2);
+        assert_eq!(sp["component_meshes"][1]["file"], "knob_mrk.pfb");
+        assert_eq!(sp["component_meshes"][1]["rotates"], true);
+
+        // Toggle id 5 -> MTS-102-A2
+        let p3 = apply_ok(&p, Action::SetComponent { id: 5, component: "mts-102-a2".into() });
+        assert_eq!(p3.parts.iter().find(|x| x.id == 5).unwrap().component, "mts-102-a2");
+        // Footswitch id 6 -> 3PDT LED footswitch
+        let p4 = apply_ok(&p, Action::SetComponent { id: 6, component: "3pdt-led-footswitch".into() });
+        assert_eq!(p4.parts.iter().find(|x| x.id == 6).unwrap().component, "3pdt-led-footswitch");
+
+        // Wrong kind, unknown id and non-componentable kinds are rejected.
+        assert!(apply(&p, &Action::SetComponent { id: 1, component: "mts-102-a2".into() }).is_err());
+        assert!(apply(&p, &Action::SetComponent { id: 1, component: "nope".into() }).is_err());
+        assert!(apply(&p, &Action::SetComponent { id: 4, component: "nkk-mrk112-a".into() }).is_err());
+        assert!(apply(&p, &Action::SetComponent { id: 999, component: "".into() }).is_err());
+
+        // Embed depth is an editable millimetre value, clamped and finite-checked.
+        let p5 = apply_ok(&p2, Action::UpdatePart {
+            id: 1,
+            patch: PartPatch { embed: Some(2.5), ..Default::default() },
+        });
+        assert_eq!(p5.parts.iter().find(|x| x.id == 1).unwrap().embed, 2.5);
+        let p6 = apply_ok(&p2, Action::UpdatePart {
+            id: 1,
+            patch: PartPatch { embed: Some(999.0), ..Default::default() },
+        });
+        assert_eq!(p6.parts.iter().find(|x| x.id == 1).unwrap().embed, 40.0);
+        assert!(apply(&p2, &Action::UpdatePart {
+            id: 1,
+            patch: PartPatch { embed: Some(f32::NAN), ..Default::default() },
+        })
+        .is_err());
+
+        // Switching back to the built-in style clears component and embed.
+        let p7 = apply_ok(&p5, Action::SetComponent { id: 1, component: String::new() });
+        let k = p7.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(k.component, "");
+        assert_eq!(k.embed, 0.0);
+    }
+
+    #[test]
+    fn old_projects_without_component_fields_still_load() {
+        let mut v = serde_json::to_value(default_project()).unwrap();
+        for part in v["parts"].as_array_mut().unwrap() {
+            part.as_object_mut().unwrap().remove("component");
+            part.as_object_mut().unwrap().remove("embed");
+        }
+        let p: Project = serde_json::from_value(v).unwrap();
+        assert!(p.parts.iter().all(|x| x.component.is_empty() && x.embed == 0.0));
+    }
+
+    #[test]
+    fn size_pointer_surface_and_reset_actions() {
+        let p = default_project();
+        // clamped surface/scale/pointer patches
+        let p2 = apply_ok(
+            &p,
+            Action::UpdatePart {
+                id: 1,
+                patch: PartPatch {
+                    pointer_scale: Some(9.0),
+                    scale: Some(9.0),
+                    color_metallic: Some(2.0),
+                    color_roughness: Some(-1.0),
+                    aux_metallic: Some(0.5),
+                    aux_roughness: Some(0.25),
+                    cap_top_color: Some(false),
+                    ..Default::default()
+                },
+            },
+        );
+        let k = p2.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(k.pointer_scale, 2.5);
+        assert_eq!(k.scale, 2.0);
+        assert_eq!(k.color_metallic, 1.0);
+        assert_eq!(k.color_roughness, 0.0);
+        assert_eq!(k.aux_metallic, 0.5);
+        assert_eq!(k.aux_roughness, 0.25);
+        assert!(!k.cap_top_color);
+
+        // component knob effective diameter scales with part.scale
+        let p3 = apply_ok(&p, Action::SetComponent { id: 1, component: "grayhill-947705-017".into() });
+        let p4 = apply_ok(&p3, Action::UpdatePart {
+            id: 1,
+            patch: PartPatch { scale: Some(1.5), ..Default::default() },
+        });
+        let k4 = p4.parts.iter().find(|x| x.id == 1).unwrap();
+        assert!((components::part_size(k4) - 9.4 * 1.5).abs() < 1e-4);
+        let spec4 = crate::cycles::spec_json(&p4);
+        assert!((spec4["parts"][0]["size"].as_f64().unwrap() - 14.1).abs() < 1e-3);
+
+        // MTS toggle: fixed base + lever mesh with tilt flag and pivot
+        let p_mts = apply_ok(&p, Action::SetComponent { id: 5, component: "mts-102-a2".into() });
+        let spec_m = crate::cycles::spec_json(&p_mts);
+        let tog = spec_m["parts"].as_array().unwrap().iter().find(|x| x["kind"] == "Toggle").unwrap();
+        let meshes = tog["component_meshes"].as_array().unwrap();
+        assert_eq!(meshes.len(), 2);
+        assert_eq!(meshes[0]["tilt"], false);
+        assert_eq!(meshes[1]["file"], "toggle_mts102a2_lever.pfb");
+        assert_eq!(meshes[1]["tilt"], true);
+        assert_eq!(meshes[1]["pivot"], serde_json::json!([0.0, 0.0, 3.5]));
+
+        // footswitch: cap_top_color false turns the cap-top mesh into Metal in the Cycles spec
+        let p_fs = apply_ok(&p, Action::SetComponent { id: 6, component: "3pdt-led-footswitch".into() });
+        let p_fs_plain = apply_ok(&p_fs, Action::UpdatePart {
+            id: 6,
+            patch: PartPatch { cap_top_color: Some(false), ..Default::default() },
+        });
+        let spec_fs = crate::cycles::spec_json(&p_fs_plain);
+        let fs = spec_fs["parts"].as_array().unwrap().iter().find(|x| x["kind"] == "Footswitch").unwrap();
+        let roles: Vec<&str> = fs["component_meshes"].as_array().unwrap().iter()
+            .map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["Metal", "Accent", "Metal", "Metal"]);
+
+        // reset part size and all sizes
+        let p7 = apply_ok(&p4, Action::ResetPartSize { id: 1 });
+        let k7 = p7.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(k7.scale, 1.0);
+        assert_eq!(k7.pointer_scale, 1.0);
+        assert!((components::part_size(k7) - 9.4).abs() < 1e-4);
+        let mut p8 = p4.clone();
+        p8.parts[0].scale = 1.8;
+        p8.parts[0].pointer_scale = 2.0;
+        let p9 = apply_ok(&p8, Action::ResetAllSizes);
+        assert!(p9.parts.iter().all(|x| (x.scale - 1.0).abs() < 1e-6 && (x.pointer_scale - 1.0).abs() < 1e-6));
+        assert!(apply(&p, &Action::ResetPartSize { id: 999 }).is_err());
+    }
+
+    #[test]
+    fn artwork_actions_validate_and_update() {
+        let p = default_project();
+        assert!(p.enclosure.art.is_none());
+        let art = EnclosureArt {
+            file: "art-0123456789abcdef.png".into(),
+            name: "  art.png  ".into(),
+            width: 512,
+            height: 256,
+            fit: ArtFit::Cover,
+            rotation: 0,
+            wrap_sides: true,
+        };
+        let next = apply_ok(&p, Action::SetEnclosureArt { art: art.clone() });
+        let stored = next.enclosure.art.as_ref().unwrap();
+        assert_eq!(stored.name, "art.png");
+        assert_eq!(stored.fit, ArtFit::Cover);
+
+        let next = apply_ok(
+            &next,
+            Action::UpdateEnclosureArt {
+                patch: ArtPatch {
+                    fit: Some(ArtFit::Contain),
+                    rotation: Some(90),
+                    wrap_sides: Some(false),
+                },
+            },
+        );
+        let stored = next.enclosure.art.as_ref().unwrap();
+        assert_eq!(stored.fit, ArtFit::Contain);
+        assert_eq!(stored.rotation, 90);
+        assert!(!stored.wrap_sides);
+
+        let err = apply(
+            &next,
+            &Action::UpdateEnclosureArt {
+                patch: ArtPatch { rotation: Some(45), ..Default::default() },
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("rotation"));
+
+        let bad_file = EnclosureArt { file: "../evil.png".into(), ..art.clone() };
+        assert!(apply(&p, &Action::SetEnclosureArt { art: bad_file }).is_err());
+        let zero_dims = EnclosureArt { width: 0, ..art.clone() };
+        assert!(apply(&p, &Action::SetEnclosureArt { art: zero_dims }).is_err());
+
+        let cleared = apply_ok(&next, Action::ClearEnclosureArt);
+        assert!(cleared.enclosure.art.is_none());
+        // Updating with no artwork present is a harmless no-op.
+        let noop = apply_ok(
+            &cleared,
+            Action::UpdateEnclosureArt {
+                patch: ArtPatch { wrap_sides: Some(false), ..Default::default() },
+            },
+        );
+        assert!(noop.enclosure.art.is_none());
+    }
+
+    #[test]
+    fn asset_and_knob_indicator_actions() {
+        let p = default_project();
+        let path = std::env::temp_dir().join("pf_test_out.svg");
+        std::fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"##,
+        )
+        .unwrap();
+        let p2 = apply_ok(&p, Action::AddAsset { path: path.to_string_lossy().into_owned() });
+        let asset = p2.parts.last().unwrap();
+        assert_eq!(asset.kind, PartKind::Asset);
+        assert!(asset.asset_data.starts_with("data:image/png;base64,"));
+        assert!((asset.asset_aspect - 2.0).abs() < 0.01);
+        let spec = crate::cycles::spec_json(&p2);
+        let a = spec["parts"].as_array().unwrap().last().unwrap();
+        assert_eq!(a["kind"], "Asset");
+        assert!(a["asset_data"].as_str().unwrap().starts_with("data:image/png"));
+        assert_eq!(a["rotation"], 0.0);
+
+        let asset_id = asset.id;
+        let p3 = apply_ok(
+            &p2,
+            Action::UpdatePart {
+                id: asset_id,
+                patch: PartPatch { rotation: Some(30.0), size: Some(12.0), ..Default::default() },
+            },
+        );
+        let a3 = p3.parts.last().unwrap();
+        assert_eq!(a3.rotation, 30.0);
+        assert_eq!(a3.size, 12.0);
+
+        let path2 = std::env::temp_dir().join("pf_test_out2.svg");
+        std::fs::write(
+            &path2,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="40"><rect width="20" height="40" fill="blue"/></svg>"##,
+        )
+        .unwrap();
+        let p4 = apply_ok(&p3, Action::ReplaceAsset { id: asset_id, path: path2.to_string_lossy().into_owned() });
+        assert!((p4.parts.last().unwrap().asset_aspect - 0.5).abs() < 0.01);
+
+        assert!(apply(&p, &Action::AddAsset { path: "/definitely/missing.svg".into() }).is_err());
+        assert!(apply(&p, &Action::ReplaceAsset { id: 1, path: path.to_string_lossy().into_owned() }).is_err());
+
+        // Built-in symbol library: adding a symbol creates an Asset part with embedded PNG.
+        let p_sym = apply_ok(&p, Action::AddSymbol { id: "plus".into() });
+        let sym = p_sym.parts.last().unwrap();
+        assert_eq!(sym.kind, PartKind::Asset);
+        assert!(sym.name.contains("Plus"));
+        assert!(sym.asset_data.starts_with("data:image/png;base64,"));
+        assert!((sym.asset_aspect - 1.0).abs() < 0.01);
+        assert!(apply(&p, &Action::AddSymbol { id: "nope".into() }).is_err());
+
+        // Knob indicator patches, clamping and generated MIN / MAX overlay labels.
+        let p5 = apply_ok(
+            &p,
+            Action::UpdatePart {
+                id: 1,
+                patch: PartPatch {
+                    indicator_style: Some(2.0),
+                    indicator_ticks: Some(true),
+                    indicator_minmax: Some(true),
+                    indicator_steps: Some(40.0),
+                    ..Default::default()
+                },
+            },
+        );
+        let k = p5.parts.iter().find(|x| x.id == 1).unwrap();
+        assert_eq!(k.indicator_style, 2);
+        assert!(k.indicator_ticks && k.indicator_minmax);
+        assert_eq!(k.indicator_steps, 20);
+        let spec5 = crate::cycles::spec_json(&p5);
+        assert_eq!(spec5["parts"][0]["indicator_style"], 2);
+        assert_eq!(spec5["parts"][0]["indicator_minmax"], true);
+
+        let req = crate::preview::RenderRequest {
+            project: p5.clone(),
+            view_3d: false,
+            width: 256,
+            height: 0,
+            yaw: None,
+            pitch: None,
+            orthographic: false,
+        };
+        let bytes = crate::preview::render_preview(&req).unwrap();
+        let (meta, _) = crate::preview::decode_preview(&bytes).unwrap();
+        let texts: Vec<&str> = meta.labels.iter().map(|l| l.text.as_str()).collect();
+        assert!(texts.contains(&"MIN") && texts.contains(&"MAX"), "labels: {:?}", texts);
+
+        let req2 = crate::preview::RenderRequest {
+            project: p2.clone(),
+            view_3d: false,
+            width: 256,
+            height: 0,
+            yaw: None,
+            pitch: None,
+            orthographic: false,
+        };
+        let bytes2 = crate::preview::render_preview(&req2).unwrap();
+        let (meta2, _) = crate::preview::decode_preview(&bytes2).unwrap();
+        assert_eq!(meta2.assets.len(), 1);
+        assert!(meta2.assets[0].data_url.starts_with("data:image/png;base64,"));
+        assert!(meta2.assets[0].w_rel > 0.0 && meta2.assets[0].h_rel > 0.0);
+    }
+
+    #[test]
+    fn add_light_creates_scene_light_with_defaults() {
+        let p = default_project();
+        let next = apply_ok(&p, Action::AddLight { kind: LightKind::Spot });
+        assert_eq!(next.lights.len(), 1);
+        let light = &next.lights[0];
+        assert_eq!(light.id, 15);
+        assert_eq!(next.next_id, 16);
+        assert_eq!(light.kind, LightKind::Spot);
+        assert_eq!(light.name, "Spot light 1");
+        assert!(light.enabled);
+        assert!(light.power > 0.0);
+        assert!(light.spot_angle >= 5.0);
+        // Lights share the id space with parts and labels.
+        assert!(p.parts.iter().all(|part| part.id != light.id));
+        assert!(p.labels.iter().all(|label| label.id != light.id));
+    }
+
+    #[test]
+    fn light_direction_matches_yaw_pitch_convention() {
+        let mut light = default_light(&default_project(), LightKind::Spot);
+        light.yaw = 0.0;
+        light.pitch = 0.0;
+        let d = light.direction();
+        assert!((d[0]).abs() < 1e-5 && (d[1]).abs() < 1e-5 && (d[2] + 1.0).abs() < 1e-5);
+        light.pitch = 90.0;
+        let d = light.direction();
+        assert!((d[0]).abs() < 1e-5 && (d[1] + 1.0).abs() < 1e-5 && (d[2]).abs() < 1e-5);
+        light.yaw = 90.0;
+        light.pitch = 0.0;
+        let d = light.direction();
+        assert!((d[0] - 1.0).abs() < 1e-5 && d[1].abs() < 1e-5 && d[2].abs() < 1e-5);
+    }
+
+    #[test]
+    fn update_light_clamps_and_rejects_non_finite() {
+        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Point });
+        let id = p.lights[0].id;
+        let next = apply_ok(
+            &p,
+            Action::UpdateLight {
+                id,
+                patch: LightPatch {
+                    power: Some(99999.0),
+                    size: Some(0.0),
+                    pitch: Some(200.0),
+                    yaw: Some(-999.0),
+                    x: Some(10000.0),
+                    color: Some([2.0, -1.0, 0.5]),
+                    spot_angle: Some(1.0),
+                    spot_blend: Some(4.0),
+                    enabled: Some(false),
+                    ..Default::default()
+                },
+            },
+        );
+        let light = &next.lights[0];
+        assert_eq!(light.power, 10000.0);
+        assert_eq!(light.size, 1.0);
+        assert_eq!(light.pitch, 89.0);
+        assert_eq!(light.yaw, -360.0);
+        assert_eq!(light.x, 500.0);
+        assert_eq!(light.color, [1.0, 0.0, 0.5]);
+        assert_eq!(light.spot_angle, 5.0);
+        assert_eq!(light.spot_blend, 1.0);
+        assert!(!light.enabled);
+        let err = apply(
+            &p,
+            &Action::UpdateLight {
+                id,
+                patch: LightPatch { x: Some(f32::NAN), ..Default::default() },
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("x"));
+        assert!(apply(&p, &Action::UpdateLight { id: 999, patch: LightPatch::default() }).is_err());
+    }
+
+    #[test]
+    fn duplicate_and_delete_light_work() {
+        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Area });
+        let id = p.lights[0].id;
+        let dup = apply_ok(&p, Action::DuplicateLight { id });
+        assert_eq!(dup.lights.len(), 2);
+        assert_eq!(dup.lights[1].id, 16);
+        assert_eq!(dup.lights[1].name, "Area light 1 copy");
+        assert!(dup.lights[1].x > p.lights[0].x);
+        let gone = apply_ok(&dup, Action::DeleteLight { id });
+        assert_eq!(gone.lights.len(), 1);
+        assert_eq!(gone.lights[0].id, 16);
+        assert!(apply(&p, &Action::DuplicateLight { id: 999 }).is_err());
+    }
+
+    #[test]
+    fn lights_serialize_pick_and_export_to_spec() {
+        let action: Action = serde_json::from_value(json!({"type":"addLight","kind":"Sun"})).unwrap();
+        assert!(matches!(action, Action::AddLight { kind: LightKind::Sun }));
+        let upd: Action =
+            serde_json::from_value(json!({"type":"updateLight","id":15,"patch":{"power":20.0,"yaw":15.0}}))
+                .unwrap();
+        assert!(matches!(upd, Action::UpdateLight { id: 15, .. }));
+        let sel = serde_json::to_value(Selection::Light { id: 15 }).unwrap();
+        assert_eq!(sel, json!({"kind":"light","id":15}));
+        let back: Selection = serde_json::from_value(sel).unwrap();
+        assert_eq!(back, Selection::Light { id: 15 });
+
+        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Point });
+        let light = &p.lights[0];
+        let ppm = crate::cycles::px_per_mm(p.enclosure.w, p.enclosure.d);
+        let u = 0.5 + light.x * ppm / 1024.0;
+        let v = 0.5 + light.z * ppm / 750.0;
+        assert_eq!(pick(&p, u, v), Some(Selection::Light { id: light.id }));
+
+        let spec = crate::cycles::spec_json(&p);
+        assert_eq!(spec["lights"].as_array().unwrap().len(), 1);
+        assert_eq!(spec["lights"][0]["kind"], "Point");
+        assert_eq!(spec["lights"][0]["id"], light.id as u64);
+        assert_eq!(spec["lights"][0]["enabled"], true);
+    }
+
+    #[test]
+    fn default_layers_group_items_by_kind() {
+        let p = default_project();
+        assert_eq!(p.layers.len(), 3);
+        let parts_group = match &p.layers[0] {
+            LayerNode::Group { group } => group,
+            _ => panic!("first layer should be the Parts group"),
+        };
+        assert_eq!(parts_group.name, "Parts");
+        let part_ids: Vec<u64> = parts_group
+            .children
+            .iter()
+            .map(|node| match node {
+                LayerNode::Part { id } => *id,
+                _ => panic!("Parts group should only hold parts"),
+            })
+            .collect();
+        assert_eq!(part_ids, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        let labels_group = match &p.layers[1] {
+            LayerNode::Group { group } => group,
+            _ => panic!("second layer should be the Labels group"),
+        };
+        assert_eq!(labels_group.name, "Labels");
+        let label_ids: Vec<u64> = labels_group
+            .children
+            .iter()
+            .map(|node| match node {
+                LayerNode::Label { id } => *id,
+                _ => panic!("Labels group should only hold labels"),
+            })
+            .collect();
+        // Panel order is front-to-back: the last label in array (drawn last) is on top.
+        assert_eq!(label_ids, vec![14, 13, 12, 11, 10, 9]);
+        assert!(matches!(&p.layers[2], LayerNode::Group { group } if group.name == "Scene lights"));
+    }
+
+    #[test]
+    fn new_items_land_in_matching_default_groups() {
+        let p = apply_ok(&default_project(), Action::AddPart { kind: PartKind::Knob });
+        let part_id = p.parts.last().unwrap().id;
+        let parts_group = layers::find_group(&p.layers, 1).unwrap();
+        assert_eq!(parts_group.children[0], LayerNode::Part { id: part_id });
+
+        let p = apply_ok(&p, Action::AddLabel);
+        let label_id = p.labels.last().unwrap().id;
+        let labels_group = layers::find_group(&p.layers, 2).unwrap();
+        assert_eq!(labels_group.children[0], LayerNode::Label { id: label_id });
+
+        let p = apply_ok(&p, Action::AddLight { kind: LightKind::Spot });
+        let light_id = p.lights.last().unwrap().id;
+        let lights_group = layers::find_group(&p.layers, 3).unwrap();
+        assert_eq!(lights_group.children[0], LayerNode::Light { id: light_id });
+    }
+
+    #[test]
+    fn add_move_group_and_ungroup_layers() {
+        let p = apply_ok(&default_project(), Action::AddLayerGroup { parent: None });
+        assert!(matches!(
+            &p.layers[0],
+            LayerNode::Group { group } if group.id == 4 && group.name == "Group 1"
+        ));
+
+        let p2 = apply_ok(
+            &p,
+            Action::MoveLayer { node: LayerRef::Part { id: 1 }, parent: Some(4), index: 0 },
+        );
+        let moved_group = layers::find_group(&p2.layers, 4).unwrap();
+        assert_eq!(moved_group.children[0], LayerNode::Part { id: 1 });
+        assert!(!layers::find_group(&p2.layers, 1)
+            .unwrap()
+            .children
+            .contains(&LayerNode::Part { id: 1 }));
+
+        let err = apply(
+            &p2,
+            &Action::MoveLayer { node: LayerRef::Group { id: 4 }, parent: Some(4), index: 0 },
+        )
+        .unwrap_err();
+        assert!(err.contains("itself"));
+
+        let p3 = apply_ok(&p2, Action::AddLayerGroup { parent: Some(4) });
+        let child_id = layers::find_group(&p3.layers, 4)
+            .unwrap()
+            .children
+            .iter()
+            .find_map(|node| match node {
+                LayerNode::Group { group } => Some(group.id),
+                _ => None,
+            })
+            .unwrap();
+        let err = apply(
+            &p3,
+            &Action::MoveLayer { node: LayerRef::Group { id: 4 }, parent: Some(child_id), index: 0 },
+        )
+        .unwrap_err();
+        assert!(err.contains("itself"));
+
+        // Reorder a root group to the bottom (index 4 in the pre-removal list).
+        let root_len = p3.layers.len();
+        let p4 = apply_ok(
+            &p3,
+            Action::MoveLayer { node: LayerRef::Group { id: 4 }, parent: None, index: root_len },
+        );
+        assert!(matches!(
+            p4.layers.last(),
+            Some(LayerNode::Group { group }) if group.id == 4
+        ));
+
+        let p5 = apply_ok(&p4, Action::UngroupLayer { id: 4 });
+        assert!(!layers::group_exists(&p5.layers, 4));
+        assert!(layers::group_exists(&p5.layers, child_id));
+        assert!(layers::contains_ref(&p5.layers, &LayerRef::Part { id: 1 }));
+    }
+
+    #[test]
+    fn group_layer_wraps_and_delete_group_removes_contents() {
+        let p = apply_ok(&default_project(), Action::GroupLayer { node: LayerRef::Part { id: 2 } });
+        let parts_group = layers::find_group(&p.layers, 1).unwrap();
+        let (index, group_id) = parts_group
+            .children
+            .iter()
+            .enumerate()
+            .find_map(|(index, node)| match node {
+                LayerNode::Group { group } => Some((index, group.id)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(index, 1);
+        let inner = layers::find_group(&p.layers, group_id).unwrap();
+        assert_eq!(inner.children, vec![LayerNode::Part { id: 2 }]);
+        assert_eq!(inner.name, "Group 1");
+
+        let p2 = apply_ok(&p, Action::DeleteLayerGroup { id: group_id });
+        assert!(!p2.parts.iter().any(|part| part.id == 2));
+        assert_eq!(p2.parts.len(), p.parts.len() - 1);
+        assert!(!layers::contains_ref(&p2.layers, &LayerRef::Part { id: 2 }));
+        assert!(!layers::group_exists(&p2.layers, group_id));
+    }
+
+    #[test]
+    fn layer_visibility_and_lock_cascade_and_guard_edits() {
+        let p = default_project();
+
+        // Hiding a group hides every child and keeps rewritten pick away from it.
+        let hidden = apply_ok(
+            &p,
+            Action::UpdateLayer {
+                node: LayerRef::Group { id: 1 },
+                patch: LayerPatch { visible: Some(false), ..Default::default() },
+            },
+        );
+        let flags = layers::effective_flags(&hidden);
+        assert!(flags.hidden_parts.contains(&1));
+        let ppm = px_per_mm(hidden.enclosure.w, hidden.enclosure.d);
+        let u = 0.5 + hidden.parts[0].x * ppm / 1024.0;
+        let v = 0.5 + hidden.parts[0].z * ppm / 750.0;
+        assert_ne!(pick(&hidden, u, v), Some(Selection::Part { id: 1 }));
+
+        // Hiding a single label hides only that label.
+        let label_hidden = apply_ok(
+            &p,
+            Action::UpdateLayer {
+                node: LayerRef::Label { id: 9 },
+                patch: LayerPatch { visible: Some(false), ..Default::default() },
+            },
+        );
+        let flags = layers::effective_flags(&label_hidden);
+        assert!(flags.hidden_labels.contains(&9));
+        assert!(!flags.hidden_labels.contains(&10));
+
+        // Locking a group blocks edits of its children; the group still expands.
+        let locked_group = apply_ok(
+            &p,
+            Action::UpdateLayer {
+                node: LayerRef::Group { id: 2 },
+                patch: LayerPatch { locked: Some(true), ..Default::default() },
+            },
+        );
+        let err = apply(
+            &locked_group,
+            &Action::UpdateLabel { id: 9, patch: LabelPatch { text: Some("NOPE".into()), ..Default::default() } },
+        )
+        .unwrap_err();
+        assert!(err.to_lowercase().contains("locked"));
+
+        // A locked part cannot be moved or deleted, but can be duplicated unlocked.
+        let locked_part = apply_ok(
+            &p,
+            Action::UpdateLayer {
+                node: LayerRef::Part { id: 1 },
+                patch: LayerPatch { locked: Some(true), ..Default::default() },
+            },
+        );
+        assert!(apply(&locked_part, &Action::MovePart { id: 1, x: 0.0, z: 0.0 }).is_err());
+        assert!(apply(&locked_part, &Action::DeletePart { id: 1 }).is_err());
+        let dup = apply_ok(&locked_part, Action::DuplicatePart { id: 1 });
+        let copy = dup.parts.iter().find(|part| part.name == "Drive copy").unwrap();
+        assert!(!copy.locked);
+        assert!(layers::effective_flags(&locked_part).locked_parts.contains(&1));
+    }
+
+    #[test]
+    fn labels_follow_layer_order_and_duplicate_label_inserts_above() {
+        let p = default_project();
+        let ids: Vec<u64> = layers::labels_in_draw_order(&p).iter().map(|label| label.id).collect();
+        assert_eq!(ids, vec![9, 10, 11, 12, 13, 14]);
+
+        let p2 = apply_ok(
+            &p,
+            Action::MoveLayer { node: LayerRef::Label { id: 9 }, parent: Some(2), index: 0 },
+        );
+        let ids2: Vec<u64> = layers::labels_in_draw_order(&p2).iter().map(|label| label.id).collect();
+        assert_eq!(ids2.last(), Some(&9));
+
+        let p3 = apply_ok(&p2, Action::DuplicateLabel { id: 9 });
+        let copy = p3.labels.iter().find(|label| label.id == 15).unwrap();
+        assert_eq!(copy.text, "VELVET DRIVE");
+        assert!(!copy.locked);
+        let group = layers::find_group(&p3.layers, 2).unwrap();
+        assert_eq!(group.children[0], LayerNode::Label { id: 15 });
+        assert_eq!(group.children[1], LayerNode::Label { id: 9 });
+    }
+
+    #[test]
+    fn layer_actions_parse_from_interface_json() {
+        let update: Action = serde_json::from_value(json!({
+            "type": "updateLayer",
+            "node": { "kind": "part", "id": 1 },
+            "patch": { "visible": false, "locked": true, "color_tag": 6 }
+        }))
+        .unwrap();
+        match update {
+            Action::UpdateLayer { node, patch } => {
+                assert_eq!(node, LayerRef::Part { id: 1 });
+                assert_eq!(patch.visible, Some(false));
+                assert_eq!(patch.locked, Some(true));
+                assert_eq!(patch.color_tag, Some(6));
+            }
+            _ => panic!("expected UpdateLayer"),
+        }
+
+        let group: Action = serde_json::from_value(json!({
+            "type": "addLayerGroup",
+            "parent": null
+        }))
+        .unwrap();
+        assert!(matches!(group, Action::AddLayerGroup { parent: None }));
+
+        let move_action: Action = serde_json::from_value(json!({
+            "type": "moveLayer",
+            "node": { "kind": "label", "id": 9 },
+            "parent": 2,
+            "index": 1
+        }))
+        .unwrap();
+        assert!(matches!(
+            move_action,
+            Action::MoveLayer { node: LayerRef::Label { id: 9 }, parent: Some(2), index: 1 }
+        ));
+
+        let rename: Action = serde_json::from_value(json!({
+            "type": "updateLayerGroup",
+            "id": 2,
+            "patch": { "name": "Controls", "collapsed": true }
+        }))
+        .unwrap();
+        assert!(matches!(
+            rename,
+            Action::UpdateLayerGroup { id: 2, patch } if patch.name.as_deref() == Some("Controls") && patch.collapsed == Some(true)
+        ));
+
+        let wrap: Action = serde_json::from_value(json!({
+            "type": "groupLayer",
+            "node": { "kind": "group", "id": 4 }
+        }))
+        .unwrap();
+        assert!(matches!(
+            wrap,
+            Action::GroupLayer { node: LayerRef::Group { id: 4 } }
+        ));
+        for (type_name, expected) in [
+            ("ungroupLayer", "ungroup"),
+            ("deleteLayerGroup", "delete"),
+            ("duplicateLabel", "duplicate"),
+        ] {
+            let action: Action =
+                serde_json::from_value(json!({ "type": type_name, "id": 7 })).unwrap();
+            match expected {
+                "ungroup" => assert!(matches!(action, Action::UngroupLayer { id: 7 })),
+                "delete" => assert!(matches!(action, Action::DeleteLayerGroup { id: 7 })),
+                _ => assert!(matches!(action, Action::DuplicateLabel { id: 7 })),
+            }
+        }
+    }
+
+    #[test]
+    fn default_project_matches_fixture() {
+        let serialized = serde_json::to_string_pretty(&default_project()).unwrap();
+        let actual: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/default_project.json")).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    /// Regenerates the checked-in fixture: `cargo test write_default_fixture -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_default_fixture() {
+        let json = serde_json::to_string_pretty(&default_project()).unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("default_project.json"), format!("{json}\n")).unwrap();
+    }
+}
