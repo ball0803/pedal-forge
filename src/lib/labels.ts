@@ -581,6 +581,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ["Arrows"], label: "Nudge selection 0.5 mm (Shift: 2 mm)" },
       { keys: ["Del"], label: "Remove selected part or label" },
       { keys: ["Esc"], label: "Deselect (return to enclosure)" },
+      { keys: ["Ctrl", "G"], label: "Group selected parts" },
       { keys: ["Ctrl", "Z"], label: "Undo" },
       { keys: ["Ctrl", "Shift", "Z"], label: "Redo" },
       { keys: ["Ctrl", "D"], label: "Duplicate selected part" },

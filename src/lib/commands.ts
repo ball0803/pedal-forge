@@ -3,7 +3,9 @@ import { formatAccelerator } from "./format";
 import { DESKTOP_ONLY_EXPORT } from "./labels";
 import {
   ancestorGroupIds,
+  collectGroupIds,
   isSelectionLocked,
+  selectionLayerRefs,
   selectionTargets,
 } from "./layers";
 import type { LayerTarget, Selection, ViewMode } from "./types";
@@ -25,6 +27,7 @@ export type CommandId =
   | "edit.duplicate"
   | "edit.delete"
   | "edit.deselect"
+  | "edit.group"
   | "view.fast"
   | "view.preview3d"
   | "view.toggle"
@@ -66,6 +69,11 @@ export const COMMANDS: Record<CommandId, CommandDef> = {
   },
   "edit.delete": { id: "edit.delete", label: "Delete selection", accelerator: ["Del"] },
   "edit.deselect": { id: "edit.deselect", label: "Deselect", accelerator: ["Esc"] },
+  "edit.group": {
+    id: "edit.group",
+    label: "Group selection",
+    accelerator: ["Ctrl", "G"],
+  },
 
   "view.fast": { id: "view.fast", label: "Fast · Edit", accelerator: ["3"] },
   "view.preview3d": { id: "view.preview3d", label: "3D Preview", accelerator: ["2"] },
@@ -143,6 +151,10 @@ export function commandDisabledReason(id: CommandId, ctx: CommandContext): strin
       )
         ? null
         : "Select a part, label or light to delete";
+    case "edit.group":
+      return selectionLayerRefs(ctx.selection).length > 0
+        ? null
+        : "Select parts or layers to group";
     default:
       return null;
   }
@@ -198,6 +210,47 @@ export function deleteSelection(): void {
   }
 }
 
+/**
+ * Groups the selected layer targets into a new layer group, named after the
+ * first selected part, and selects the newly created group.
+ */
+export async function groupSelection(): Promise<void> {
+  const state = useAppStore.getState();
+  const project = state.project;
+  if (!project) {
+    return;
+  }
+  const refs = selectionLayerRefs(state.selection);
+  if (refs.length === 0) {
+    return;
+  }
+  let name: string | undefined;
+  for (const ref of refs) {
+    if (ref.kind !== "part") {
+      continue;
+    }
+    const candidate = project.parts.find((part) => part.id === ref.id)?.name.trim();
+    if (candidate) {
+      name = candidate;
+      break;
+    }
+  }
+  const known = new Set(collectGroupIds(project.layers));
+  await state.dispatch({
+    type: "groupLayers",
+    nodes: refs,
+    ...(name ? { name } : {}),
+  });
+  const after = useAppStore.getState().project;
+  if (!after) {
+    return;
+  }
+  const created = collectGroupIds(after.layers).find((id) => !known.has(id));
+  if (created !== undefined) {
+    useAppStore.getState().select({ kind: "group", id: created });
+  }
+}
+
 /** Executes a command against the store and the typed IPC bridge. */
 export function runCommand(id: CommandId): void {
   const state = useAppStore.getState();
@@ -248,6 +301,9 @@ export function runCommand(id: CommandId): void {
       break;
     case "edit.deselect":
       state.select({ kind: "enclosure" });
+      break;
+    case "edit.group":
+      void groupSelection();
       break;
     case "view.fast":
       state.setViewMode("fast");

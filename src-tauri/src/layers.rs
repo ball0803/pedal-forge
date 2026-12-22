@@ -271,6 +271,46 @@ pub fn group_contains_group(nodes: &[LayerNode], root: u64, needle: u64) -> bool
     walk(nodes, root, needle)
 }
 
+/// Group ids from the outermost ancestor to the immediate parent of `target`.
+pub fn ancestor_group_ids(nodes: &[LayerNode], target: &LayerRef) -> Vec<u64> {
+    fn walk(nodes: &[LayerNode], path: &mut Vec<u64>, target: &LayerRef) -> bool {
+        for node in nodes {
+            if &node_ref(node) == target {
+                return true;
+            }
+            if let LayerNode::Group { group } = node {
+                path.push(group.id);
+                if walk(&group.children, path, target) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        false
+    }
+    let mut path = Vec::new();
+    if walk(nodes, &mut path, target) {
+        path
+    } else {
+        Vec::new()
+    }
+}
+
+/// Every node reference in front-to-back tree order (a group before its children).
+pub fn tree_refs(nodes: &[LayerNode]) -> Vec<LayerRef> {
+    fn walk(nodes: &[LayerNode], out: &mut Vec<LayerRef>) {
+        for node in nodes {
+            out.push(node_ref(node));
+            if let LayerNode::Group { group } = node {
+                walk(&group.children, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(nodes, &mut out);
+    out
+}
+
 /// Removes a node (and its subtree, for a group) from the tree.
 pub fn remove_node(nodes: &mut Vec<LayerNode>, target: &LayerRef) -> Option<LayerNode> {
     if let Some(index) = nodes.iter().position(|node| &node_ref(node) == target) {

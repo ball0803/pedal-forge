@@ -86,6 +86,12 @@ pub enum Action {
     AddLayerGroup { parent: Option<u64> },
     /// Wrap one existing layer node in a new group at the same position.
     GroupLayer { node: LayerRef },
+    /// Wrap several existing layer nodes in a new group at the topmost node's position.
+    GroupLayers {
+        nodes: Vec<LayerRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     UpdateLayerGroup { id: u64, patch: LayerGroupPatch },
     /// Remove a group and promote its children into its place.
     UngroupLayer { id: u64 },
@@ -1356,6 +1362,78 @@ fn group_layer_impl(project: &mut Project, node: &LayerRef) -> Result<(), String
     layers::insert_node(&mut project.layers, parent, index, LayerNode::Group { group })
 }
 
+fn group_layers_impl(
+    project: &mut Project,
+    nodes: &[LayerRef],
+    name: Option<&str>,
+) -> Result<(), String> {
+    let mut unique: Vec<LayerRef> = Vec::new();
+    for node in nodes {
+        if !unique.contains(node) {
+            unique.push(*node);
+        }
+    }
+    if unique.is_empty() {
+        return Err("Select at least one layer to group".into());
+    }
+    for node in &unique {
+        if layers::locate(&project.layers, node).is_none() {
+            return Err("Layer not found".to_string());
+        }
+    }
+
+    // A selected group already carries its selected descendants; drop the
+    // nested refs so they are not pulled out of their parent.
+    let selected_groups: Vec<u64> = unique
+        .iter()
+        .filter_map(|node| match node {
+            LayerRef::Group { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let mut selected: Vec<LayerRef> = unique
+        .into_iter()
+        .filter(|node| {
+            !layers::ancestor_group_ids(&project.layers, node)
+                .iter()
+                .any(|id| selected_groups.contains(id))
+        })
+        .collect();
+    let order = layers::tree_refs(&project.layers);
+    selected.sort_by_key(|node| {
+        order
+            .iter()
+            .position(|candidate| candidate == node)
+            .unwrap_or(usize::MAX)
+    });
+
+    let (parent, index) = layers::locate(&project.layers, &selected[0])
+        .ok_or_else(|| "Layer not found".to_string())?;
+    let group_id = layers::next_group_id(&project.layers);
+    let group_name = name
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(80).collect::<String>())
+        .unwrap_or_else(|| layers::next_group_name(&project.layers));
+
+    let mut children = Vec::with_capacity(selected.len());
+    for node in &selected {
+        let removed = layers::remove_node(&mut project.layers, node)
+            .ok_or_else(|| "Layer not found".to_string())?;
+        children.push(removed);
+    }
+    let group = LayerGroup {
+        id: group_id,
+        name: group_name,
+        collapsed: false,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+        children,
+    };
+    layers::insert_node(&mut project.layers, parent, index, LayerNode::Group { group })
+}
+
 fn move_layer_impl(
     project: &mut Project,
     node: &LayerRef,
@@ -1798,6 +1876,9 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         }
         Action::GroupLayer { node } => {
             group_layer_impl(&mut next, node)?;
+        }
+        Action::GroupLayers { nodes, name } => {
+            group_layers_impl(&mut next, nodes, name.as_deref())?;
         }
         Action::UpdateLayerGroup { id, patch } => {
             update_layer_group_impl(&mut next, *id, patch)?;
@@ -3490,6 +3571,56 @@ mod tests {
     }
 
     #[test]
+    fn group_layers_wraps_multiple_nodes_and_uses_the_given_name() {
+        let p = apply_ok(
+            &default_project(),
+            Action::GroupLayers {
+                nodes: vec![LayerRef::Part { id: 2 }, LayerRef::Part { id: 1 }],
+                name: Some("Drive".into()),
+            },
+        );
+        let parts_group = layers::find_group(&p.layers, 1).unwrap();
+        assert_eq!(
+            parts_group.children[0],
+            LayerNode::Group {
+                group: LayerGroup {
+                    id: 4,
+                    name: "Drive".into(),
+                    collapsed: false,
+                    visible: true,
+                    locked: false,
+                    color_tag: 0,
+                    children: vec![LayerNode::Part { id: 1 }, LayerNode::Part { id: 2 }],
+                }
+            }
+        );
+        assert!(!parts_group.children.contains(&LayerNode::Part { id: 1 }));
+        assert!(!parts_group.children.contains(&LayerNode::Part { id: 2 }));
+
+        // Nested selected descendants are kept inside the selected group; the
+        // fallback name follows the group counter.
+        let p2 = apply_ok(
+            &p,
+            Action::GroupLayers {
+                nodes: vec![LayerRef::Group { id: 4 }, LayerRef::Part { id: 1 }],
+                name: Some("   ".into()),
+            },
+        );
+        let outer = layers::find_group(&p2.layers, 5).unwrap();
+        assert_eq!(outer.name, "Group 1");
+        assert_eq!(outer.children, vec![LayerNode::Group { group: layers::find_group(&p.layers, 4).unwrap().clone() }]);
+
+        let err = apply(&p, &Action::GroupLayers { nodes: vec![], name: None }).unwrap_err();
+        assert!(err.contains("at least one"));
+        let err = apply(
+            &p,
+            &Action::GroupLayers { nodes: vec![LayerRef::Part { id: 999 }], name: None },
+        )
+        .unwrap_err();
+        assert_eq!(err, "Layer not found");
+    }
+
+    #[test]
     fn background_layer_visibility_and_lock_guard_edits() {
         let p = default_project();
         assert!(p.background.visible);
@@ -3683,6 +3814,27 @@ mod tests {
         assert!(matches!(
             wrap,
             Action::GroupLayer { node: LayerRef::Group { id: 4 } }
+        ));
+
+        let wrap_many: Action = serde_json::from_value(json!({
+            "type": "groupLayers",
+            "nodes": [{ "kind": "part", "id": 1 }, { "kind": "part", "id": 2 }],
+            "name": "Drive"
+        }))
+        .unwrap();
+        assert!(matches!(
+            wrap_many,
+            Action::GroupLayers { nodes, name }
+                if nodes.len() == 2 && name.as_deref() == Some("Drive")
+        ));
+        let wrap_many_default: Action = serde_json::from_value(json!({
+            "type": "groupLayers",
+            "nodes": [{ "kind": "part", "id": 1 }]
+        }))
+        .unwrap();
+        assert!(matches!(
+            wrap_many_default,
+            Action::GroupLayers { nodes, name: None } if nodes.len() == 1
         ));
         for (type_name, expected) in [
             ("ungroupLayer", "ungroup"),

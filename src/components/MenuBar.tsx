@@ -60,6 +60,7 @@ function buildMenu(
         { kind: "item", id: "edit.redo" },
         { kind: "separator" },
         { kind: "item", id: "edit.duplicate" },
+        { kind: "item", id: "edit.group" },
         { kind: "item", id: "edit.delete" },
         { kind: "separator" },
         { kind: "item", id: "edit.deselect" },

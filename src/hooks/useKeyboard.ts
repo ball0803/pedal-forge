@@ -201,6 +201,13 @@ export function useKeyboard(): void {
           useAppStore.getState().redo();
           return;
         }
+        if (lower === "g") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("edit.group");
+          }
+          return;
+        }
         if (lower === "d") {
           event.preventDefault();
           if (!event.repeat) {

@@ -519,6 +519,7 @@ export type Action =
   | { type: "duplicateLabel"; id: number }
   | { type: "addLayerGroup"; parent: number | null }
   | { type: "groupLayer"; node: LayerRef }
+  | { type: "groupLayers"; nodes: LayerRef[]; name?: string }
   | { type: "updateLayerGroup"; id: number; patch: LayerGroupPatch }
   | { type: "ungroupLayer"; id: number }
   | { type: "deleteLayerGroup"; id: number }
