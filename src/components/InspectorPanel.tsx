@@ -793,25 +793,10 @@ function PartInspector({ part }: { part: Part }) {
         )}
 
         {part.kind === "Toggle" && (
-          <>
-            {!hasComponent && (
-              <MaterialControls
-                label="Lever colour"
-                partId={id}
-                field="color"
-                color={part.color}
-                gradient={part.color_gradient}
-                onGradientChange={(gradient) => setGradient("color", gradient)}
-                metallic={part.color_metallic}
-                roughness={part.color_roughness}
-                update={update}
-              />
-            )}
-            <HardwareFinishGrid
-              value={part.finish}
-              onChange={(finish) => update({ finish })}
-            />
-          </>
+          <HardwareFinishGrid
+            value={part.finish}
+            onChange={(finish) => update({ finish })}
+          />
         )}
 
         {part.kind === "Led" && (
