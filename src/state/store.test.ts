@@ -433,6 +433,20 @@ describe("view modes", () => {
     expect(state.future).toHaveLength(0);
     expect(state.canUndo).toBe(false);
   });
+
+  it("toggles the preview grid ruler without touching history", () => {
+    expect(useAppStore.getState().gridRulerEnabled).toBe(true);
+
+    runCommand("view.gridRuler");
+    expect(useAppStore.getState().gridRulerEnabled).toBe(false);
+
+    runCommand("view.gridRuler");
+    expect(useAppStore.getState().gridRulerEnabled).toBe(true);
+
+    const state = useAppStore.getState();
+    expect(state.past).toHaveLength(0);
+    expect(state.future).toHaveLength(0);
+  });
 });
 
 /* Scene lights -------------------------------------------------------------- */

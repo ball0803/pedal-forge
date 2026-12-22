@@ -1082,6 +1082,71 @@
   filter: drop-shadow(0 1px 2.5px rgba(0, 0, 0, 0.55));
 }
 
+/* Millimetre grid ruler overlay --------------------------------------------- */
+
+.stage-grid-ruler {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.stage-viewport.has-grid-ruler .axis-gizmo {
+  top: calc(var(--space-4) + 22px);
+}
+
+.grid-ruler {
+  pointer-events: none;
+}
+
+.grid-ruler-border-bg {
+  fill: rgba(11, 14, 20, 0.78);
+}
+
+.grid-ruler-line {
+  stroke: rgba(122, 164, 222, 0.34);
+  stroke-width: 0.8;
+  vector-effect: non-scaling-stroke;
+}
+
+.grid-ruler-line.is-major {
+  stroke: rgba(120, 164, 230, 0.56);
+  stroke-width: 1.1;
+}
+
+.grid-ruler-baseline {
+  stroke: rgba(224, 236, 252, 0.78);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.grid-ruler-tick {
+  stroke: rgba(224, 236, 252, 0.68);
+  stroke-width: 0.9;
+  vector-effect: non-scaling-stroke;
+}
+
+.grid-ruler-tick.is-major {
+  stroke: rgba(236, 244, 255, 0.92);
+  stroke-width: 1.2;
+}
+
+.grid-ruler-label {
+  fill: #e9f1fc;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: rgba(8, 10, 14, 0.82);
+  stroke-width: 2.4px;
+  stroke-linejoin: round;
+  user-select: none;
+}
+
 .stage-lights {
   z-index: 2;
 }

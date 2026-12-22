@@ -330,6 +330,9 @@ export const STAGE_PREVIEW_LOADING = "Rendering preview…";
 export const STAGE_PREVIEW_CLOSE = "Close preview";
 export const STAGE_PREVIEW_HINT = "Render a 3D preview once on demand (not live)";
 export const STAGE_PREVIEW_TITLE = "3D preview";
+export const STAGE_GRID_RULER = "Grid";
+export const STAGE_GRID_RULER_HINT =
+  "Toggle the millimetre grid and X / Y border rulers on the preview (G)";
 export const STAGE_SNAP = "Snap";
 export const STAGE_SNAP_HINT =
   "Smart snapping: align, angle and equal spacing (S) — hold Alt to bypass, Shift to lock an axis";
@@ -456,6 +459,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ["2"], label: "3D Preview" },
       { keys: ["3"], label: "Fast · Edit" },
       { keys: ["V"], label: "Cycle view" },
+      { keys: ["G"], label: "Toggle grid ruler" },
       { keys: ["S"], label: "Toggle smart snapping" },
       { keys: ["0"], label: "Fit preview to view" },
       { keys: ["Ctrl", "+"], label: "Zoom in" },

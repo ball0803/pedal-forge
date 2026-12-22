@@ -211,6 +211,31 @@ describe("FastStage", () => {
     expect(mocked.renderPreview).not.toHaveBeenCalled();
   });
 
+  it("shows the grid ruler overlay only while enabled", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const view = render(<FastStage />);
+
+    expect(view.container.querySelector("[data-grid-ruler]")).not.toBeNull();
+    act(() => {
+      useAppStore.setState({ gridRulerEnabled: false });
+    });
+    expect(view.container.querySelector("[data-grid-ruler]")).toBeNull();
+    act(() => {
+      useAppStore.setState({ gridRulerEnabled: true });
+    });
+    expect(view.container.querySelector("[data-grid-ruler]")).not.toBeNull();
+  });
+
   it("renders a single-colour backdrop shared by the studio floor", () => {
     const project = makeProject();
     project.background = {

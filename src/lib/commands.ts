@@ -32,6 +32,7 @@ export type CommandId =
   | "view.zoomIn"
   | "view.zoomOut"
   | "view.fit"
+  | "view.gridRuler"
   | "view.snap"
   | "view.shortcuts"
   | "help.shortcuts"
@@ -73,6 +74,7 @@ export const COMMANDS: Record<CommandId, CommandDef> = {
   "view.zoomIn": { id: "view.zoomIn", label: "Zoom in", accelerator: ["Ctrl", "="] },
   "view.zoomOut": { id: "view.zoomOut", label: "Zoom out", accelerator: ["Ctrl", "-"] },
   "view.fit": { id: "view.fit", label: "Fit to view", accelerator: ["0"] },
+  "view.gridRuler": { id: "view.gridRuler", label: "Grid ruler", accelerator: ["G"] },
   "view.snap": { id: "view.snap", label: "Smart snapping", accelerator: ["S"] },
   "view.shortcuts": {
     id: "view.shortcuts",
@@ -272,6 +274,9 @@ export function runCommand(id: CommandId): void {
       break;
     case "view.fit":
       state.setZoom(1);
+      break;
+    case "view.gridRuler":
+      state.setGridRulerEnabled(!state.gridRulerEnabled);
       break;
     case "view.snap":
       state.setSnapEnabled(!state.snapEnabled);

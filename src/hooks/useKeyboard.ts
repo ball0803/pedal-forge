@@ -312,6 +312,11 @@ export function useKeyboard(): void {
         runCommand("view.toggle");
         return;
       }
+      if (lower === "g") {
+        event.preventDefault();
+        runCommand("view.gridRuler");
+        return;
+      }
       if (lower === "s") {
         event.preventDefault();
         runCommand("view.snap");

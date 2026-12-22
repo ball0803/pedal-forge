@@ -39,6 +39,7 @@ function buildMenu(
   menu: MenuId,
   viewMode: ViewMode,
   snapEnabled: boolean,
+  gridRulerEnabled: boolean,
   projection: Projection,
 ): MenuEntry[] {
   switch (menu) {
@@ -73,6 +74,7 @@ function buildMenu(
         { kind: "item", id: "view.zoomOut" },
         { kind: "item", id: "view.fit" },
         { kind: "separator" },
+        { kind: "item", id: "view.gridRuler", checked: gridRulerEnabled },
         { kind: "item", id: "view.snap", checked: snapEnabled },
         { kind: "item", id: "view.shortcuts" },
       ];
@@ -93,6 +95,7 @@ export function MenuBar() {
   const viewMode = useAppStore((s) => s.viewMode);
   const projection = useAppStore((s) => s.projection);
   const snapEnabled = useAppStore((s) => s.snapEnabled);
+  const gridRulerEnabled = useAppStore((s) => s.gridRulerEnabled);
   const isDirty = useAppStore((s) => s.isDirty);
 
   const [open, setOpen] = useState<MenuId | null>(null);
@@ -242,7 +245,7 @@ export function MenuBar() {
       <nav className="menubar-menus" role="menubar" aria-label="Main menu">
         {MENU_ORDER.map((menu) => {
           const isOpen = open === menu;
-          const entries = buildMenu(menu, viewMode, snapEnabled, projection);
+          const entries = buildMenu(menu, viewMode, snapEnabled, gridRulerEnabled, projection);
           return (
             <div className="menubar-wrap" key={menu}>
               <button

@@ -18,6 +18,8 @@ import {
   FONT_FAMILIES,
   FONT_WEIGHTS,
   PREVIEW_TITLE,
+  STAGE_GRID_RULER,
+  STAGE_GRID_RULER_HINT,
   STAGE_ORTHO,
   STAGE_ORTHO_HINT,
   STAGE_RESET_VIEW,
@@ -83,6 +85,7 @@ import { IconButton } from "./ui";
 import { IconMinus, IconPlus, IconSpinner } from "./icons";
 import { AxisGizmo } from "./AxisGizmo";
 import { FastStage } from "./FastStage";
+import { GridRuler } from "./GridRuler";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
 import {
   PartSelectionOverlay,
@@ -537,6 +540,7 @@ function RasterStage() {
   const zoom = useAppStore((s) => s.zoom);
   const selection = useAppStore((s) => s.selection);
   const snapEnabled = useAppStore((s) => s.snapEnabled);
+  const gridRulerEnabled = useAppStore((s) => s.gridRulerEnabled);
   const orbitYaw = useAppStore((s) => s.orbit.yaw);
   const orbitPitch = useAppStore((s) => s.orbit.pitch);
 
@@ -545,6 +549,7 @@ function RasterStage() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [fitW, setFitW] = useState(0);
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [meta, setMeta] = useState<PreviewMeta | null>(null);
   const [hasFrame, setHasFrame] = useState(false);
   const [rendering, setRendering] = useState(false);
@@ -611,6 +616,12 @@ function RasterStage() {
         Math.min(rect.width - VIEWPORT_MARGIN, (rect.height - VIEWPORT_MARGIN) * PREVIEW_ASPECT),
       );
       setFitW((current) => (Math.abs(current - base) < 0.5 ? current : base));
+      setViewportSize((current) =>
+        Math.abs(current.width - rect.width) < 0.5 &&
+        Math.abs(current.height - rect.height) < 0.5
+          ? current
+          : { width: rect.width, height: rect.height },
+      );
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -2104,6 +2115,8 @@ function RasterStage() {
 
   const frameW = fitW * zoom;
   const frameH = frameW / PREVIEW_ASPECT;
+  const frameLeft = (viewportSize.width - frameW) / 2;
+  const frameTop = (viewportSize.height - frameH) / 2;
 
   const layerFlags = effectiveLayerFlags(project);
   /* Selection rectangles project each selected part's oriented footprint
@@ -2172,6 +2185,11 @@ function RasterStage() {
   let guideProjector:
     | ((x: number, z: number) => { x: number; y: number } | null)
     | null = null;
+  let gridProjector:
+    | ((x: number, z: number) => { x: number; y: number } | null)
+    | null = null;
+  let gridFaceScale = 0;
+  let gridFrameScale = { x: 0, y: 0 };
   if (meta?.camera) {
     const cam = meta.camera;
     guideProjector = (x, z) => {
@@ -2179,6 +2197,31 @@ function RasterStage() {
       return projected
         ? { x: projected.u * LOGICAL_WIDTH, y: projected.v * LOGICAL_HEIGHT }
         : null;
+    };
+    gridProjector = (x, z) => {
+      const projected = projectCamera(cam, [x, enclosure.h, z]);
+      return projected
+        ? {
+            x: frameLeft + projected.u * frameW,
+            y: frameTop + projected.v * frameH,
+          }
+        : null;
+    };
+    const tl = gridProjector(-enclosure.w / 2, -enclosure.d / 2);
+    const tr = gridProjector(enclosure.w / 2, -enclosure.d / 2);
+    const bl = gridProjector(-enclosure.w / 2, enclosure.d / 2);
+    if (tl && tr && bl) {
+      const pxPerMmX = Math.hypot(tr.x - tl.x, tr.y - tl.y) / Math.max(1, enclosure.w);
+      const pxPerMmZ = Math.hypot(bl.x - tl.x, bl.y - tl.y) / Math.max(1, enclosure.d);
+      gridFaceScale = Math.min(pxPerMmX, pxPerMmZ);
+    }
+    // The camera's orthographic half extents describe the target-plane span in
+    // millimetres, even when the view uses perspective projection.
+    const worldWidth = 2 * (cam.ortho_half_w ?? 0);
+    const worldHeight = 2 * (cam.ortho_half_h ?? 0);
+    gridFrameScale = {
+      x: worldWidth > 1e-6 ? frameW / worldWidth : 0,
+      y: worldHeight > 1e-6 ? frameH / worldHeight : 0,
     };
   }
 
@@ -2208,7 +2251,10 @@ function RasterStage() {
         </div>
       </header>
 
-      <div className="stage-viewport" ref={viewportRef}>
+      <div
+        className={clsx("stage-viewport", gridRulerEnabled && "has-grid-ruler")}
+        ref={viewportRef}
+      >
         <div
           ref={frameRef}
           className={clsx(
@@ -2370,6 +2416,25 @@ function RasterStage() {
           {!hasFrame && <div className="stage-empty">{CANVAS_RENDERING}</div>}
         </div>
 
+        {gridRulerEnabled &&
+          gridProjector &&
+          gridFaceScale > 0 &&
+          gridFrameScale.x > 0 &&
+          gridFrameScale.y > 0 &&
+          viewportSize.width > 0 &&
+          viewportSize.height > 0 && (
+            <svg className="stage-grid-ruler" aria-hidden="true">
+              <GridRuler
+                enclosure={enclosure}
+                project={gridProjector}
+                scale={gridFaceScale}
+                frameScale={gridFrameScale}
+                width={viewportSize.width}
+                height={viewportSize.height}
+              />
+            </svg>
+          )}
+
         <AxisGizmo yaw={orbitYaw} pitch={orbitPitch} onSnap={snapToAxis} />
 
         <div className="stage-hint" role="note">
@@ -2406,6 +2471,15 @@ function RasterStage() {
             Fit
           </button>
           <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit stage-snap"
+            aria-pressed={gridRulerEnabled}
+            title={STAGE_GRID_RULER_HINT}
+            onClick={() => runCommand("view.gridRuler")}
+          >
+            {STAGE_GRID_RULER}
+          </button>
           <button
             type="button"
             className="stage-fit stage-snap"

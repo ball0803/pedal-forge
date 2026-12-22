@@ -72,6 +72,8 @@ import {
   PREVIEW_TITLE,
   STAGE_FAST_LIVE,
   STAGE_FAST_LIVE_HINT,
+  STAGE_GRID_RULER,
+  STAGE_GRID_RULER_HINT,
   STAGE_PREVIEW,
   STAGE_PREVIEW_CLOSE,
   STAGE_PREVIEW_HINT,
@@ -101,6 +103,7 @@ import {
   type Rgb,
 } from "@/lib/types";
 import { useAppStore } from "@/state/store";
+import { GridRuler } from "./GridRuler";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
 import {
   PartSelectionOverlay,
@@ -558,6 +561,7 @@ export function FastStage() {
   const selection = useAppStore((s) => s.selection);
   const zoom = useAppStore((s) => s.zoom);
   const snapEnabled = useAppStore((s) => s.snapEnabled);
+  const gridRulerEnabled = useAppStore((s) => s.gridRulerEnabled);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -583,6 +587,7 @@ export function FastStage() {
   const previewTokenRef = useRef(0);
 
   const [fitW, setFitW] = useState(0);
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState<DragPosition[] | null>(null);
   const [transformOverrides, setTransformOverrides] = useState<PartUpdate[] | null>(
@@ -667,6 +672,12 @@ export function FastStage() {
         Math.min(rect.width - VIEWPORT_MARGIN, (rect.height - VIEWPORT_MARGIN) * PREVIEW_ASPECT),
       );
       setFitW((current) => (Math.abs(current - base) < 0.5 ? current : base));
+      setViewportSize((current) =>
+        Math.abs(current.width - rect.width) < 0.5 &&
+        Math.abs(current.height - rect.height) < 0.5
+          ? current
+          : { width: rect.width, height: rect.height },
+      );
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -1813,6 +1824,14 @@ export function FastStage() {
   const ppm = topPpm(enc);
   const frameW = fitW * zoom;
   const frameH = frameW / PREVIEW_ASPECT;
+  const frameFactorX = frameW / LOGICAL_WIDTH;
+  const frameFactorY = frameH / LOGICAL_HEIGHT;
+  /* Millimetres scale with the fitted frame, not the dock size. */
+  const gridFaceScale = ppm * frameFactorX;
+  const gridFrameScale = {
+    x: ppm * frameFactorX,
+    y: ppm * frameFactorY,
+  };
 
   const positionOf = (part: Part): { x: number; z: number } => {
     const dragPosition = dragPos?.find((position) => position.id === part.id);
@@ -2822,7 +2841,10 @@ export function FastStage() {
         </div>
       </header>
 
-      <div className="stage-viewport" ref={viewportRef}>
+      <div
+        className={clsx("stage-viewport", gridRulerEnabled && "has-grid-ruler")}
+        ref={viewportRef}
+      >
         <div
           ref={frameRef}
           className={clsx(
@@ -3191,6 +3213,22 @@ export function FastStage() {
           )}
         </div>
 
+        {gridRulerEnabled && viewportSize.width > 0 && viewportSize.height > 0 && (
+          <svg className="stage-grid-ruler" aria-hidden="true">
+            <GridRuler
+              enclosure={enc}
+              project={(x, z) => ({
+                x: viewportSize.width / 2 + x * gridFaceScale,
+                y: viewportSize.height / 2 + z * gridFaceScale,
+              })}
+              scale={gridFaceScale}
+              frameScale={gridFrameScale}
+              width={viewportSize.width}
+              height={viewportSize.height}
+            />
+          </svg>
+        )}
+
         <div className="stage-hint" role="note">
           {hint}
         </div>
@@ -3225,6 +3263,15 @@ export function FastStage() {
             Fit
           </button>
           <span className="stage-zoom-rule" aria-hidden="true" />
+          <button
+            type="button"
+            className="stage-fit stage-snap"
+            aria-pressed={gridRulerEnabled}
+            title={STAGE_GRID_RULER_HINT}
+            onClick={() => runCommand("view.gridRuler")}
+          >
+            {STAGE_GRID_RULER}
+          </button>
           <button
             type="button"
             className="stage-fit stage-snap"

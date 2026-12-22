@@ -80,6 +80,8 @@ export function createInitialData() {
     projection: "orthographic" as Projection,
     zoom: 1,
     snapEnabled: true,
+    /** Millimetre grid and preview dock rulers overlaid on the preview stage. */
+    gridRulerEnabled: true,
     orbit: { ...DEFAULT_ORBIT } as Orbit,
     status: { kind: "info", message: "" } as StatusMessage,
     previewMs: null as number | null,
@@ -279,6 +281,8 @@ export interface AppState {
   zoom: number;
   /** Smart alignment, spacing and angle snapping while dragging parts. */
   snapEnabled: boolean;
+  /** Millimetre grid and preview dock rulers overlaid on the preview stage. */
+  gridRulerEnabled: boolean;
   /** Orbit angles of the 3D preview, in degrees. */
   orbit: Orbit;
   status: StatusMessage;
@@ -325,6 +329,7 @@ export interface AppState {
   setProjection(projection: Projection): void;
   setZoom(zoom: number): void;
   setSnapEnabled(enabled: boolean): void;
+  setGridRulerEnabled(enabled: boolean): void;
   setOrbit(yaw: number, pitch: number): void;
   resetOrbit(): void;
   setPreviewMs(ms: number | null): void;
@@ -570,6 +575,9 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
     setSnapEnabled(enabled) {
       set({ snapEnabled: enabled });
+    },
+    setGridRulerEnabled(enabled) {
+      set({ gridRulerEnabled: enabled });
     },
     setOrbit(yaw, pitch) {
       set({ orbit: clampOrbit(yaw, pitch) });

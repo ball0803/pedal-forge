@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
@@ -260,6 +260,21 @@ describe("CanvasStage 3D preview pointer controls", () => {
     fireEvent.pointerUp(frame, { pointerId: 1, clientX: 422, clientY: 336 });
 
     expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
+  });
+
+  it("projects the grid ruler onto the top face when enabled", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+
+    const group = view.container.querySelector("[data-grid-ruler]");
+    expect(group).not.toBeNull();
+    expect(view.container.querySelector(".stage-grid-ruler")).not.toBeNull();
+
+    act(() => {
+      useAppStore.setState({ gridRulerEnabled: false });
+    });
+    expect(view.container.querySelector("[data-grid-ruler]")).toBeNull();
   });
 
   it("draws a dashed perspective selection rectangle with handles instead of a circle", async () => {
