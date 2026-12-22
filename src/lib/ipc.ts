@@ -304,6 +304,51 @@ export const ipc = {
   },
 
   /**
+   * Exports the enclosure's unfolded box net as a dot-grid PNG base image that
+   * artists can paint over. Returns the saved path/name, or null if cancelled.
+   */
+  async exportWrapTemplate(project: Project): Promise<string | null> {
+    const { w, d, h, preset } = project.enclosure;
+    const stem = `wrap-base-${slugify(preset)}-${Math.round(w)}x${Math.round(d)}x${Math.round(h)}`;
+    const suggested = `${stem}.png`;
+    if (isTauri) {
+      const path = await saveDialog({
+        title: "Export wrap base image",
+        defaultPath: suggested,
+        filters: [{ name: "PNG image", extensions: ["png"] }],
+      });
+      if (!path) {
+        return null;
+      }
+      await invoke("write_wrap_template", { path, w, d, h });
+      return path;
+    }
+    const response = await fetch(`/api/wrap-template?w=${w}&d=${d}&h=${h}`);
+    if (!response.ok) {
+      let message = `Wrap base export failed (${response.status})`;
+      try {
+        const data = (await response.json()) as { error?: string };
+        if (data.error) {
+          message = data.error;
+        }
+      } catch {
+        // Keep the status message when the body was not JSON.
+      }
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = suggested;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    return suggested;
+  },
+
+  /**
    * Lets the user choose a font file and imports it into the core's managed
    * fonts folder. Returns null when the picker is cancelled.
    */

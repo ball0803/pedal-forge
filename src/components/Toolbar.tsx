@@ -8,6 +8,7 @@ import {
   IconBolt,
   IconBox,
   IconCube,
+  IconFile,
   IconRedo,
   IconSave,
   IconSpark,
@@ -88,7 +89,10 @@ export function Toolbar() {
     <div className="toolbar">
       <div className="toolbar-left">
         <label className="toolbar-project">
-          <span className="toolbar-micro">Project</span>
+          <span className="toolbar-micro">
+            <IconFile size={12} />
+            Project
+          </span>
           <TextField
             className="toolbar-name"
             value={project.name}

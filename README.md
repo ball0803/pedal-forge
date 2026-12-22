@@ -185,12 +185,27 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   shrinking. Only the circular insert on top of the cap takes the cap colour.
   **Colour cap top** can be switched off in the inspector for a pure
   hardware-finish cap. Footswitch scale is adjustable (50–200%).
-- **Knob indicators**: component knobs (and all knobs for scale marks) have an
-  **Indicator** selector — None, **Henson** dot, **Asato** bar or **Forge**
-  arrow — drawn on the knob top, rotating with the value in the filmstrip and
-  scaling with the knob. **Tick marks** (with adjustable **Steps**, 2–20) and
-  **MIN / MAX labels** can be toggled independently; they scale with the knob
-  radius and use the indicator colour (aux material).
+- **Knob indicators & dial scales**: component knobs have an **Indicator**
+  selector — None, **Henson** dot, **Asato** bar or **Forge** arrow — drawn on
+  the knob top, rotating with the value in the filmstrip and scaling with the
+  knob. Every knob (procedural or component) has a **Dial scale** selector
+  with eight adjustable styles: Classic ticks + MIN/MAX, numbered 0–N ring,
+  dot ring, full-circle numbered ring, double ring with spokes, block ring,
+  rim ring with inner ticks and a top arc. Scale **Steps** (2–20), **Scale
+  size** (70–150%) and **Scale labels** are adjustable; the geometry scales
+  with the knob radius, rotates with the part and uses the indicator colour
+  (aux material) by default, with an independent **Scale colour** override in
+  the inspector. Dial scales render in Fast · Edit, the CPU preview and the
+  Cycles faceplate.
+- **Fader scales**: every Slider has a **Fader scale** selector — None, right
+  ticks, both sides, dual labels, detent band or ruler with rails — with
+  adjustable **Steps** (2–20), **Scale size** (70–150%) and **Scale labels**.
+  Ticks and minor ticks sit outside the fader cap across the full 46 mm
+  travel, numeric labels count from 0 at the bottom to Steps at the top, and
+  the detent style highlights the centre position. Scales follow the part
+  rotation, use the pointer colour (aux material) by default with an
+  independent **Scale colour** override, and render in Fast · Edit, the CPU
+  preview and Cycles exports.
 - **Asset part**: clicking the **Asset** tile opens **Choose a symbol** — a
   popup with the built-in symbol library (16 clean symbols: **+** / **−**,
   **IN** / **OUT**, arrows, input/output jack icons, power, 9V, ground,
@@ -249,7 +264,7 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   - `led-bezel-square-5mm` / `led-bezel-square-3mm` — square rounded-corner LED housings (the square DSP-style bezel) for 5 mm / 3 mm LEDs — LED.
   - `led-bezel-hex-5mm` — hex-flange LED bezel with a raised round collar — LED.
   - `led-holder-plastic-5mm` — raised snap-in-style 5 mm LED holder with a wide base flange — LED.
-  - `slidepot-60mm-*` — 60 mm B103 linear slide potentiometer with an **integral fader cap** (one Slider part, never a separate cap): `slidepot-60mm-alps` (ALPS fader knob, default), `slidepot-60mm-akai` (Akai APC40 cap, horizontal 19 mm width across the slot), `slidepot-60mm-grove` (Grove fader cap) and `slidepot-60mm-bouton` (Bouton fader cap, right-side up) — Slider. Each cap's modelled pointer groove is a separate pointer-colour mesh (default off-white, editable as **Pointer colour** in the inspector). The cap and lever travel 46 mm along the part value with the pot body fixed beneath a narrow routed faceplate slot (2.5 × 52 mm around the 1.1 mm lever stick, with clearance; default embed 2 mm, slot depth follows **Embed depth** and both scale with **Scale**). The 3D preview cuts the slot into the enclosure top, the Fast · Edit SVG draws the slot and travelling cap with its pointer line, and Cycles boolean-cuts the slot into the lid and exports the cap as a 101-frame filmstrip.
+  - `slidepot-60mm-*` — 60 mm B103 linear slide potentiometer with an **integral fader cap** (one Slider part, never a separate cap): `slidepot-60mm-alps` (ALPS fader knob, default), `slidepot-60mm-akai` (Akai APC40 cap, horizontal 19 mm width across the slot), `slidepot-60mm-grove` (Grove fader cap) and `slidepot-60mm-bouton` (Bouton fader cap, right-side up) — Slider. Each cap's modelled pointer groove is a separate pointer-colour mesh (default off-white, editable as **Pointer colour** in the inspector). The cap and lever travel 46 mm along the part value with the pot body fixed beneath a narrow routed faceplate slot (2.5 × 52 mm around the 1.1 mm lever stick, with clearance; default embed 2 mm, slot depth follows **Embed depth** and both scale with **Scale**). The 3D preview cuts the slot into the enclosure top, the Fast · Edit SVG draws the slot and travelling cap with its pointer line, and Cycles boolean-cuts the slot into the lid and exports the cap as a 101-frame filmstrip. The **Fader scale** control adds selectable tick/label styles beside the slot (single- or double-sided ticks, dual labels, centre detent band or ruler rails) shared by the Fast view, preview and Cycles export.
   Every component has a **mounting plane** at local Z = 0 (the model's panel
   contact plane: washer/nut seat for the toggle, knob base for the knobs, LED
   housing base for the LED part, LED ring base for the LED footswitch, hex nut

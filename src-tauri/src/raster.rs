@@ -49,16 +49,21 @@ pub struct Tri {
     pub mat: u16,
 }
 
-/// The imported enclosure artwork plus the transform that maps top-face UVs
-/// into the PNG's pixel grid. The texture is sampled for `mat` only.
+/// The imported enclosure artwork plus the transform that maps unfolded box
+/// net coordinates (millimetres) into the PNG's pixel grid. The texture is
+/// sampled for `mat` only.
 #[derive(Clone)]
 pub struct ArtLayer {
     pub mat: u16,
     pub tex: Arc<DecodedArt>,
     pub face_w: f32,
     pub face_d: f32,
+    pub enc_h: f32,
     pub fit: ArtFit,
     pub rotation: u16,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub scale: f32,
 }
 
 /// Bilinear sample of a decoded PNG at clamped image UV (0..1, v down).
@@ -101,16 +106,20 @@ fn bilinear_sample(tex: &DecodedArt, u: f32, v: f32) -> ([f32; 3], f32) {
 }
 
 impl ArtLayer {
-    fn sample(&self, face_uv: [f32; 2]) -> Option<([f32; 3], f32)> {
-        let uv = art::image_uv(
-            face_uv[0],
-            face_uv[1],
+    fn sample(&self, net_uv: [f32; 2]) -> Option<([f32; 3], f32)> {
+        let uv = art::net_image_uv(
+            net_uv[0],
+            net_uv[1],
             self.face_w,
             self.face_d,
+            self.enc_h,
             self.tex.width as f32,
             self.tex.height as f32,
             self.fit,
             self.rotation,
+            self.offset_x,
+            self.offset_y,
+            self.scale,
         );
         let (u, v) = (uv[0], uv[1]);
         let eps = 1e-4;
@@ -650,7 +659,8 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-fn rounded_rect(hw: f32, hd: f32, r: f32, seg: usize) -> Vec<(f32, f32)> {
+/// Rounded-rectangle perimeter `(x, z, nx, nz)` with outward corner normals.
+fn rounded_rect(hw: f32, hd: f32, r: f32, seg: usize) -> Vec<(f32, f32, f32, f32)> {
     let r = r.min(hw).min(hd);
     let corners = [
         (hw - r, hd - r, 0.0_f32),
@@ -662,7 +672,7 @@ fn rounded_rect(hw: f32, hd: f32, r: f32, seg: usize) -> Vec<(f32, f32)> {
     for (cx, cz, start) in corners {
         for i in 0..=seg {
             let a = (start + 90.0 * i as f32 / seg as f32).to_radians();
-            pts.push((cx + r * a.cos(), cz + r * a.sin()));
+            pts.push((cx + r * a.cos(), cz + r * a.sin(), a.cos(), a.sin()));
         }
     }
     pts
@@ -725,7 +735,7 @@ fn emit_top_piece(
     upper: Option<f32>,
     y: f32,
     mat: u16,
-    uv_face: Option<(f32, f32)>,
+    uv_face: Option<(f32, f32, f32)>,
 ) {
     let z_lo_a = lower.unwrap_or(lo_a);
     let z_lo_b = lower.unwrap_or(lo_b);
@@ -739,11 +749,11 @@ fn emit_top_piece(
     let a1 = [xa, y, z_hi_a];
     let b1 = [xb, y, z_hi_b];
     let b0 = [xb, y, z_lo_b];
-    if let Some((fw, fd)) = uv_face {
-        let ua0 = [xa / fw + 0.5, z_lo_a / fd + 0.5];
-        let ua1 = [xa / fw + 0.5, z_hi_a / fd + 0.5];
-        let ub1 = [xb / fw + 0.5, z_hi_b / fd + 0.5];
-        let ub0 = [xb / fw + 0.5, z_lo_b / fd + 0.5];
+    if let Some((fw, fd, fh)) = uv_face {
+        let ua0 = art::net_top_uv(xa, z_lo_a, fw, fd, fh);
+        let ua1 = art::net_top_uv(xa, z_hi_a, fw, fd, fh);
+        let ub1 = art::net_top_uv(xb, z_hi_b, fw, fd, fh);
+        let ub0 = art::net_top_uv(xb, z_lo_b, fw, fd, fh);
         scene.tri_flat_uv(a0, a1, b1, ua0, ua1, ub1, mat);
         scene.tri_flat_uv(a0, b1, b0, ua0, ub1, ub0, mat);
     } else {
@@ -761,7 +771,7 @@ fn emit_top_face(
     pts: &[(f32, f32)],
     y: f32,
     mat: u16,
-    uv_face: Option<(f32, f32)>,
+    uv_face: Option<(f32, f32, f32)>,
     holes: &[GrooveRect],
 ) {
     if holes.is_empty() {
@@ -769,10 +779,10 @@ fn emit_top_face(
         for i in 0..n {
             let a = pts[i];
             let b = pts[(i + 1) % n];
-            if let Some((fw, fd)) = uv_face {
-                let uc = [0.5, 0.5];
-                let ua = [a.0 / fw + 0.5, a.1 / fd + 0.5];
-                let ub = [b.0 / fw + 0.5, b.1 / fd + 0.5];
+            if let Some((fw, fd, fh)) = uv_face {
+                let uc = art::net_top_uv(0.0, 0.0, fw, fd, fh);
+                let ua = art::net_top_uv(a.0, a.1, fw, fd, fh);
+                let ub = art::net_top_uv(b.0, b.1, fw, fd, fh);
                 scene.tri_flat_uv([0.0, y, 0.0], [a.0, y, a.1], [b.0, y, b.1], uc, ua, ub, mat);
             } else {
                 scene.tri_flat([0.0, y, 0.0], [a.0, y, a.1], [b.0, y, b.1], mat);
@@ -849,21 +859,28 @@ fn rounded_prism(
     top_mat: u16,
     bottom_mat: u16,
     side_mat: u16,
-    uv_face: Option<(f32, f32)>,
+    uv_face: Option<(f32, f32, f32)>,
     top_holes: &[GrooveRect],
 ) {
-    let pts = rounded_rect(w * 0.5, d * 0.5, corner, 5);
+    let boundary = rounded_rect(w * 0.5, d * 0.5, corner, 5);
+    let pts: Vec<(f32, f32)> = boundary.iter().map(|(x, z, _, _)| (*x, *z)).collect();
     let n = pts.len();
     let top = z0 + thickness;
     emit_top_face(scene, &pts, top, top_mat, uv_face, top_holes);
+    // Wall vertices unfold onto their side flap of the box net.
+    let wall_uv = |x: f32, z: f32, y: f32, nx: f32, nz: f32, face: (f32, f32, f32)| -> [f32; 2] {
+        let side = art::net_wall_side(nx, nz);
+        let drop = (face.2 - y).max(0.0);
+        art::net_wall_uv(side, x, z, drop, face.0, face.1, face.2)
+    };
     // bottom face: triangle fan from the centre (convex)
     for i in 0..n {
         let a = pts[i];
         let b = pts[(i + 1) % n];
-        if let Some((fw, fd)) = uv_face {
-            let uc = [0.5, 0.5];
-            let ua = [a.0 / fw + 0.5, a.1 / fd + 0.5];
-            let ub = [b.0 / fw + 0.5, b.1 / fd + 0.5];
+        if let Some((fw, fd, fh)) = uv_face {
+            let uc = art::net_top_uv(0.0, 0.0, fw, fd, fh);
+            let ua = art::net_top_uv(a.0, a.1, fw, fd, fh);
+            let ub = art::net_top_uv(b.0, b.1, fw, fd, fh);
             scene.tri_flat_uv([0.0, z0, 0.0], [b.0, z0, b.1], [a.0, z0, a.1], uc, ub, ua, bottom_mat);
         } else {
             scene.tri_flat([0.0, z0, 0.0], [b.0, z0, b.1], [a.0, z0, a.1], bottom_mat);
@@ -872,27 +889,29 @@ fn rounded_prism(
     for i in 0..n {
         let a = pts[i];
         let b = pts[(i + 1) % n];
-        if let Some((fw, fd)) = uv_face {
-            // Side walls share the top-face planar UV at the perimeter, so the
-            // artwork's edge pixels bleed straight down the wall.
-            let ua = [a.0 / fw + 0.5, a.1 / fd + 0.5];
-            let ub = [b.0 / fw + 0.5, b.1 / fd + 0.5];
+        let (_, _, nxa, nza) = boundary[i];
+        let (_, _, nxb, nzb) = boundary[(i + 1) % n];
+        if let Some(face) = uv_face {
+            let ua_lo = wall_uv(a.0, a.1, z0, nxa, nza, face);
+            let ub_lo = wall_uv(b.0, b.1, z0, nxb, nzb, face);
+            let ua_hi = wall_uv(a.0, a.1, top, nxa, nza, face);
+            let ub_hi = wall_uv(b.0, b.1, top, nxb, nzb, face);
             scene.tri_flat_uv(
                 [a.0, z0, a.1],
                 [b.0, z0, b.1],
                 [b.0, top, b.1],
-                ua,
-                ub,
-                ub,
+                ua_lo,
+                ub_lo,
+                ub_hi,
                 side_mat,
             );
             scene.tri_flat_uv(
                 [a.0, z0, a.1],
                 [b.0, top, b.1],
                 [a.0, top, a.1],
-                ua,
-                ub,
-                ua,
+                ua_lo,
+                ub_hi,
+                ua_hi,
                 side_mat,
             );
         } else {
@@ -1075,13 +1094,17 @@ fn build_enclosure(scene: &mut Scene, project: &Project) {
                 tex,
                 face_w: w,
                 face_d: d,
+                enc_h: h,
                 fit: art_cfg.fit,
                 rotation: art_cfg.rotation,
+                offset_x: art_cfg.offset_x,
+                offset_y: art_cfg.offset_y,
+                scale: art_cfg.scale,
             });
             (
                 art_mat,
                 if art_cfg.wrap_sides { art_mat } else { base_mat },
-                Some((w, d)),
+                Some((w, d, h)),
             )
         }
         None => (base_mat, base_mat, None),
@@ -1612,45 +1635,110 @@ fn aux_mat(scene: &mut Scene, p: &Part) -> u16 {
     )
 }
 
-fn knob_radius_mm(p: &Part) -> f32 {
-    if let Some(def) = components::component_def(&p.component) {
-        if p.kind == PartKind::Knob {
-            return def.diameter * components::part_scale(p) * 0.5;
-        }
-    }
-    p.size * 0.5
-}
-
-/// Flat tick marks around a knob's sweep (0 = MIN at 135 deg CCW from +Y, max = -135).
-fn build_knob_ticks(scene: &mut Scene, p: &Part, top: f32) {
-    if !p.indicator_ticks {
+/// Flat line segment (used for scale ticks and rings) lying on the panel top.
+fn flat_line(
+    scene: &mut Scene,
+    x1: f32,
+    z1: f32,
+    x2: f32,
+    z2: f32,
+    width: f32,
+    y: f32,
+    mat: u16,
+) {
+    let dx = x2 - x1;
+    let dz = z2 - z1;
+    let len = (dx * dx + dz * dz).sqrt();
+    if len < 1e-5 || width <= 0.0 {
         return;
     }
-    let r = knob_radius_mm(p).max(1.0);
-    let mat = aux_mat(scene, p);
-    let steps = p.indicator_steps.clamp(2, 20) as usize;
-    let ring = r * 1.26;
-    let base_l = (r * 0.12).max(0.7);
-    let base_w = (r * 0.035).max(0.25);
+    let nx = -dz / len * width * 0.5;
+    let nz = dx / len * width * 0.5;
+    scene.quad_flat(
+        [x1 + nx, y, z1 + nz],
+        [x1 - nx, y, z1 - nz],
+        [x2 - nx, y, z2 - nz],
+        [x2 + nx, y, z2 + nz],
+        mat,
+    );
+}
+
+fn flat_disc(scene: &mut Scene, cx: f32, cz: f32, r: f32, y: f32, mat: u16) {
+    let segs = 24usize;
+    for i in 0..segs {
+        let a0 = std::f32::consts::TAU * i as f32 / segs as f32;
+        let a1 = std::f32::consts::TAU * (i + 1) as f32 / segs as f32;
+        scene.tri_flat(
+            [cx, y, cz],
+            [cx + r * a0.cos(), y, cz + r * a0.sin()],
+            [cx + r * a1.cos(), y, cz + r * a1.sin()],
+            mat,
+        );
+    }
+}
+
+fn flat_ring(scene: &mut Scene, cx: f32, cz: f32, r: f32, width: f32, y: f32, mat: u16) {
+    let segs = ((r * 8.0).ceil() as usize).clamp(24, 72);
+    for i in 0..segs {
+        let a0 = std::f32::consts::TAU * i as f32 / segs as f32;
+        let a1 = std::f32::consts::TAU * (i + 1) as f32 / segs as f32;
+        flat_line(
+            scene,
+            cx + r * a0.cos(),
+            cz + r * a0.sin(),
+            cx + r * a1.cos(),
+            cz + r * a1.sin(),
+            width,
+            y,
+            mat,
+        );
+    }
+}
+
+/// Draws the dial or fader scale of a part as flat marks on the panel top.
+fn build_part_scale(scene: &mut Scene, p: &Part, top: f32) {
+    let geom = crate::scales::part_scale_geometry(p);
+    if geom.lines.is_empty() && geom.circles.is_empty() {
+        return;
+    }
+    let mat = if crate::scales::scale_color_overridden(p) {
+        scene.mat(Mat {
+            base: srgb_to_linear(crate::scales::scale_color(p)),
+            metallic: p.aux_metallic.clamp(0.0, 1.0),
+            rough: p.aux_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        })
+    } else {
+        aux_mat(scene, p)
+    };
     let y = top + 0.06;
-    for i in 0..=steps {
-        let a = (135.0 - 270.0 * i as f32 / steps as f32).to_radians();
-        let dx = -a.sin();
-        let dz = -a.cos();
-        let major = i == 0 || i == steps;
-        let l = if major { base_l * 1.5 } else { base_l };
-        let w = if major { base_w * 1.4 } else { base_w };
-        let cx = p.x + dx * ring;
-        let cz = p.z + dz * ring;
-        let (px, pz) = (-dz, dx);
-        let c = |sl: f32, sw: f32| -> [f32; 3] {
-            [cx + dx * sl + px * sw, y, cz + dz * sl + pz * sw]
-        };
-        let a0 = c(-l * 0.5, -w * 0.5);
-        let a1 = c(l * 0.5, -w * 0.5);
-        let a2 = c(l * 0.5, w * 0.5);
-        let a3 = c(-l * 0.5, w * 0.5);
-        scene.quad_flat(a0, a1, a2, a3, mat);
+    for line in &geom.lines {
+        flat_line(
+            scene,
+            p.x + line.x1,
+            p.z + line.y1,
+            p.x + line.x2,
+            p.z + line.y2,
+            line.width,
+            y,
+            mat,
+        );
+    }
+    for circle in &geom.circles {
+        if circle.fill {
+            flat_disc(scene, p.x + circle.cx, p.z + circle.cy, circle.r, y, mat);
+        } else {
+            flat_ring(
+                scene,
+                p.x + circle.cx,
+                p.z + circle.cy,
+                circle.r,
+                circle.width,
+                y,
+                mat,
+            );
+        }
     }
 }
 
@@ -1984,9 +2072,9 @@ pub fn build_scene(project: &Project) -> Scene {
                 // CAD component path above.
                 PartKind::Asset | PartKind::Slider => {}
             }
-            if p.kind == PartKind::Knob {
-                build_knob_ticks(&mut scene, p, top);
-            }
+        }
+        if matches!(p.kind, PartKind::Knob | PartKind::Slider) {
+            build_part_scale(&mut scene, p, top);
         }
         // Built-in toggles and jacks resize through `scale` the same way the
         // Fast view does; component models scale inside `build_component`.
@@ -3362,6 +3450,9 @@ mod tests {
             fit: ArtFit::Cover,
             rotation: 0,
             wrap_sides: false,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
         });
         let (px, _) = render(&p, 16, 16, false);
         assert_eq!(rgb_at(&px, 16, 0, 0), [51, 102, 153]);

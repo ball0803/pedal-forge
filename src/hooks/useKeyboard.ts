@@ -64,10 +64,11 @@ function selectedValuePartId(
   selection: ReturnType<typeof useAppStore.getState>["selection"],
   project: NonNullable<ReturnType<typeof useAppStore.getState>["project"]>,
 ): number | null {
-  if (selection.kind !== "part") {
+  const ids = selectionPartIds(selection, project);
+  if (ids.length !== 1) {
     return null;
   }
-  const part = project.parts.find((candidate) => candidate.id === selection.id);
+  const part = project.parts.find((candidate) => candidate.id === ids[0]);
   return part && (part.kind === "Slider" || part.kind === "Knob") ? part.id : null;
 }
 
@@ -114,7 +115,7 @@ function nudge(event: KeyboardEvent, key: string, coarse: boolean): void {
 
   if (selection.kind === "part" || selection.kind === "parts") {
     const parts = [];
-    for (const id of selectionPartIds(selection)) {
+    for (const id of selectionPartIds(selection, project)) {
       const part = project.parts.find((candidate) => candidate.id === id);
       if (part) {
         parts.push(part);
@@ -342,7 +343,7 @@ export function useKeyboard(): void {
         }
         const flags = effectiveLayerFlags(project);
         const toggleIds: number[] = [];
-        for (const id of selectionPartIds(store.selection)) {
+        for (const id of selectionPartIds(store.selection, project)) {
           const part = project.parts.find((candidate) => candidate.id === id);
           if (
             !part ||

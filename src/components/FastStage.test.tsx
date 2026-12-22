@@ -54,9 +54,16 @@ function makeKnob(id: number, overrides: Partial<Part> = {}): Part {
     asset_data: "",
     asset_aspect: 1,
     indicator_style: 0,
-    indicator_ticks: false,
-    indicator_minmax: false,
-    indicator_steps: 10,
+    dial_scale_style: 0,
+    dial_scale_steps: 10,
+    dial_scale_labels: true,
+    dial_scale_size: 1,
+    dial_scale_color: null,
+    fader_scale_style: 0,
+    fader_scale_steps: 10,
+    fader_scale_labels: true,
+    fader_scale_size: 1,
+    fader_scale_color: null,
     visible: true,
     locked: false,
     color_tag: 0,
@@ -285,6 +292,9 @@ describe("FastStage", () => {
         fit: "Cover",
         rotation: 0,
         wrap_sides: false,
+        offset_x: 0,
+        offset_y: 0,
+        scale: 1,
       },
     };
     useAppStore.setState({ project });
@@ -518,6 +528,9 @@ describe("FastStage", () => {
         fit: "Contain",
         rotation: 0,
         wrap_sides: false,
+        offset_x: 0,
+        offset_y: 0,
+        scale: 1,
       },
     };
     useAppStore.setState({ project });
@@ -571,7 +584,7 @@ describe("FastStage", () => {
         x: 15,
         z: -20,
         indicator_style: 2,
-        indicator_ticks: true,
+        dial_scale_style: 1,
         value: 0.75,
       }),
       makeKnob(3, {
@@ -619,7 +632,7 @@ describe("FastStage", () => {
     expect(grayhill?.querySelector(".fast-knob-indicator")).toBeNull();
     const nkk112 = view.container.querySelector('[data-component-model="nkk-mrk112-a"]');
     expect(nkk112?.querySelector(".fast-knob-indicator")).not.toBeNull();
-    expect(nkk112?.querySelectorAll(".fast-knob-tick").length).toBeGreaterThan(0);
+    expect(nkk112?.querySelectorAll(".fast-dial-scale-tick").length).toBeGreaterThan(0);
     const mts = view.container.querySelector('[data-component-model="mts-102-a2"]');
     expect(mts?.querySelector(".fast-toggle-lever")).not.toBeNull();
     const threePdt = view.container.querySelector(
@@ -682,6 +695,67 @@ describe("FastStage", () => {
       Math.max(0.9, 2 * rt * 0.065),
       3,
     );
+  });
+
+  it("renders dial scales on knobs and fader scales on sliders", () => {
+    const project = makeProject();
+    project.parts = [
+      makeKnob(1, {
+        kind: "Knob",
+        name: "Drive",
+        x: -15,
+        z: -20,
+        dial_scale_style: 1,
+        dial_scale_steps: 4,
+        dial_scale_labels: true,
+        dial_scale_color: [1, 0, 0],
+      }),
+      makeKnob(2, {
+        kind: "Slider",
+        name: "Fader",
+        x: 15,
+        z: 0,
+        size: 0,
+        component: "slidepot-60mm-alps",
+        fader_scale_style: 3,
+        fader_scale_steps: 4,
+        fader_scale_labels: true,
+        fader_scale_color: [0, 0, 1],
+      }),
+    ];
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+
+    const dial = view.container.querySelector(".fast-dial-scale");
+    expect(dial).not.toBeNull();
+    expect(dial?.getAttribute("data-scale-style")).toBe("1");
+    expect(dial?.querySelectorAll(".fast-dial-scale-tick")).toHaveLength(5);
+    expect(dial?.querySelector(".fast-dial-scale-tick")?.getAttribute("stroke")).toBe(
+      "rgb(255, 0, 0)",
+    );
+    expect(
+      Array.from(dial?.querySelectorAll(".fast-scale-label") ?? []).map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(["MIN", "MAX"]);
+    expect(dial?.querySelector(".fast-scale-label")?.getAttribute("fill")).toBe(
+      "rgb(255, 0, 0)",
+    );
+
+    const fader = view.container.querySelector(".fast-fader-scale");
+    expect(fader).not.toBeNull();
+    expect(fader?.getAttribute("data-scale-style")).toBe("3");
+    expect(
+      (fader?.querySelectorAll(".fast-fader-scale-tick").length ?? 0) > 0,
+    ).toBe(true);
+    expect(fader?.querySelector(".fast-fader-scale-tick")?.getAttribute("stroke")).toBe(
+      "rgb(0, 0, 255)",
+    );
+    const faderLabels = Array.from(
+      fader?.querySelectorAll(".fast-scale-label") ?? [],
+    ).map((node) => node.textContent);
+    expect(faderLabels).toContain("0");
+    expect(faderLabels).toContain("4");
   });
 
   it("gives every remaining standard hardware model its own fast-view drawing", () => {

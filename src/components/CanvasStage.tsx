@@ -99,7 +99,17 @@ import {
 import { componentDef, sliderHalfExtents } from "@/lib/components";
 import { useAppStore } from "@/state/store";
 import { IconButton } from "./ui";
-import { IconMinus, IconPlus, IconSpinner } from "./icons";
+import {
+  IconCube,
+  IconFit,
+  IconGrid,
+  IconMagnet,
+  IconMinus,
+  IconOrtho,
+  IconPlus,
+  IconReset,
+  IconSpinner,
+} from "./icons";
 import { AxisGizmo } from "./AxisGizmo";
 import { FastStage } from "./FastStage";
 import { GridRuler } from "./GridRuler";
@@ -2535,7 +2545,12 @@ function RasterStage() {
   return (
     <section className="dock stage-card" aria-label="Preview">
       <header className="dock-head stage-head">
-        <h2 className="dock-title">{PREVIEW_TITLE}</h2>
+        <h2 className="dock-title">
+          <span className="dock-title-icon">
+            <IconCube size={13} />
+          </span>
+          {PREVIEW_TITLE}
+        </h2>
         <div className="stage-head-right">
           {renderMs !== null && (
             <span className="stage-timing" title="Rasterizer time for the last preview frame">
@@ -2761,7 +2776,8 @@ function RasterStage() {
             title={commandHint("view.fit")}
             onClick={() => runCommand("view.fit")}
           >
-            Fit
+            <IconFit size={14} />
+            <span>Fit</span>
           </button>
           <span className="stage-zoom-rule" aria-hidden="true" />
           <button
@@ -2771,7 +2787,8 @@ function RasterStage() {
             title={STAGE_GRID_RULER_HINT}
             onClick={() => runCommand("view.gridRuler")}
           >
-            {STAGE_GRID_RULER}
+            <IconGrid size={14} />
+            <span>{STAGE_GRID_RULER}</span>
           </button>
           <button
             type="button"
@@ -2780,7 +2797,8 @@ function RasterStage() {
             title={STAGE_SNAP_HINT}
             onClick={() => runCommand("view.snap")}
           >
-            {STAGE_SNAP}
+            <IconMagnet size={14} />
+            <span>{STAGE_SNAP}</span>
           </button>
           <span className="stage-zoom-rule" aria-hidden="true" />
           <button
@@ -2794,7 +2812,8 @@ function RasterStage() {
                 .setProjection(orthographic ? "perspective" : "orthographic")
             }
           >
-            {STAGE_ORTHO}
+            <IconOrtho size={14} />
+            <span>{STAGE_ORTHO}</span>
           </button>
           <span className="stage-zoom-rule" aria-hidden="true" />
           <button
@@ -2803,7 +2822,8 @@ function RasterStage() {
             title={STAGE_RESET_VIEW_HINT}
             onClick={() => runCommand("view.reset")}
           >
-            {STAGE_RESET_VIEW}
+            <IconReset size={14} />
+            <span>{STAGE_RESET_VIEW}</span>
           </button>
         </div>
       </div>

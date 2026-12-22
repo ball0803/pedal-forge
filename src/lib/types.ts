@@ -53,6 +53,12 @@ export interface EnclosureArt {
   rotation: number;
   /** Bleed the edge pixels of the art down the enclosure walls. */
   wrap_sides: boolean;
+  /** Pan of the image across the unfolded box net, in millimetres. */
+  offset_x: number;
+  /** Vertical pan of the image across the unfolded box net, in millimetres. */
+  offset_y: number;
+  /** Resize multiplier on top of the chosen fit (1 = fit as chosen). */
+  scale: number;
 }
 
 /** An sRGB colour, each channel in 0..1. */
@@ -108,12 +114,26 @@ export interface Part {
   asset_aspect: number;
   /** Knob indicator mark: 0 none, 1 Henson dot, 2 Asato bar, 3 Forge arrow. */
   indicator_style: number;
-  /** Knob indicator: draw tick steps around the sweep. */
-  indicator_ticks: boolean;
-  /** Knob indicator: draw MIN / MAX labels at the sweep ends. */
-  indicator_minmax: boolean;
-  /** Knob indicator: number of steps in the tick ring. */
-  indicator_steps: number;
+  /** Dial scale style around a knob: 0 none, 1..8 built-in styles. */
+  dial_scale_style: number;
+  /** Dial scale: number of major steps around the sweep (2..20). */
+  dial_scale_steps: number;
+  /** Dial scale: draw labels where the style supports them. */
+  dial_scale_labels: boolean;
+  /** Dial scale size multiplier (0.7..1.5). */
+  dial_scale_size: number;
+  /** Optional solid colour override for the dial scale; null uses aux_color. */
+  dial_scale_color: Rgb | null;
+  /** Fader scale style beside a slider: 0 none, 1..5 built-in styles. */
+  fader_scale_style: number;
+  /** Fader scale: number of major steps along the travel (2..20). */
+  fader_scale_steps: number;
+  /** Fader scale: draw numeric labels where the style supports them. */
+  fader_scale_labels: boolean;
+  /** Fader scale size multiplier (0.7..1.5). */
+  fader_scale_size: number;
+  /** Optional solid colour override for the fader scale; null uses aux_color. */
+  fader_scale_color: Rgb | null;
   /** Layer visibility; hidden layers are skipped by previews, picking and exports. */
   visible: boolean;
   /** Locked layers stay selectable in the Layers panel but cannot be edited. */
@@ -433,9 +453,16 @@ export interface PartPatch {
   aux_roughness?: number;
   rotation?: number;
   indicator_style?: number;
-  indicator_ticks?: boolean;
-  indicator_minmax?: boolean;
-  indicator_steps?: number;
+  dial_scale_style?: number;
+  dial_scale_steps?: number;
+  dial_scale_labels?: boolean;
+  dial_scale_size?: number;
+  dial_scale_color?: Rgb | null;
+  fader_scale_style?: number;
+  fader_scale_steps?: number;
+  fader_scale_labels?: boolean;
+  fader_scale_size?: number;
+  fader_scale_color?: Rgb | null;
 }
 
 export interface LabelPatch {
@@ -487,6 +514,9 @@ export interface EnclosureArtPatch {
   fit?: ArtFit;
   rotation?: number;
   wrap_sides?: boolean;
+  offset_x?: number;
+  offset_y?: number;
+  scale?: number;
 }
 
 export interface BackgroundPatch {

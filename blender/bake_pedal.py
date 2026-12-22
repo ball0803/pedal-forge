@@ -184,9 +184,9 @@ def apply_art_material(mat, art):
     tex = nt.nodes.new("ShaderNodeTexImage")
     tex.image = img
     tex.interpolation = "Linear"
-    # Contain leaves base material visible outside the image; Cover/Stretch
-    # map the face fully inside the image so extending clamps at the edge.
-    tex.extension = "CLIP" if art.get("fit") == "Contain" else "EXTEND"
+    # Outside the image the base material shows through, matching the preview
+    # rasterizer (Contain and panned box-net placements can leave gaps).
+    tex.extension = "CLIP"
     mix = nt.nodes.new("ShaderNodeMixRGB")
     mix.blend_type = "MIX"
     base_in = bsdf.inputs["Base Color"]
@@ -236,7 +236,14 @@ class Mats:
     def enclosure(self, material, color, art=None, gradient=None, gradient_frame=None):
         art_key = ""
         if art:
-            art_key = "%s|%s" % (art.get("path", ""), art.get("fit", "Cover"))
+            art_key = "%s|%s|%s|%s|%s" % (
+                art.get("path", ""),
+                art.get("fit", "Cover"),
+                art.get("rotation", 0),
+                art.get("offset_x", 0.0),
+                art.get("offset_y", 0.0),
+                art.get("scale", 1.0),
+            )
         grad = normalize_gradient(gradient) if material in ("Powder", "Cream", "Gloss", "Rubber") else None
         grad_key = json.dumps(grad, sort_keys=True) if grad else ""
         frame_key = json.dumps(gradient_frame, sort_keys=True) if gradient_frame else ""
@@ -450,9 +457,53 @@ def art_image_uv(face_u, face_v, face_w, face_d, img_w, img_h, fit, rotation):
     return (rx / max(1e-4, show_w) + 0.5, rz / max(1e-4, show_h) + 0.5)
 
 
-def add_planar_uv(obj, w, d, art):
-    """Adds the enclosure's UV map: planar projection over the top face, with
-    side walls sharing the perimeter UVs so edge pixels bleed down the walls."""
+def net_size(w, d, h):
+    """Unfolded box-net size in millimetres. Mirrors art.rs::net_size."""
+    return (w + 2.0 * h, d + 2.0 * h)
+
+
+def net_fit_dims(net_w, net_h, img_w, img_h, fit, rotation):
+    """Displayed image size over the net for a fit mode. Mirrors art.rs."""
+    rotated = rotation in (90, 270)
+    aspect = max(1.0, img_w) / max(1.0, img_h)
+    if fit == "Stretch":
+        return (net_h, net_w) if rotated else (net_w, net_h)
+    if fit == "Cover":
+        show_h = max(net_w, net_h / aspect) if rotated else max(net_h, net_w / aspect)
+    else:
+        show_h = min(net_w, net_h / aspect) if rotated else min(net_h, net_w / aspect)
+    return (show_h * aspect, show_h)
+
+
+def net_image_uv(net_u, net_v, w, d, enc_h, img_w, img_h, fit, rotation, offset_x, offset_y, scale=1.0):
+    """Maps a box-net point to image UV. Mirrors art.rs::net_image_uv."""
+    net_w, net_h = net_size(w, d, enc_h)
+    fit_w, fit_h = net_fit_dims(net_w, net_h, img_w, img_h, fit, rotation)
+    factor = max(1e-4, scale)
+    show_w, show_h = fit_w * factor, fit_h * factor
+    x = net_u - net_w * 0.5 - offset_x
+    y = net_v - net_h * 0.5 - offset_y
+    r = rotation % 360
+    if r == 90:
+        rx, ry = y, -x
+    elif r == 180:
+        rx, ry = -x, -y
+    elif r == 270:
+        rx, ry = -y, x
+    else:
+        rx, ry = x, y
+    return (rx / max(1e-4, show_w) + 0.5, ry / max(1e-4, show_h) + 0.5)
+
+
+def net_wall_side(nx, ny):
+    """Wall flap from an outward normal in Blender local XY (y = -Rust z)."""
+    if abs(ny) >= abs(nx):
+        return 0 if ny > 0 else 2  # back / front
+    return 1 if nx > 0 else 3  # right / left
+
+
+def add_net_uv(obj, w, d, enc_h, art):
+    """Adds the unfolded box-net UV map shared by preview and Cycles."""
     me = obj.data
     layer = me.uv_layers.new(name="UVMap")
     me.uv_layers.active_index = len(me.uv_layers) - 1
@@ -460,13 +511,34 @@ def add_planar_uv(obj, w, d, art):
     img_w = float(art.get("width") or 1)
     img_h = float(art.get("height") or 1)
     fit = art.get("fit", "Cover")
-    rotation = art.get("rotation", 0)
+    rotation = int(art.get("rotation", 0)) % 360
+    offset_x = float(art.get("offset_x") or 0.0)
+    offset_y = float(art.get("offset_y") or 0.0)
+    scale = float(art.get("scale") or 1.0)
+
+    def top_net(co):
+        return (enc_h + co.x + w * 0.5, enc_h + (-co.y) + d * 0.5)
+
+    def wall_net(co, side):
+        drop = max(0.0, enc_h - co.z)
+        if side == 0:  # back (Rust z = -d/2 -> Blender +y)
+            return (enc_h + co.x + w * 0.5, enc_h - drop)
+        if side == 1:  # right
+            return (enc_h + w + drop, enc_h + (-co.y) + d * 0.5)
+        if side == 2:  # front
+            return (enc_h + co.x + w * 0.5, enc_h + d + drop)
+        return (enc_h - drop, enc_h + (-co.y) + d * 0.5)  # left
+
     for poly in me.polygons:
+        normal = poly.normal
+        is_top = normal.z > 0.5 or normal.z < -0.5
+        side = 0 if is_top else net_wall_side(normal.x, normal.y)
         for loop_index in poly.loop_indices:
             co = me.vertices[me.loops[loop_index].vertex_index].co
-            face_u = co.x / w + 0.5
-            face_v = (-co.y) / d + 0.5
-            u, v = art_image_uv(face_u, face_v, w, d, img_w, img_h, fit, rotation)
+            nu, nv = top_net(co) if is_top else wall_net(co, side)
+            u, v = net_image_uv(
+                nu, nv, w, d, enc_h, img_w, img_h, fit, rotation, offset_x, offset_y, scale
+            )
             uv_data[loop_index].uv = (u, 1.0 - v)
 
 
@@ -500,7 +572,7 @@ def build_enclosure(enc, grooves=None):
         wrap_sides = bool(art.get("wrap_sides", True))
         for name, thick, z_bottom in (("body", seam_y, 0.0), ("lid", lid_h, seam_y + gap)):
             ob = rounded_prism(name, w, d, thick, corner, art_mat, z_bottom, 1.5)
-            add_planar_uv(ob, w, d, art)
+            add_net_uv(ob, w, d, h, art)
             ob.data.materials.append(base_mat)
             for i, poly in enumerate(ob.data.polygons):
                 if wrap_sides:
@@ -969,63 +1041,124 @@ def knob_radius_mm(p):
     return max(1.0, p.get("size", 10.0) * 0.5)
 
 
-def build_knob_ticks_obj(p, top):
-    """Static tick ring around a knob sweep on the panel (min at red, max at -135 deg)."""
-    if not p.get("indicator_ticks", False):
+def build_scale_objects(p, top, fonts):
+    """Static dial / fader scale marks and labels from the shared Rust geometry."""
+    geom = p.get("scale_geometry")
+    if not isinstance(geom, dict):
         return []
-    r = knob_radius_mm(p)
-    steps = max(2, min(20, int(p.get("indicator_steps", 10))))
-    ring = r * 1.26
-    base_l = max(0.7, r * 0.12)
-    base_w = max(0.25, r * 0.035)
+    lines = geom.get("lines") or []
+    circles = geom.get("circles") or []
+    labels = geom.get("labels") or []
+    if not lines and not circles and not labels:
+        return []
+    rot = math.radians(p.get("rotation", 0.0))
+    name = str(p.get("name", "part"))
+    root = empty("scale_" + name, p["x"], -p["z"], top + 0.06)
+    root.rotation_euler = (0.0, 0.0, -rot)
+    out = [root]
+    scale_aux = tuple(p.get("scale_color", p.get("aux_color", [0.5, 0.5, 0.5])))
+    am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
+    ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
+    scale_grad = p.get("scale_gradient")
+    mat = MATS.simple(
+        "scale_marks_%s_%s_%s" % (scale_aux, am, ar), scale_aux,
+        metallic=am, roughness=ar,
+        gradient=scale_grad, gradient_frame=p.get("gradient_frame"),
+    )
     verts = []
     faces = []
-    cx, cy = p["x"], -p["z"]
-    z = top + 0.06
-    for i in range(steps + 1):
-        a = math.radians(135.0 - 270.0 * i / steps)
-        dx = -math.sin(a)
-        dy = math.cos(a)
-        major = i == 0 or i == steps
-        l = base_l * 1.5 if major else base_l
-        w = base_w * 1.4 if major else base_w
-        ox = cx + dx * ring
-        oy = cy + dy * ring
-        px, py = -dy, dx
-        c = lambda sl, sw: (ox + dx * sl + px * sw, oy + dy * sl + py * sw, z)
+
+    def local(x, y):
+        # Interface top view: x right, y down -> Blender x right, y up.
+        return (x, -y, 0.0)
+
+    def add_quad(x1, y1, x2, y2, width):
+        dx = x2 - x1
+        dy = y2 - y1
+        ln = math.hypot(dx, dy)
+        if ln < 1e-6 or width <= 0.0:
+            return
+        nx = -dy / ln * width * 0.5
+        ny = dx / ln * width * 0.5
         base = len(verts)
-        verts.extend([c(-l * 0.5, -w * 0.5), c(l * 0.5, -w * 0.5), c(l * 0.5, w * 0.5), c(-l * 0.5, w * 0.5)])
+        verts.extend([
+            local(x1 + nx, y1 + ny),
+            local(x1 - nx, y1 - ny),
+            local(x2 - nx, y2 - ny),
+            local(x2 + nx, y2 + ny),
+        ])
         faces.append((base, base + 1, base + 2, base + 3))
-    return [mesh_object("knob_ticks_" + p["name"], verts, faces, indicator_material(p), parent=ROOT, smooth=False)]
 
+    for line in lines:
+        add_quad(
+            float(line.get("x1", 0.0)), float(line.get("y1", 0.0)),
+            float(line.get("x2", 0.0)), float(line.get("y2", 0.0)),
+            float(line.get("width", 0.25)),
+        )
 
-def build_knob_minmax_objs(p, top, fonts):
-    """Static MIN / MAX text labels at the sweep ends (only with indicator_minmax)."""
-    if not p.get("indicator_minmax", False):
-        return []
-    r = knob_radius_mm(p)
-    font_mm = max(1.2, r * 0.20)
-    ring = r * 1.26
-    tick = max(0.7, r * 0.12) * 1.5
-    dist = ring + tick * 0.8 + font_mm * 0.5
-    aux = tuple(p.get("aux_color", [0.5, 0.5, 0.5]))
-    mat = MATS.simple(
-        "knob_mm_%s" % (aux,), aux, metallic=0.0, roughness=0.55,
-        gradient=p.get("aux_gradient"), gradient_frame=p.get("gradient_frame"),
+    for circle in circles:
+        cx = float(circle.get("cx", 0.0))
+        cy = float(circle.get("cy", 0.0))
+        r = float(circle.get("r", 0.0))
+        if r <= 0.0:
+            continue
+        if circle.get("fill"):
+            segs = 20
+            base = len(verts)
+            verts.append(local(cx, cy))
+            for i in range(segs):
+                a = 2.0 * math.pi * i / segs
+                verts.append(local(cx + r * math.cos(a), cy + r * math.sin(a)))
+            for i in range(segs):
+                faces.append((base, base + 1 + i, base + 1 + ((i + 1) % segs)))
+        else:
+            width = float(circle.get("width", 0.25))
+            segs = 48
+            for i in range(segs):
+                a0 = 2.0 * math.pi * i / segs
+                a1 = 2.0 * math.pi * (i + 1) / segs
+                add_quad(
+                    cx + r * math.cos(a0), cy + r * math.sin(a0),
+                    cx + r * math.cos(a1), cy + r * math.sin(a1),
+                    width,
+                )
+
+    if verts and faces:
+        mesh = mesh_object(
+            "scale_marks_" + name, verts, faces, mat, parent=root, smooth=False
+        )
+        out.append(mesh)
+
+    aux = scale_aux
+    label_mat = MATS.simple(
+        "scale_ink_%s" % (aux,), aux, metallic=0.0, roughness=0.55,
+        gradient=scale_grad, gradient_frame=p.get("gradient_frame"),
     )
-    out = []
-    for dx, dy, text in ((-0.70710678, -0.70710678, "MIN"), (0.70710678, -0.70710678, "MAX")):
-        cu = bpy.data.curves.new("knob_mm", "FONT")
+    for idx, label in enumerate(labels):
+        text = str(label.get("text", ""))
+        if not text:
+            continue
+        cu = bpy.data.curves.new("scale_label_%d" % idx, "FONT")
         cu.body = text
-        cu.font = fonts[0]
-        cu.align_x = "CENTER"
+        cu.font = fonts[0] if fonts else None
+        align = label.get("align", "Center")
+        if align == "Left":
+            cu.align_x = "LEFT"
+        elif align == "Right":
+            cu.align_x = "RIGHT"
+        else:
+            cu.align_x = "CENTER"
         cu.align_y = "CENTER"
-        cu.size = font_mm * 1.38
+        cu.size = float(label.get("size", 1.5)) * 1.38
         cu.extrude = 0.04
-        ob = bpy.data.objects.new("knob_mm", cu)
-        link_obj(ob, ROOT)
-        ob.location = (p["x"] + dx * dist, -p["z"] + dy * dist, top + 0.12)
-        ob.data.materials.append(mat)
+        ob = bpy.data.objects.new("scale_label_%d" % idx, cu)
+        link_obj(ob, root)
+        ob.location = (
+            float(label.get("x", 0.0)),
+            -float(label.get("y", 0.0)),
+            0.06,
+        )
+        ob.data.materials.append(label_mat)
         out.append(ob)
     return out
 
@@ -1554,9 +1687,8 @@ def build_scene(spec, fonts_dir, comps_dir=""):
 
     for idx, p in enumerate(spec["parts"]):
         kind = p["kind"]
-        if kind == "Knob":
-            enc_objs.extend(build_knob_ticks_obj(p, top))
-            enc_objs.extend(build_knob_minmax_objs(p, top, fonts))
+        if kind in ("Knob", "Slider"):
+            enc_objs.extend(build_scale_objects(p, top, fonts))
         if kind == "Asset":
             root, objs = build_asset(p, top)
             groups[idx] = [root] + objs

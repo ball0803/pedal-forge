@@ -97,10 +97,14 @@ import {
   IconArchive,
   IconCheck,
   IconCopy,
+  IconEye,
   IconFile,
   IconFolder,
   IconImage,
   IconInfo,
+  IconOrtho,
+  IconPerspective,
+  IconReset,
   IconSliders,
   IconSpark,
   IconSpinner,
@@ -448,7 +452,7 @@ export function ExportDialog() {
           </div>
         </div>
       </div>,
-      <Button variant="primary" onClick={closeDialog}>
+      <Button variant="primary" icon={<IconX size={15} />} onClick={closeDialog}>
         {EXPORT_CLOSE}
       </Button>,
     );
@@ -524,7 +528,7 @@ export function ExportDialog() {
     );
     footer = (
       <>
-        <Button variant="ghost" onClick={closeDialog}>
+        <Button variant="ghost" icon={<IconX size={15} />} onClick={closeDialog}>
           {EXPORT_CLOSE}
         </Button>
         <Button
@@ -550,10 +554,10 @@ export function ExportDialog() {
     );
     footer = (
       <>
-        <Button variant="ghost" onClick={closeDialog}>
+        <Button variant="ghost" icon={<IconX size={15} />} onClick={closeDialog}>
           {EXPORT_CLOSE}
         </Button>
-        <Button variant="primary" icon={<IconSpark size={15} />} onClick={retry}>
+        <Button variant="primary" icon={<IconReset size={15} />} onClick={retry}>
           {EXPORT_RETRY}
         </Button>
       </>
@@ -573,7 +577,7 @@ export function ExportDialog() {
     );
     footer = (
       <>
-        <Button variant="ghost" onClick={closeDialog}>
+        <Button variant="ghost" icon={<IconX size={15} />} onClick={closeDialog}>
           {EXPORT_CLOSE}
         </Button>
         <Button
@@ -614,10 +618,10 @@ export function ExportDialog() {
           {copied ? EXPORT_COPIED : EXPORT_COPY_LOG}
         </Button>
         <div className="modal-actions-group">
-          <Button variant="ghost" onClick={closeDialog}>
+          <Button variant="ghost" icon={<IconX size={15} />} onClick={closeDialog}>
             {EXPORT_CLOSE}
           </Button>
-          <Button variant="primary" icon={<IconSpark size={15} />} onClick={retry}>
+          <Button variant="primary" icon={<IconReset size={15} />} onClick={retry}>
             {EXPORT_RETRY}
           </Button>
         </div>
@@ -650,7 +654,7 @@ export function ExportDialog() {
             {formatEstimate(estimatedSeconds)}
           </strong>
         </span>
-        <Button variant="ghost" onClick={closeDialog}>
+        <Button variant="ghost" icon={<IconX size={15} />} onClick={closeDialog}>
           {EXPORT_CLOSE}
         </Button>
         <Button
@@ -678,6 +682,7 @@ export function ExportDialog() {
                 <Button
                   variant="ghost"
                   size="sm"
+                  icon={<IconReset size={13} />}
                   disabled={bake.running}
                   title={EXPORT_FOLDER_DEFAULT_HINT}
                   onClick={useDefaultFolder}
@@ -750,6 +755,7 @@ export function ExportDialog() {
                 <Button
                   variant="ghost"
                   size="sm"
+                  icon={<IconReset size={13} />}
                   disabled={bake.running}
                   title={EXPORT_ORIENTATION_RESET_HINT}
                   onClick={resetOrientation}
@@ -759,6 +765,7 @@ export function ExportDialog() {
                 <Button
                   variant="ghost"
                   size="sm"
+                  icon={<IconEye size={13} />}
                   disabled={bake.running}
                   title={EXPORT_ORIENTATION_USE_VIEW_HINT}
                   onClick={usePreviewView}
@@ -777,11 +784,13 @@ export function ExportDialog() {
                   {
                     value: "perspective",
                     label: SETTINGS_PROJECTION_PERSPECTIVE,
+                    icon: <IconPerspective size={14} />,
                     disabled: bake.running,
                   },
                   {
                     value: "orthographic",
                     label: SETTINGS_PROJECTION_ORTHOGRAPHIC,
+                    icon: <IconOrtho size={14} />,
                     disabled: bake.running,
                   },
                 ]}

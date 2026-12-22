@@ -32,6 +32,9 @@ ttf-parser = "0.25"
 
 [profile.dev]
 opt-level = 2
+# Incremental + rust-lld produces "undefined hidden symbol" link errors in
+# this workspace (rustc 1.99); a non-incremental dev build links reliably.
+incremental = false
 
 [profile.release]
 opt-level = 3

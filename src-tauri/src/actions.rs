@@ -245,11 +245,25 @@ pub struct PartPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indicator_style: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub indicator_ticks: Option<bool>,
+    pub dial_scale_style: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub indicator_minmax: Option<bool>,
+    pub dial_scale_steps: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub indicator_steps: Option<f32>,
+    pub dial_scale_labels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dial_scale_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dial_scale_color: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fader_scale_style: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fader_scale_steps: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fader_scale_labels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fader_scale_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fader_scale_color: Option<[f32; 3]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -323,7 +337,23 @@ pub struct ArtPatch {
     pub rotation: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap_sides: Option<bool>,
+    /// Horizontal pan of the artwork across the box net, in millimetres.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f32>,
+    /// Vertical pan of the artwork across the box net, in millimetres.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f32>,
+    /// Resize multiplier on top of the chosen fit (1 = fit as chosen).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
 }
+
+/// Largest magnitude allowed for the artwork pan offsets, in millimetres.
+pub const MAX_ART_OFFSET: f32 = 600.0;
+/// Smallest allowed artwork resize multiplier.
+pub const MIN_ART_SCALE: f32 = 0.05;
+/// Largest allowed artwork resize multiplier.
+pub const MAX_ART_SCALE: f32 = 8.0;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -528,6 +558,16 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -564,6 +604,16 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -600,6 +650,16 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -636,6 +696,16 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -694,6 +764,16 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
                 asset_data: String::new(),
                 asset_aspect: 1.0,
                 indicator_style: 0,
+                dial_scale_style: 0,
+                dial_scale_steps: 10,
+                dial_scale_labels: true,
+                dial_scale_size: 1.0,
+                dial_scale_color: None,
+                fader_scale_style: 0,
+                fader_scale_steps: 10,
+                fader_scale_labels: true,
+                fader_scale_size: 1.0,
+                fader_scale_color: None,
                 indicator_ticks: false,
                 indicator_minmax: false,
                 indicator_steps: 10,
@@ -731,6 +811,16 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -767,6 +857,16 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -892,9 +992,18 @@ fn validate_art(art: EnclosureArt) -> Result<EnclosureArt, String> {
     if !matches!(art.rotation, 0 | 90 | 180 | 270) {
         return Err("Artwork rotation must be 0, 90, 180 or 270 degrees".into());
     }
+    if !art.offset_x.is_finite() || !art.offset_y.is_finite() {
+        return Err("Artwork position must be a finite number.".into());
+    }
+    if !art.scale.is_finite() || art.scale <= 0.0 {
+        return Err("Artwork size must be a positive finite number.".into());
+    }
     let name = cap_chars(art.name.trim(), 96);
     Ok(EnclosureArt {
         name: if name.is_empty() { art.file.clone() } else { name },
+        offset_x: art.offset_x.clamp(-MAX_ART_OFFSET, MAX_ART_OFFSET),
+        offset_y: art.offset_y.clamp(-MAX_ART_OFFSET, MAX_ART_OFFSET),
+        scale: art.scale.clamp(MIN_ART_SCALE, MAX_ART_SCALE),
         ..art
     })
 }
@@ -1025,14 +1134,55 @@ fn update_part(project: &mut Project, id: u64, patch: &PartPatch) -> Result<(), 
     if let Some(v) = patch.indicator_style {
         part.indicator_style = finite(v, "indicator style")?.clamp(0.0, 3.0).round() as u8;
     }
-    if let Some(v) = patch.indicator_ticks {
-        part.indicator_ticks = v;
+    if let Some(v) = patch.dial_scale_style {
+        part.dial_scale_style = finite(v, "dial scale style")?
+            .clamp(0.0, crate::scales::MAX_DIAL_SCALE_STYLE as f32)
+            .round() as u8;
     }
-    if let Some(v) = patch.indicator_minmax {
-        part.indicator_minmax = v;
+    if let Some(v) = patch.dial_scale_steps {
+        part.dial_scale_steps = finite(v, "dial scale steps")?
+            .clamp(
+                crate::scales::SCALE_STEPS_MIN as f32,
+                crate::scales::SCALE_STEPS_MAX as f32,
+            )
+            .round() as u8;
     }
-    if let Some(v) = patch.indicator_steps {
-        part.indicator_steps = finite(v, "indicator steps")?.clamp(2.0, 20.0).round() as u8;
+    if let Some(v) = patch.dial_scale_labels {
+        part.dial_scale_labels = v;
+    }
+    if let Some(v) = patch.dial_scale_size {
+        part.dial_scale_size = finite(v, "dial scale size")?.clamp(
+            crate::scales::SCALE_SIZE_MIN,
+            crate::scales::SCALE_SIZE_MAX,
+        );
+    }
+    if let Some(v) = patch.dial_scale_color {
+        part.dial_scale_color = Some(rgb_finite(v, "dial scale colour")?);
+    }
+    if let Some(v) = patch.fader_scale_style {
+        part.fader_scale_style = finite(v, "fader scale style")?
+            .clamp(0.0, crate::scales::MAX_FADER_SCALE_STYLE as f32)
+            .round() as u8;
+    }
+    if let Some(v) = patch.fader_scale_steps {
+        part.fader_scale_steps = finite(v, "fader scale steps")?
+            .clamp(
+                crate::scales::SCALE_STEPS_MIN as f32,
+                crate::scales::SCALE_STEPS_MAX as f32,
+            )
+            .round() as u8;
+    }
+    if let Some(v) = patch.fader_scale_labels {
+        part.fader_scale_labels = v;
+    }
+    if let Some(v) = patch.fader_scale_size {
+        part.fader_scale_size = finite(v, "fader scale size")?.clamp(
+            crate::scales::SCALE_SIZE_MIN,
+            crate::scales::SCALE_SIZE_MAX,
+        );
+    }
+    if let Some(v) = patch.fader_scale_color {
+        part.fader_scale_color = Some(rgb_finite(v, "fader scale colour")?);
     }
     part.indicator_style = components::constrain_indicator_style(&part.component, part.indicator_style);
 
@@ -1692,6 +1842,24 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 if let Some(wrap_sides) = patch.wrap_sides {
                     art.wrap_sides = wrap_sides;
                 }
+                if let Some(offset_x) = patch.offset_x {
+                    if !offset_x.is_finite() {
+                        return Err("Artwork position must be a finite number.".into());
+                    }
+                    art.offset_x = offset_x.clamp(-MAX_ART_OFFSET, MAX_ART_OFFSET);
+                }
+                if let Some(offset_y) = patch.offset_y {
+                    if !offset_y.is_finite() {
+                        return Err("Artwork position must be a finite number.".into());
+                    }
+                    art.offset_y = offset_y.clamp(-MAX_ART_OFFSET, MAX_ART_OFFSET);
+                }
+                if let Some(scale) = patch.scale {
+                    if !scale.is_finite() || scale <= 0.0 {
+                        return Err("Artwork size must be a positive finite number.".into());
+                    }
+                    art.scale = scale.clamp(MIN_ART_SCALE, MAX_ART_SCALE);
+                }
                 next.enclosure.art = Some(art);
             }
         }
@@ -1896,6 +2064,16 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 asset_data: loaded.data_url,
                 asset_aspect: loaded.aspect,
                 indicator_style: 0,
+                dial_scale_style: 0,
+                dial_scale_steps: 10,
+                dial_scale_labels: true,
+                dial_scale_size: 1.0,
+                dial_scale_color: None,
+                fader_scale_style: 0,
+                fader_scale_steps: 10,
+                fader_scale_labels: true,
+                fader_scale_size: 1.0,
+                fader_scale_color: None,
                 indicator_ticks: false,
                 indicator_minmax: false,
                 indicator_steps: 10,
@@ -1961,6 +2139,16 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 asset_data: loaded.data_url,
                 asset_aspect: loaded.aspect,
                 indicator_style: 0,
+                dial_scale_style: 0,
+                dial_scale_steps: 10,
+                dial_scale_labels: true,
+                dial_scale_size: 1.0,
+                dial_scale_color: None,
+                fader_scale_style: 0,
+                fader_scale_steps: 10,
+                fader_scale_labels: true,
+                fader_scale_size: 1.0,
+                fader_scale_color: None,
                 indicator_ticks: false,
                 indicator_minmax: false,
                 indicator_steps: 10,
@@ -3176,6 +3364,9 @@ mod tests {
             fit: ArtFit::Cover,
             rotation: 0,
             wrap_sides: true,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
         };
         let next = apply_ok(&p, Action::SetEnclosureArt { art: art.clone() });
         let stored = next.enclosure.art.as_ref().unwrap();
@@ -3189,6 +3380,9 @@ mod tests {
                     fit: Some(ArtFit::Contain),
                     rotation: Some(90),
                     wrap_sides: Some(false),
+                    offset_x: Some(12.5),
+                    offset_y: Some(-7.0),
+                    scale: Some(1.5),
                 },
             },
         );
@@ -3196,6 +3390,30 @@ mod tests {
         assert_eq!(stored.fit, ArtFit::Contain);
         assert_eq!(stored.rotation, 90);
         assert!(!stored.wrap_sides);
+        assert_eq!((stored.offset_x, stored.offset_y), (12.5, -7.0));
+        assert_eq!(stored.scale, 1.5);
+
+        let clamped = apply_ok(
+            &next,
+            Action::UpdateEnclosureArt {
+                patch: ArtPatch {
+                    offset_x: Some(99999.0),
+                    ..Default::default()
+                },
+            },
+        );
+        assert_eq!(clamped.enclosure.art.as_ref().unwrap().offset_x, MAX_ART_OFFSET);
+        let nan_err = apply(
+            &next,
+            &Action::UpdateEnclosureArt {
+                patch: ArtPatch {
+                    offset_y: Some(f32::NAN),
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap_err();
+        assert!(nan_err.contains("finite"));
 
         let err = apply(
             &next,
@@ -3260,6 +3478,9 @@ mod tests {
             fit: ArtFit::Contain,
             rotation: 0,
             wrap_sides: true,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
         };
         let with_image = apply_ok(&p, Action::SetBackgroundImage { art: art.clone() });
         let stored = with_image.background.image.as_ref().unwrap();
@@ -3502,20 +3723,21 @@ mod tests {
                 id: 1,
                 patch: PartPatch {
                     indicator_style: Some(2.0),
-                    indicator_ticks: Some(true),
-                    indicator_minmax: Some(true),
-                    indicator_steps: Some(40.0),
+                    dial_scale_style: Some(1.0),
+                    dial_scale_labels: Some(true),
+                    dial_scale_steps: Some(40.0),
                     ..Default::default()
                 },
             },
         );
         let k = p5.parts.iter().find(|x| x.id == 1).unwrap();
         assert_eq!(k.indicator_style, 2);
-        assert!(k.indicator_ticks && k.indicator_minmax);
-        assert_eq!(k.indicator_steps, 20);
+        assert_eq!(k.dial_scale_style, 1);
+        assert!(k.dial_scale_labels);
+        assert_eq!(k.dial_scale_steps, 20);
         let spec5 = crate::cycles::spec_json(&p5);
         assert_eq!(spec5["parts"][0]["indicator_style"], 2);
-        assert_eq!(spec5["parts"][0]["indicator_minmax"], true);
+        assert_eq!(spec5["parts"][0]["scale_geometry"]["labels"][0]["text"], "MIN");
 
         let req = crate::preview::RenderRequest {
             project: p5.clone(),

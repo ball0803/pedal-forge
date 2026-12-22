@@ -478,6 +478,302 @@ export function IconSliders(props: IconProps) {
   );
 }
 
+/* View, tools and inspector ----------------------------------------------- */
+
+export function IconFit(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4 9V5.4A1.4 1.4 0 0 1 5.4 4H9" />
+      <path d="M15 4h3.6A1.4 1.4 0 0 1 20 5.4V9" />
+      <path d="M20 15v3.6a1.4 1.4 0 0 1-1.4 1.4H15" />
+      <path d="M9 20H5.4A1.4 1.4 0 0 1 4 18.6V15" />
+      <rect x="8" y="8" width="8" height="8" rx="1.2" />
+    </IconBase>
+  );
+}
+
+export function IconGrid(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3.6" y="3.6" width="16.8" height="16.8" rx="2" />
+      <path d="M9.2 3.6v16.8" />
+      <path d="M14.8 3.6v16.8" />
+      <path d="M3.6 9.2h16.8" />
+      <path d="M3.6 14.8h16.8" />
+    </IconBase>
+  );
+}
+
+export function IconMagnet(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M5.4 4.4v8.6a6.6 6.6 0 0 0 13.2 0V4.4" />
+      <path d="M8.4 4.4v8.6a3.6 3.6 0 0 0 7.2 0V4.4" />
+      <path d="M5.4 4.4h3" />
+      <path d="M15.6 4.4h3" />
+    </IconBase>
+  );
+}
+
+export function IconOrtho(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3.8" y="8.4" width="11.4" height="11.4" rx="1.4" />
+      <path d="M7.4 8.4V4.2h12v11.8h-4.2" />
+      <path d="M7.4 4.2l4.4 4.2" />
+      <path d="M19.4 4.2l-4.2 4.2" />
+    </IconBase>
+  );
+}
+
+export function IconPerspective(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3.6" y="5.8" width="16.8" height="12.4" rx="1.6" />
+      <path d="M8.2 9.2h7.6v5.6H8.2z" />
+      <path d="M3.6 5.8L8.2 9.2" />
+      <path d="M20.4 5.8l-4.6 3.4" />
+      <path d="M3.6 18.2l4.6-3.4" />
+      <path d="M20.4 18.2l-4.6-3.4" />
+    </IconBase>
+  );
+}
+
+export function IconReset(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4.6 12a7.4 7.4 0 1 0 7.4-7.4 8 8 0 0 0-5.5 2.3L4.6 8.8" />
+      <path d="M4.6 4.6v4.2h4.2" />
+    </IconBase>
+  );
+}
+
+export function IconLayers(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 4.2l8.4 4.4L12 13 3.6 8.6z" />
+      <path d="M4.4 12.2L12 16.2l7.6-4" />
+      <path d="M4.4 15.8L12 19.8l7.6-4" />
+    </IconBase>
+  );
+}
+
+export function IconCrosshair(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="12" r="7.2" />
+      <path d="M12 2.8v4" />
+      <path d="M12 17.2v4" />
+      <path d="M2.8 12h4" />
+      <path d="M17.2 12h4" />
+      <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    </IconBase>
+  );
+}
+
+export function IconMove(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 3.4v17.2" />
+      <path d="M3.4 12h17.2" />
+      <path d="M9.4 6l2.6-2.6L14.6 6" />
+      <path d="M9.4 18l2.6 2.6L14.6 18" />
+      <path d="M6 9.4l-2.6 2.6L6 14.6" />
+      <path d="M18 9.4l2.6 2.6L18 14.6" />
+    </IconBase>
+  );
+}
+
+export function IconRuler(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="2.8" y="8.4" width="18.4" height="7.2" rx="1.6" />
+      <path d="M6.4 8.4v3" />
+      <path d="M9.6 8.4v4.4" />
+      <path d="M12.8 8.4v3" />
+      <path d="M16 8.4v4.4" />
+      <path d="M19.2 8.4v3" />
+    </IconBase>
+  );
+}
+
+export function IconPalette(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 3.6a8.4 8.4 0 0 0 0 16.8c1.3 0 1.9-.9 1.9-1.8 0-1.2-.9-1.7-.9-2.7 0-1 .7-1.7 1.8-1.7h1.8a3.8 3.8 0 0 0 3.8-3.8c0-3.6-3.6-6.8-8.4-6.8z" />
+      <circle cx="7.8" cy="11.2" r="1" fill="currentColor" stroke="none" />
+      <circle cx="10.2" cy="7.8" r="1" fill="currentColor" stroke="none" />
+      <circle cx="14.2" cy="7.6" r="1" fill="currentColor" stroke="none" />
+    </IconBase>
+  );
+}
+
+export function IconType(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4.4 18.2L8 6.4h1.2l3.6 11.8" />
+      <path d="M5.8 14.2h5.6" />
+      <circle cx="16.6" cy="14" r="3" />
+      <path d="M19.6 11v6.8" />
+    </IconBase>
+  );
+}
+
+export function IconDroplet(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 3.2c3.1 3.5 6.2 6.6 6.2 10.4a6.2 6.2 0 0 1-12.4 0C5.8 9.8 8.9 6.7 12 3.2z" />
+    </IconBase>
+  );
+}
+
+export function IconHorizon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M3.6 17.8h16.8" />
+      <path d="M5.2 17.8l2.6-7h8.4l2.6 7" />
+      <path d="M12 10.8v7" />
+      <path d="M8.4 14.2h7.2" />
+    </IconBase>
+  );
+}
+
+export function IconPencil(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4.4 19.6l1-4.4L16.2 4.4a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L8.8 18.6z" />
+      <path d="M14.6 6l3.4 3.4" />
+    </IconBase>
+  );
+}
+
+export function IconUpload(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 15.4V4.6" />
+      <path d="M8.4 8.2L12 4.6l3.6 3.6" />
+      <path d="M4.4 15.2v2.6a1.8 1.8 0 0 0 1.8 1.8h11.6a1.8 1.8 0 0 0 1.8-1.8v-2.6" />
+    </IconBase>
+  );
+}
+
+export function IconClipboard(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="5.2" y="5.4" width="13.6" height="14.8" rx="2" />
+      <path d="M8.8 5.4V4.4a1.2 1.2 0 0 1 1.2-1.2h4a1.2 1.2 0 0 1 1.2 1.2v1" />
+      <path d="M8.8 10.4h6.4" />
+      <path d="M8.8 14h5" />
+    </IconBase>
+  );
+}
+
+export function IconFilePlus(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M6.4 3.6h7.2l4 4v12.8H6.4z" />
+      <path d="M13.6 3.6v4h4" />
+      <path d="M12 11.6v4.8" />
+      <path d="M9.6 14h4.8" />
+    </IconBase>
+  );
+}
+
+export function IconFolderOpen(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M3.4 7.6a2 2 0 0 1 2-2h3.9l2.1 2.3h7.2a2 2 0 0 1 2 2v1.2" />
+      <path d="M4.6 11.1h16.8l-1.6 7.4a1.8 1.8 0 0 1-1.8 1.4H6.1a1.8 1.8 0 0 1-1.8-1.8z" />
+    </IconBase>
+  );
+}
+
+export function IconGroup(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3.8" y="3.8" width="16.4" height="16.4" rx="2.2" strokeDasharray="3 2.6" />
+      <rect x="7.2" y="7.2" width="5" height="5" rx="1" />
+      <rect x="11.8" y="11.8" width="5" height="5" rx="1" />
+    </IconBase>
+  );
+}
+
+export function IconUngroup(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="4" y="4" width="6.2" height="6.2" rx="1.2" />
+      <rect x="13.8" y="13.8" width="6.2" height="6.2" rx="1.2" />
+      <path d="M13.8 4.8h4.2a1.5 1.5 0 0 1 1.5 1.5v4.2" strokeDasharray="2.4 2.4" />
+      <path d="M10.2 19.2H6a1.5 1.5 0 0 1-1.5-1.5v-4.2" strokeDasharray="2.4 2.4" />
+    </IconBase>
+  );
+}
+
+export function IconSolid(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="4.6" y="4.6" width="14.8" height="14.8" rx="2.6" fill="currentColor" fillOpacity="0.88" />
+    </IconBase>
+  );
+}
+
+export function IconLinear(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="4.4" y="4.4" width="15.2" height="15.2" rx="2.4" />
+      <path d="M7.4 16.6L16.6 7.4" />
+      <path d="M5.2 13.2L12.2 6.2" opacity="0.55" />
+      <path d="M10.4 18.4L17.4 11.4" opacity="0.55" />
+    </IconBase>
+  );
+}
+
+export function IconRadial(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="12" r="7.8" />
+      <circle cx="12" cy="12" r="4.8" opacity="0.6" />
+      <circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none" />
+    </IconBase>
+  );
+}
+
+export function IconSun(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.8v2.2" />
+      <path d="M12 19v2.2" />
+      <path d="M2.8 12H5" />
+      <path d="M19 12h2.2" />
+      <path d="M5.5 5.5l1.6 1.6" />
+      <path d="M16.9 16.9l1.6 1.6" />
+      <path d="M18.5 5.5l-1.6 1.6" />
+      <path d="M7.1 16.9l-1.6 1.6" />
+    </IconBase>
+  );
+}
+
+export function IconSpot(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3.8" y="8.8" width="6.4" height="6.4" rx="1.6" />
+      <path d="M10.2 9.8L20.2 6.2v11.6l-10-3.6z" />
+    </IconBase>
+  );
+}
+
+export function IconArea(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="4.4" y="4.4" width="15.2" height="8.6" rx="1.8" />
+      <path d="M7.6 15.6v2.6" />
+      <path d="M12 15.6v3.8" />
+      <path d="M16.4 15.6v2.6" />
+    </IconBase>
+  );
+}
+
 /* Brand ------------------------------------------------------------------- */
 
 /** The Pedal Forge mark: a brass plate carrying a single dark knob. */

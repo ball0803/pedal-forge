@@ -41,7 +41,15 @@ import {
   type Point,
 } from "@/lib/color";
 import type { Rgb } from "@/lib/types";
-import { IconX } from "./icons";
+import {
+  IconDroplet,
+  IconLinear,
+  IconMinus,
+  IconRadial,
+  IconSolid,
+  IconTrash,
+  IconX,
+} from "./icons";
 
 /** Geometry of the wheel in CSS pixels; mirrors the custom properties in global.css. */
 export const HUE_WHEEL_GEOMETRY = {
@@ -62,6 +70,17 @@ const PAINT_MODES: readonly { value: PaintMode; label: string }[] = [
   { value: "linear", label: "Linear" },
   { value: "radial", label: "Radial" },
 ];
+
+function PaintModeIcon({ mode }: { mode: PaintMode }) {
+  switch (mode) {
+    case "solid":
+      return <IconSolid size={13} />;
+    case "linear":
+      return <IconLinear size={13} />;
+    case "radial":
+      return <IconRadial size={13} />;
+  }
+}
 
 interface GradientStop extends GradientColorStop {
   id: string;
@@ -1048,7 +1067,10 @@ export function ColorPicker({
     >
       <header className="cp-head">
         <div className="cp-head-text">
-          <h2 className="cp-title">Colours</h2>
+          <h2 className="cp-title">
+            <IconDroplet size={14} />
+            <span>Colours</span>
+          </h2>
           {label.trim().toLowerCase() !== "colour" && (
             <span className="cp-subtitle">{label}</span>
           )}
@@ -1098,6 +1120,9 @@ export function ColorPicker({
                   aria-pressed={active}
                   onClick={() => changeMode(option.value)}
                 >
+                  <span className="segmented-icon" aria-hidden="true">
+                    <PaintModeIcon mode={option.value} />
+                  </span>
                   <span className="segmented-text">{option.label}</span>
                 </button>
               );
@@ -1282,7 +1307,8 @@ export function ColorPicker({
               disabled={sortedStops.length <= 2}
               onClick={() => removeStop()}
             >
-              Remove stop
+              <IconMinus size={11} />
+              <span>Remove stop</span>
             </button>
           </div>
           <div className="cp-preset-row" role="group" aria-label="Gradient presets">
@@ -1321,7 +1347,8 @@ export function ColorPicker({
               writeRecentColors([]);
             }}
           >
-            Clear
+            <IconTrash size={11} />
+            <span>Clear</span>
           </button>
         </div>
         <div className="cp-swatch-grid cp-history-grid" role="group" aria-label="Colour history">

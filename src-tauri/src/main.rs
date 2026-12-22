@@ -45,9 +45,9 @@ fn demo_project(args: &[String]) -> Project {
                 project,
                 id,
                 pedal_forge_lib::actions::PartPatch {
-                    indicator_ticks: Some(true),
-                    indicator_minmax: Some(true),
-                    indicator_steps: Some(10.0),
+                    dial_scale_style: Some(1.0),
+                    dial_scale_labels: Some(true),
+                    dial_scale_steps: Some(10.0),
                     ..Default::default()
                 },
             );

@@ -11,6 +11,7 @@ pub mod layers;
 pub mod model;
 pub mod preview;
 pub mod raster;
+pub mod scales;
 pub mod settings;
 pub mod symbols;
 pub mod templates;
@@ -458,6 +459,17 @@ fn artwork_data_url(file: String) -> Result<String, String> {
     art::data_url(&file)
 }
 
+/// Renders the unfolded enclosure box net and writes it as a PNG base image.
+#[tauri::command]
+fn write_wrap_template(path: String, w: f32, d: f32, h: f32) -> Result<(), String> {
+    let mut target = PathBuf::from(&path);
+    if target.extension().is_none() {
+        target.set_extension("png");
+    }
+    let bytes = art::wrap_template_png(w, d, h)?;
+    settings::write_atomic(&target, &bytes)
+}
+
 /// Validates and imports a user-chosen font into the managed fonts folder.
 #[tauri::command]
 fn import_font(path: String) -> Result<font::FontInfo, String> {
@@ -556,6 +568,42 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
         if part.indicator_style > 3 {
             part.indicator_style = 0;
         }
+        // Migrate the old standalone knob tick / MIN-MAX flags to a dial scale.
+        if part.dial_scale_style == 0 && (part.indicator_ticks || part.indicator_minmax) {
+            part.dial_scale_style = 1;
+            part.dial_scale_steps = part.indicator_steps.clamp(2, 20);
+            part.dial_scale_labels = part.indicator_minmax;
+        }
+        part.indicator_ticks = false;
+        part.indicator_minmax = false;
+        ensure_finite(part.dial_scale_size, &format!("{what}.dial_scale_size"))?;
+        ensure_finite(part.fader_scale_size, &format!("{what}.fader_scale_size"))?;
+        if let Some(color) = part.dial_scale_color {
+            ensure_rgb(color, &format!("{what}.dial_scale_color"))?;
+        }
+        if let Some(color) = part.fader_scale_color {
+            ensure_rgb(color, &format!("{what}.fader_scale_color"))?;
+        }
+        if part.dial_scale_style > crate::scales::MAX_DIAL_SCALE_STYLE {
+            part.dial_scale_style = 0;
+        }
+        part.dial_scale_steps = part
+            .dial_scale_steps
+            .clamp(crate::scales::SCALE_STEPS_MIN, crate::scales::SCALE_STEPS_MAX);
+        part.dial_scale_size = part.dial_scale_size.clamp(
+            crate::scales::SCALE_SIZE_MIN,
+            crate::scales::SCALE_SIZE_MAX,
+        );
+        if part.fader_scale_style > crate::scales::MAX_FADER_SCALE_STYLE {
+            part.fader_scale_style = 0;
+        }
+        part.fader_scale_steps = part
+            .fader_scale_steps
+            .clamp(crate::scales::SCALE_STEPS_MIN, crate::scales::SCALE_STEPS_MAX);
+        part.fader_scale_size = part.fader_scale_size.clamp(
+            crate::scales::SCALE_SIZE_MIN,
+            crate::scales::SCALE_SIZE_MAX,
+        );
         part.indicator_steps = part.indicator_steps.clamp(2, 20);
         ensure_rgb(part.color, &format!("{what}.color"))?;
         ensure_rgb(part.aux_color, &format!("{what}.aux_color"))?;
@@ -655,6 +703,7 @@ pub fn run(startup_view3d: bool) {
             read_project,
             import_artwork,
             artwork_data_url,
+            write_wrap_template,
             import_font,
             font_data_url,
         ])

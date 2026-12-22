@@ -94,6 +94,33 @@ export const INDICATOR_STYLE_OPTIONS: readonly {
   { value: 3, label: "Forge · arrow" },
 ];
 
+export const DIAL_SCALE_OPTIONS: readonly {
+  value: number;
+  label: string;
+}[] = [
+  { value: 0, label: "None" },
+  { value: 1, label: "Classic · ticks + MIN/MAX" },
+  { value: 2, label: "Numbered · 0–N ring" },
+  { value: 3, label: "Dots · MIN/MAX ring" },
+  { value: 4, label: "Full circle · numbered" },
+  { value: 5, label: "Double ring · spokes" },
+  { value: 6, label: "Block ring" },
+  { value: 7, label: "Rim ring · inner ticks" },
+  { value: 8, label: "Top arc · MIN/MAX" },
+];
+
+export const FADER_SCALE_OPTIONS: readonly {
+  value: number;
+  label: string;
+}[] = [
+  { value: 0, label: "None" },
+  { value: 1, label: "Right ticks" },
+  { value: 2, label: "Both sides" },
+  { value: 3, label: "Dual labels" },
+  { value: 4, label: "Detent band" },
+  { value: 5, label: "Ruler · rails" },
+];
+
 /** Grayhill 947705-017 has a fixed triangle pointer bump on the model. */
 export const GRAYHILL_COMPONENT = "grayhill-947705-017";
 export const GRAYHILL_INDICATOR_STYLE_OPTIONS: readonly {
@@ -333,8 +360,21 @@ export const LABEL_FONT_CUSTOM = "Custom";
 /* Inspector text --------------------------------------------------------- */
 
 export const SECTION_PLACEMENT = "Placement";
-export const SECTION_GEOMETRY = "Geometry";
-export const SECTION_APPEARANCE = "Appearance";
+export const SECTION_POSITION = "Position";
+export const SECTION_ROTATION = "Rotation";
+export const SECTION_MODEL = "Model";
+export const SECTION_SIZE = "Size";
+export const SECTION_BODY = "Body";
+export const SECTION_POINTER = "Pointer";
+export const SECTION_INDICATOR = "Indicator";
+export const SECTION_DIAL_SCALE = "Dial scale";
+export const SECTION_FADER_SCALE = "Fader scale";
+export const SECTION_CAP = "Cap";
+export const SECTION_RING = "Ring";
+export const SECTION_FINISH = "Finish";
+export const SECTION_COLOUR = "Colour";
+export const SECTION_IMAGE = "Image";
+export const SECTION_STATE = "State";
 export const SECTION_TYPE = "Type";
 export const SECTION_TYPOGRAPHY = "Typography";
 export const SECTION_TEXT = "Text";
@@ -368,21 +408,36 @@ export const INSPECTOR_EXPORT_DESKTOP_ONLY =
 export const WRAP_TITLE = "Wrap";
 export const WRAP_EMPTY_META = "No artwork";
 export const WRAP_EMPTY_TEXT =
-  "Import any PNG to wrap it onto the UV-mapped enclosure.";
+  "Import any PNG, or drag one across the dashed box net to set what wraps where.";
 export const WRAP_IMPORT = "Import PNG…";
 export const WRAP_IMPORTING = "Importing…";
 export const WRAP_REPLACE = "Replace";
 export const WRAP_REMOVE = "Remove";
 export const WRAP_HINT =
-  "The image is fitted to the lid and edge pixels bleed down the walls. Preview and Cycles export share the same UVs.";
+  "The dashed net is the unfolded enclosure: the lid sits in the middle and the four walls fold out around it. Preview and Cycles export share the same UVs.";
 export const WRAP_MISSING = "Artwork file missing";
 export const WRAP_FIT_LABEL = "Fit";
 export const WRAP_ROTATION_LABEL = "Rotation";
 export const WRAP_SIDES_LABEL = "Wrap sides";
 export const WRAP_SIDES_HINT =
-  "Bleed the pixel colour at the edge of the face down the enclosure walls.";
+  "Let the unfolded wall flaps carry the artwork too; turn off to wrap only the lid.";
 export const WRAP_ACTIVE_HINT =
-  "Any PNG works — transparent pixels let the enclosure material show through.";
+  "Drag the image to line it up inside the dashed net; scroll or use Image size to resize it. Any PNG works — transparent pixels let the enclosure material show through.";
+export const WRAP_EXPORT_BASE = "Export base PNG";
+export const WRAP_EXPORT_BASE_BUSY = "Exporting…";
+export const WRAP_EXPORT_BASE_HINT =
+  "Download a dot-grid template of this enclosure's unfolded net to design an exact wrap.";
+export const WRAP_EXPORT_BASE_SAVED = "Wrap base image exported.";
+export const WRAP_RESET_POSITION = "Reset image";
+export const WRAP_SCALE_LABEL = "Image size";
+export const WRAP_DRAG_HINT = "Drag to move · scroll to resize";
+export const WRAP_NET_FACES = {
+  top: "TOP",
+  back: "BACK",
+  front: "FRONT",
+  left: "LEFT",
+  right: "RIGHT",
+} as const;
 export const WRAP_FIT_OPTIONS: readonly { value: ArtFit; label: string }[] = [
   { value: "Cover", label: "Cover · fill face, crop" },
   { value: "Contain", label: "Contain · show whole image" },

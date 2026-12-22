@@ -5,13 +5,19 @@
 //! arrangements, LED/switch placement and jack mounting — rather than copies
 //! of one control row in different colours. Descriptions name common effects
 //! that suit each arrangement.
+//!
+//! Every template ships with a ready-to-edit layer tree: each knob (or slider)
+//! and its faceplate label form a **Part** group, switches and their labels do
+//! the same, status LEDs are grouped with the footswitch (or toggle) they
+//! indicate so both flip together, and the units live inside **Organize**
+//! groups (`Knobs`, `Switches`, `Jacks`, `Labels`). Empty folders such as
+//! `Scene lights` are never created.
 
 use serde::{Deserialize, Serialize};
 
-use crate::layers;
 use crate::model::{
-    brass_color, default_project, hex, Background, Enclosure, EnclosureMaterial, Finish, Label,
-    Part, PartKind, Project, TextAlign, TextTransform, SCHEMA_VERSION,
+    brass_color, default_project, hex, Background, Enclosure, EnclosureMaterial, Finish, GroupKind,
+    Label, LayerGroup, LayerNode, Part, PartKind, Project, TextAlign, TextTransform, SCHEMA_VERSION,
 };
 
 /// CAD hardware models used by the templates instead of the built-in
@@ -54,6 +60,12 @@ pub fn templates() -> Vec<PedalTemplate> {
     ]
 }
 
+struct OpenGroup {
+    name: String,
+    group_type: GroupKind,
+    children: Vec<LayerNode>,
+}
+
 struct Builder {
     name: &'static str,
     enclosure: Enclosure,
@@ -63,7 +75,10 @@ struct Builder {
     label_color: [f32; 3],
     parts: Vec<Part>,
     labels: Vec<Label>,
+    roots: Vec<LayerNode>,
+    open_groups: Vec<OpenGroup>,
     next_id: u64,
+    next_group_id: u64,
 }
 
 impl Builder {
@@ -99,7 +114,10 @@ impl Builder {
             label_color: hex(label),
             parts: Vec::new(),
             labels: Vec::new(),
+            roots: Vec::new(),
+            open_groups: Vec::new(),
             next_id: 1,
+            next_group_id: 1,
         }
     }
 
@@ -107,6 +125,47 @@ impl Builder {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    fn push_node(&mut self, node: LayerNode) {
+        if let Some(group) = self.open_groups.last_mut() {
+            group.children.push(node);
+        } else {
+            self.roots.push(node);
+        }
+    }
+
+    fn begin_group(&mut self, name: &str, group_type: GroupKind) {
+        self.open_groups.push(OpenGroup {
+            name: name.to_string(),
+            group_type,
+            children: Vec::new(),
+        });
+    }
+
+    fn end_group(&mut self) {
+        let Some(group) = self.open_groups.pop() else {
+            return;
+        };
+        if group.children.is_empty() {
+            return;
+        }
+        let id = self.next_group_id;
+        self.next_group_id += 1;
+        let node = layer_group(id, group.group_type, &group.name, group.children);
+        self.push_node(node);
+    }
+
+    fn organize(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
+        self.begin_group(name, GroupKind::Organize);
+        f(self);
+        self.end_group();
+    }
+
+    fn part_group(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
+        self.begin_group(name, GroupKind::Part);
+        f(self);
+        self.end_group();
     }
 
     fn base_part(&mut self, kind: PartKind, name: &str, x: f32, z: f32, size: f32) -> Part {
@@ -139,6 +198,16 @@ impl Builder {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -155,8 +224,10 @@ impl Builder {
         part.component = KNOB_COMPONENT.to_string();
         // Scale the CAD knob model to the requested footprint (clamped 50–200%).
         part.scale = (size / KNOB_COMPONENT_DIAMETER).clamp(0.5, 2.0);
-        part.indicator_style = 2;
+        part.indicator_style = 3;
+        let id = part.id;
         self.parts.push(part);
+        self.push_node(LayerNode::Part { id });
     }
 
     fn toggle(&mut self, name: &str, x: f32, z: f32, on: bool) {
@@ -167,7 +238,9 @@ impl Builder {
         part.aux_color = self.knob_aux;
         part.color_metallic = 0.35;
         part.color_roughness = 0.28;
+        let id = part.id;
         self.parts.push(part);
+        self.push_node(LayerNode::Part { id });
     }
 
     fn led(&mut self, name: &str, x: f32, z: f32, color: u32) {
@@ -176,7 +249,9 @@ impl Builder {
         part.on = true;
         part.color = lit;
         part.aux_color = [lit[0] * 0.35, lit[1] * 0.35, lit[2] * 0.35];
+        let id = part.id;
         self.parts.push(part);
+        self.push_node(LayerNode::Part { id });
     }
 
     fn footswitch(&mut self, name: &str, x: f32, z: f32) {
@@ -184,7 +259,11 @@ impl Builder {
         part.component = FOOTSWITCH_COMPONENT.to_string();
         part.color = self.knob_color;
         part.aux_color = self.knob_aux;
+        // Start in the same active state as the status LED in its Part group.
+        part.on = true;
+        let id = part.id;
         self.parts.push(part);
+        self.push_node(LayerNode::Part { id });
     }
 
     fn jack_at(&mut self, name: &str, mode: i8, x: f32, z: f32) {
@@ -192,7 +271,9 @@ impl Builder {
         part.side = mode;
         part.color = brass_color();
         part.aux_color = [0.02, 0.02, 0.02];
+        let id = part.id;
         self.parts.push(part);
+        self.push_node(LayerNode::Part { id });
     }
 
     /// Input on the left wall, output on the right wall at the same depth.
@@ -200,20 +281,6 @@ impl Builder {
         let hw = self.enclosure.w * 0.5;
         self.jack_at("Input jack", -1, -hw, z);
         self.jack_at("Output jack", 1, hw, z);
-    }
-
-    /// Input on one side wall and output on the other at different depths.
-    fn jacks_side_slanted(&mut self, input_z: f32, output_z: f32) {
-        let hw = self.enclosure.w * 0.5;
-        self.jack_at("Input jack", -1, -hw, input_z);
-        self.jack_at("Output jack", 1, hw, output_z);
-    }
-
-    /// Both jacks on the top wall, left and right of centre.
-    fn jacks_top(&mut self, offset: f32) {
-        let hd = self.enclosure.d * 0.5;
-        self.jack_at("Input jack", -1, -offset, -hd);
-        self.jack_at("Output jack", 1, offset, -hd);
     }
 
     fn slider(&mut self, name: &str, x: f32, z: f32, value: f32) {
@@ -225,7 +292,9 @@ impl Builder {
         part.embed = 2.0;
         part.value = value;
         part.color_roughness = 0.42;
+        let id = part.id;
         self.parts.push(part);
+        self.push_node(LayerNode::Part { id });
     }
 
     fn label(&mut self, text: &str, x: f32, z: f32, size: f32) {
@@ -258,12 +327,15 @@ impl Builder {
             locked: false,
             color_tag: 0,
         });
+        self.push_node(LayerNode::Label { id });
     }
 
-    fn build(self) -> Project {
+    fn build(mut self) -> Project {
+        while !self.open_groups.is_empty() {
+            self.end_group();
+        }
         let next_id = self.next_id;
         let lights = Vec::new();
-        let layers = layers::default_groups(&self.parts, &self.labels, &lights, 1);
         Project {
             schema_version: SCHEMA_VERSION,
             next_id,
@@ -273,8 +345,28 @@ impl Builder {
             parts: self.parts,
             labels: self.labels,
             lights,
-            layers,
+            layers: self.roots,
         }
+    }
+}
+
+fn layer_group(
+    id: u64,
+    group_type: GroupKind,
+    name: &str,
+    children: Vec<LayerNode>,
+) -> LayerNode {
+    LayerNode::Group {
+        group: LayerGroup {
+            id,
+            group_type,
+            name: name.to_string(),
+            collapsed: false,
+            visible: true,
+            locked: false,
+            color_tag: 0,
+            children,
+        },
     }
 }
 
@@ -290,7 +382,8 @@ fn finish_template(id: &str, name: &str, description: &str, builder: Builder) ->
 // Preset indexes match `model::ENCLOSURE_PRESETS`:
 // 0 = 1590B, 1 = 125B, 2 = 1590A, 3 = 1590BB, 4 = 1590B landscape.
 
-/// The default pedal, upgraded to the same CAD hardware models as the layouts.
+/// The default pedal, upgraded to the same CAD hardware models and grouped
+/// layer tree as the layouts.
 fn blank_project() -> Project {
     let mut project = default_project();
     for part in &mut project.parts {
@@ -298,13 +391,136 @@ fn blank_project() -> Project {
             PartKind::Knob => {
                 part.component = KNOB_COMPONENT.to_string();
                 part.scale = (part.size / KNOB_COMPONENT_DIAMETER).clamp(0.5, 2.0);
-                part.indicator_style = 2;
+                part.indicator_style = 3;
             }
             PartKind::Toggle => part.component = TOGGLE_COMPONENT.to_string(),
-            PartKind::Footswitch => part.component = FOOTSWITCH_COMPONENT.to_string(),
+            PartKind::Footswitch => {
+                part.component = FOOTSWITCH_COMPONENT.to_string();
+                part.on = true;
+            }
             _ => {}
         }
     }
+
+    let part_id = |name: &str| {
+        project
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .map(|part| part.id)
+            .unwrap_or_else(|| panic!("blank template is missing part {name}"))
+    };
+    let label_id = |text: &str| {
+        project
+            .labels
+            .iter()
+            .find(|label| label.text == text)
+            .map(|label| label.id)
+            .unwrap_or_else(|| panic!("blank template is missing label {text}"))
+    };
+
+    let drive = part_id("Drive");
+    let tone = part_id("Tone");
+    let level = part_id("Level");
+    let status_led = part_id("Status LED");
+    let mode_toggle = part_id("Mode toggle");
+    let footswitch = part_id("Footswitch");
+    let input_jack = part_id("Input jack");
+    let output_jack = part_id("Output jack");
+    let drive_label = label_id("DRIVE");
+    let tone_label = label_id("TONE");
+    let level_label = label_id("LEVEL");
+    let status_label = label_id("STATUS");
+    let mode_label = label_id("MODE");
+    let title_label = label_id("VELVET DRIVE");
+
+    project.layers = vec![
+        layer_group(
+            1,
+            GroupKind::Organize,
+            "Knobs",
+            vec![
+                layer_group(
+                    2,
+                    GroupKind::Part,
+                    "Drive",
+                    vec![
+                        LayerNode::Part { id: drive },
+                        LayerNode::Label { id: drive_label },
+                    ],
+                ),
+                layer_group(
+                    3,
+                    GroupKind::Part,
+                    "Tone",
+                    vec![
+                        LayerNode::Part { id: tone },
+                        LayerNode::Label { id: tone_label },
+                    ],
+                ),
+                layer_group(
+                    4,
+                    GroupKind::Part,
+                    "Level",
+                    vec![
+                        LayerNode::Part { id: level },
+                        LayerNode::Label { id: level_label },
+                    ],
+                ),
+            ],
+        ),
+        layer_group(
+            5,
+            GroupKind::Organize,
+            "Switches",
+            vec![
+                layer_group(
+                    6,
+                    GroupKind::Part,
+                    "Footswitch + status LED",
+                    vec![
+                        LayerNode::Part { id: footswitch },
+                        LayerNode::Part { id: status_led },
+                        LayerNode::Label { id: status_label },
+                    ],
+                ),
+                layer_group(
+                    7,
+                    GroupKind::Part,
+                    "Mode switch",
+                    vec![
+                        LayerNode::Part { id: mode_toggle },
+                        LayerNode::Label { id: mode_label },
+                    ],
+                ),
+            ],
+        ),
+        layer_group(
+            8,
+            GroupKind::Organize,
+            "Jacks",
+            vec![
+                layer_group(
+                    9,
+                    GroupKind::Part,
+                    "Input jack",
+                    vec![LayerNode::Part { id: input_jack }],
+                ),
+                layer_group(
+                    10,
+                    GroupKind::Part,
+                    "Output jack",
+                    vec![LayerNode::Part { id: output_jack }],
+                ),
+            ],
+        ),
+        layer_group(
+            11,
+            GroupKind::Organize,
+            "Labels",
+            vec![LayerNode::Label { id: title_label }],
+        ),
+    ];
     project
 }
 
@@ -320,13 +536,31 @@ fn mini_1_knob() -> PedalTemplate {
         0x202227,
         0xf8f1e3,
     );
-    b.knob("Level", 0.0, -21.0, 18.0, 0, 0.62);
-    b.led("Status LED", 0.0, 1.0, 0x5ee08a);
-    b.footswitch("Footswitch", 0.0, 27.0);
-    b.jacks_side_straight(8.0);
-    b.label_font("BOOST", 0.0, -39.0, 2.8, 11);
-    b.label("LEVEL", 0.0, -8.0, 1.5);
-    b.label("STATUS", 0.0, 8.5, 1.4);
+    b.organize("Knobs", |b| {
+        b.part_group("Level", |b| {
+            b.knob("Level", 0.0, -21.0, 18.0, 0, 0.62);
+            b.label("LEVEL", 0.0, -8.0, 1.5);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 27.0);
+            b.led("Status LED", 0.0, 1.0, 0x5ee08a);
+            b.label("STATUS", 0.0, 8.5, 1.4);
+        });
+    });
+    b.organize("Jacks", |b| {
+        let hw = b.enclosure.w * 0.5;
+        b.part_group("Input jack", |b| {
+            b.jack_at("Input jack", -1, -hw, 8.0);
+        });
+        b.part_group("Output jack", |b| {
+            b.jack_at("Output jack", 1, hw, 8.0);
+        });
+    });
+    b.organize("Labels", |b| {
+        b.label_font("BOOST", 0.0, -39.0, 2.8, 11);
+    });
     finish_template(
         "mini-1-knob",
         "Mini 1-Knob",
@@ -347,17 +581,37 @@ fn vertical_2_knob() -> PedalTemplate {
         0xe9e1cf,
         0xf3eee2,
     );
-    b.knob("Level", 0.0, -40.0, 15.0, 0, 0.62);
-    b.knob("Fuzz", 0.0, -16.0, 19.0, 1, 0.7);
-    b.led("Status LED", 0.0, 2.0, 0xff3b2f);
-    b.footswitch("Footswitch", 0.0, 36.0);
-    b.jacks_side_slanted(-14.0, 16.0);
-    b.label_font("FUZZ", 0.0, -55.0, 3.0, 1);
-    b.label("LEVEL", 0.0, -50.0, 1.7);
-    b.label("FUZZ", 0.0, -29.0, 1.8);
-    b.label("STATUS", 0.0, 9.5, 1.5);
-    b.label("IN", -27.0, -14.0, 1.3);
-    b.label("OUT", 27.0, 16.0, 1.3);
+    b.organize("Knobs", |b| {
+        b.part_group("Level", |b| {
+            b.knob("Level", 0.0, -40.0, 15.0, 0, 0.62);
+            b.label("LEVEL", 0.0, -50.0, 1.7);
+        });
+        b.part_group("Fuzz", |b| {
+            b.knob("Fuzz", 0.0, -16.0, 19.0, 1, 0.7);
+            b.label("FUZZ", 0.0, -29.0, 1.8);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 36.0);
+            b.led("Status LED", 0.0, 2.0, 0xff3b2f);
+            b.label("STATUS", 0.0, 9.5, 1.5);
+        });
+    });
+    b.organize("Jacks", |b| {
+        let hw = b.enclosure.w * 0.5;
+        b.part_group("Input jack", |b| {
+            b.jack_at("Input jack", -1, -hw, -14.0);
+            b.label("IN", -27.0, -14.0, 1.3);
+        });
+        b.part_group("Output jack", |b| {
+            b.jack_at("Output jack", 1, hw, 16.0);
+            b.label("OUT", 27.0, 16.0, 1.3);
+        });
+    });
+    b.organize("Labels", |b| {
+        b.label_font("FUZZ", 0.0, -55.0, 3.0, 1);
+    });
     finish_template(
         "vertical-2-knob",
         "Vertical 2-Knob",
@@ -379,19 +633,37 @@ fn triangle_3_knob() -> PedalTemplate {
         0x202227,
         0xfaf4e5,
     );
-    b.knob("Volume", -15.0, -37.0, 16.0, 0, 0.6);
-    b.knob("Tone", 15.0, -37.0, 16.0, 1, 0.5);
-    b.knob("Gain", 0.0, -10.0, 16.0, 0, 0.58);
-    b.led("Status LED", 0.0, -37.0, 0xffd166);
-    b.toggle("Mode", -20.0, -10.0, true);
-    b.footswitch("Footswitch", 0.0, 34.0);
-    b.jacks_side_straight(8.0);
-    b.label_font("DRIVE", 0.0, -53.0, 3.0, 0);
-    b.label("VOLUME", -15.0, -25.0, 1.6);
-    b.label("TONE", 15.0, -25.0, 1.6);
-    b.label("STATUS", 0.0, -25.0, 1.3);
-    b.label("GAIN", 0.0, 1.5, 1.8);
-    b.label("MODE", -20.0, 1.5, 1.4);
+    b.organize("Knobs", |b| {
+        b.part_group("Volume", |b| {
+            b.knob("Volume", -15.0, -37.0, 16.0, 0, 0.6);
+            b.label("VOLUME", -15.0, -25.0, 1.6);
+        });
+        b.part_group("Tone", |b| {
+            b.knob("Tone", 15.0, -37.0, 16.0, 1, 0.5);
+            b.label("TONE", 15.0, -25.0, 1.6);
+        });
+        b.part_group("Gain", |b| {
+            b.knob("Gain", 0.0, -10.0, 16.0, 0, 0.58);
+            b.label("GAIN", 0.0, 1.5, 1.8);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 34.0);
+            b.led("Status LED", 0.0, -37.0, 0xffd166);
+            b.label("STATUS", 0.0, -25.0, 1.3);
+        });
+        b.part_group("Mode switch", |b| {
+            b.toggle("Mode", -20.0, -10.0, true);
+            b.label("MODE", -20.0, 1.5, 1.4);
+        });
+    });
+    b.organize("Jacks", |b| {
+        b.jacks_side_straight(8.0);
+    });
+    b.organize("Labels", |b| {
+        b.label_font("DRIVE", 0.0, -53.0, 3.0, 0);
+    });
     finish_template(
         "triangle-3-knob",
         "Triangle 3-Knob",
@@ -412,21 +684,45 @@ fn top_jack_3_knob() -> PedalTemplate {
         0xe7dfcc,
         0xf2ecdc,
     );
-    b.jacks_top(10.0);
-    b.knob("Attack", -19.0, -32.0, 15.0, 0, 0.4);
-    b.knob("Level", 0.0, -32.0, 15.0, 1, 0.62);
-    b.knob("Release", 19.0, -32.0, 15.0, 0, 0.5);
-    b.led("Status LED", -19.0, -8.0, 0x5ee08a);
-    b.toggle("Mode", 19.0, -8.0, true);
-    b.footswitch("Footswitch", 0.0, 38.0);
-    b.label_font("COMP", 0.0, -47.0, 3.2, 11);
-    b.label("IN", -10.0, -54.8, 1.4);
-    b.label("OUT", 10.0, -54.8, 1.4);
-    b.label("ATTACK", -19.0, -21.0, 1.5);
-    b.label("LEVEL", 0.0, -21.0, 1.5);
-    b.label("RELEASE", 19.0, -21.0, 1.5);
-    b.label("STATUS", -19.0, 3.0, 1.4);
-    b.label("MODE", 19.0, 3.0, 1.4);
+    b.organize("Knobs", |b| {
+        b.part_group("Attack", |b| {
+            b.knob("Attack", -19.0, -32.0, 15.0, 0, 0.4);
+            b.label("ATTACK", -19.0, -21.0, 1.5);
+        });
+        b.part_group("Level", |b| {
+            b.knob("Level", 0.0, -32.0, 15.0, 1, 0.62);
+            b.label("LEVEL", 0.0, -21.0, 1.5);
+        });
+        b.part_group("Release", |b| {
+            b.knob("Release", 19.0, -32.0, 15.0, 0, 0.5);
+            b.label("RELEASE", 19.0, -21.0, 1.5);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 38.0);
+            b.led("Status LED", -19.0, -8.0, 0x5ee08a);
+            b.label("STATUS", -19.0, 3.0, 1.4);
+        });
+        b.part_group("Mode switch", |b| {
+            b.toggle("Mode", 19.0, -8.0, true);
+            b.label("MODE", 19.0, 3.0, 1.4);
+        });
+    });
+    b.organize("Jacks", |b| {
+        let hd = b.enclosure.d * 0.5;
+        b.part_group("Input jack", |b| {
+            b.jack_at("Input jack", -1, -10.0, -hd);
+            b.label("IN", -10.0, -54.8, 1.4);
+        });
+        b.part_group("Output jack", |b| {
+            b.jack_at("Output jack", 1, 10.0, -hd);
+            b.label("OUT", 10.0, -54.8, 1.4);
+        });
+    });
+    b.organize("Labels", |b| {
+        b.label_font("COMP", 0.0, -47.0, 3.2, 11);
+    });
     finish_template(
         "top-jack-3-knob",
         "Top-Jack 3-Knob",
@@ -448,23 +744,49 @@ fn grid_5_knob() -> PedalTemplate {
         0xe8e2d4,
         0xf2ede2,
     );
-    b.knob("Volume", -15.5, -41.0, 13.0, 0, 0.55);
-    b.knob("Treble", 15.5, -41.0, 13.0, 1, 0.5);
-    b.knob("Gain", -15.5, -20.0, 13.0, 0, 0.58);
-    b.knob("Mid", 15.5, -20.0, 13.0, 1, 0.52);
-    b.led("Status LED", -15.5, 1.0, 0x4fc3ff);
-    b.knob("Bass", 15.5, 1.0, 13.0, 0, 0.5);
-    b.footswitch("Footswitch", 0.0, 36.0);
-    b.jacks_side_slanted(-14.0, 16.0);
-    b.label_font("PREAMP", 0.0, -55.0, 2.8, 0);
-    b.label("VOL", -15.5, -31.0, 1.4);
-    b.label("TRE", 15.5, -31.0, 1.4);
-    b.label("GAIN", -15.5, -10.0, 1.4);
-    b.label("MID", 15.5, -10.0, 1.4);
-    b.label("LED", -15.5, 11.0, 1.3);
-    b.label("BASS", 15.5, 11.0, 1.4);
-    b.label("IN", -27.0, -14.0, 1.2);
-    b.label("OUT", 27.0, 16.0, 1.2);
+    b.organize("Knobs", |b| {
+        b.part_group("Volume", |b| {
+            b.knob("Volume", -15.5, -41.0, 13.0, 0, 0.55);
+            b.label("VOL", -15.5, -31.0, 1.4);
+        });
+        b.part_group("Treble", |b| {
+            b.knob("Treble", 15.5, -41.0, 13.0, 1, 0.5);
+            b.label("TRE", 15.5, -31.0, 1.4);
+        });
+        b.part_group("Gain", |b| {
+            b.knob("Gain", -15.5, -20.0, 13.0, 0, 0.58);
+            b.label("GAIN", -15.5, -10.0, 1.4);
+        });
+        b.part_group("Mid", |b| {
+            b.knob("Mid", 15.5, -20.0, 13.0, 1, 0.52);
+            b.label("MID", 15.5, -10.0, 1.4);
+        });
+        b.part_group("Bass", |b| {
+            b.knob("Bass", 15.5, 1.0, 13.0, 0, 0.5);
+            b.label("BASS", 15.5, 11.0, 1.4);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 36.0);
+            b.led("Status LED", -15.5, 1.0, 0x4fc3ff);
+            b.label("LED", -15.5, 11.0, 1.3);
+        });
+    });
+    b.organize("Jacks", |b| {
+        let hw = b.enclosure.w * 0.5;
+        b.part_group("Input jack", |b| {
+            b.jack_at("Input jack", -1, -hw, -14.0);
+            b.label("IN", -27.0, -14.0, 1.2);
+        });
+        b.part_group("Output jack", |b| {
+            b.jack_at("Output jack", 1, hw, 16.0);
+            b.label("OUT", 27.0, 16.0, 1.2);
+        });
+    });
+    b.organize("Labels", |b| {
+        b.label_font("PREAMP", 0.0, -55.0, 2.8, 0);
+    });
     finish_template(
         "grid-5-knob-2x3",
         "5-Knob 2×3 Grid",
@@ -486,20 +808,40 @@ fn grid_4_knob() -> PedalTemplate {
         0x1f2226,
         0xf5eedf,
     );
-    b.knob("Rate", -14.0, -34.0, 15.0, 0, 0.42);
-    b.knob("Depth", 14.0, -34.0, 15.0, 1, 0.55);
-    b.knob("Feedback", -14.0, -10.0, 15.0, 1, 0.35);
-    b.knob("Mix", 14.0, -10.0, 15.0, 0, 0.5);
-    b.led("Status LED", 0.0, -22.0, 0x5ee08a);
-    b.toggle("Mode", 0.0, 1.5, true);
-    b.footswitch("Footswitch", 0.0, 34.0);
-    b.jacks_side_straight(8.0);
-    b.label_font("CHORUS", 0.0, -53.0, 3.0, 0);
-    b.label("RATE", -14.0, -22.0, 1.6);
-    b.label("DEPTH", 14.0, -22.0, 1.6);
-    b.label("FEEDBACK", -14.0, 1.5, 1.6);
-    b.label("MIX", 14.0, 1.5, 1.6);
-    b.label("MODE", 0.0, 11.5, 1.4);
+    b.organize("Knobs", |b| {
+        b.part_group("Rate", |b| {
+            b.knob("Rate", -14.0, -34.0, 15.0, 0, 0.42);
+            b.label("RATE", -14.0, -22.0, 1.6);
+        });
+        b.part_group("Depth", |b| {
+            b.knob("Depth", 14.0, -34.0, 15.0, 1, 0.55);
+            b.label("DEPTH", 14.0, -22.0, 1.6);
+        });
+        b.part_group("Feedback", |b| {
+            b.knob("Feedback", -14.0, -10.0, 15.0, 1, 0.35);
+            b.label("FEEDBACK", -14.0, 1.5, 1.6);
+        });
+        b.part_group("Mix", |b| {
+            b.knob("Mix", 14.0, -10.0, 15.0, 0, 0.5);
+            b.label("MIX", 14.0, 1.5, 1.6);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 34.0);
+            b.led("Status LED", 0.0, -22.0, 0x5ee08a);
+        });
+        b.part_group("Mode switch", |b| {
+            b.toggle("Mode", 0.0, 1.5, true);
+            b.label("MODE", 0.0, 11.5, 1.4);
+        });
+    });
+    b.organize("Jacks", |b| {
+        b.jacks_side_straight(8.0);
+    });
+    b.organize("Labels", |b| {
+        b.label_font("CHORUS", 0.0, -53.0, 3.0, 0);
+    });
     finish_template(
         "grid-4-knob-2x2",
         "4-Knob 2×2 Grid",
@@ -520,23 +862,49 @@ fn top_jack_4_knob() -> PedalTemplate {
         0x1f2226,
         0xf5eedf,
     );
-    b.jacks_top(8.0);
-    b.knob("Time", -21.0, -31.0, 13.0, 0, 0.55);
-    b.knob("Feedback", -7.0, -31.0, 13.0, 1, 0.45);
-    b.knob("Mix", 7.0, -31.0, 13.0, 0, 0.5);
-    b.knob("Tone", 21.0, -31.0, 13.0, 1, 0.52);
-    b.led("Status LED", -19.0, -6.0, 0xff3b2f);
-    b.toggle("Mode", 19.0, -6.0, true);
-    b.footswitch("Footswitch", 0.0, 32.0);
-    b.label_font("DELAY", 0.0, -44.0, 3.0, 0);
-    b.label("IN", -8.0, -50.5, 1.4);
-    b.label("OUT", 8.0, -50.5, 1.4);
-    b.label("TIME", -21.0, -20.0, 1.5);
-    b.label("FEEDBACK", -7.0, -20.0, 1.45);
-    b.label("MIX", 7.0, -20.0, 1.5);
-    b.label("TONE", 21.0, -20.0, 1.5);
-    b.label("STATUS", -19.0, 5.0, 1.4);
-    b.label("MODE", 19.0, 5.0, 1.4);
+    b.organize("Knobs", |b| {
+        b.part_group("Time", |b| {
+            b.knob("Time", -21.0, -31.0, 13.0, 0, 0.55);
+            b.label("TIME", -21.0, -20.0, 1.5);
+        });
+        b.part_group("Feedback", |b| {
+            b.knob("Feedback", -7.0, -31.0, 13.0, 1, 0.45);
+            b.label("FEEDBACK", -7.0, -20.0, 1.45);
+        });
+        b.part_group("Mix", |b| {
+            b.knob("Mix", 7.0, -31.0, 13.0, 0, 0.5);
+            b.label("MIX", 7.0, -20.0, 1.5);
+        });
+        b.part_group("Tone", |b| {
+            b.knob("Tone", 21.0, -31.0, 13.0, 1, 0.52);
+            b.label("TONE", 21.0, -20.0, 1.5);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 32.0);
+            b.led("Status LED", -19.0, -6.0, 0xff3b2f);
+            b.label("STATUS", -19.0, 5.0, 1.4);
+        });
+        b.part_group("Mode switch", |b| {
+            b.toggle("Mode", 19.0, -6.0, true);
+            b.label("MODE", 19.0, 5.0, 1.4);
+        });
+    });
+    b.organize("Jacks", |b| {
+        let hd = b.enclosure.d * 0.5;
+        b.part_group("Input jack", |b| {
+            b.jack_at("Input jack", -1, -8.0, -hd);
+            b.label("IN", -8.0, -50.5, 1.4);
+        });
+        b.part_group("Output jack", |b| {
+            b.jack_at("Output jack", 1, 8.0, -hd);
+            b.label("OUT", 8.0, -50.5, 1.4);
+        });
+    });
+    b.organize("Labels", |b| {
+        b.label_font("DELAY", 0.0, -44.0, 3.0, 0);
+    });
     finish_template(
         "top-jack-4-knob",
         "Top-Jack 4-Knob Row",
@@ -557,23 +925,45 @@ fn row_5_knob() -> PedalTemplate {
         0x1f2226,
         0xe8dcc0,
     );
-    b.knob("Gain", -32.0, -40.0, 15.0, 0, 0.56);
-    b.knob("Bass", -16.0, -40.0, 15.0, 1, 0.5);
-    b.knob("Mid", 0.0, -40.0, 15.0, 0, 0.52);
-    b.knob("Treble", 16.0, -40.0, 15.0, 1, 0.54);
-    b.knob("Level", 32.0, -40.0, 15.0, 0, 0.62);
-    b.led("Status LED", -32.0, -13.0, 0xff3b2f);
-    b.toggle("Voice", 32.0, -13.0, true);
-    b.footswitch("Footswitch", 0.0, 34.0);
-    b.jacks_side_straight(10.0);
-    b.label_font("PREAMP", 0.0, -55.0, 3.4, 0);
-    b.label("GAIN", -32.0, -28.0, 2.0);
-    b.label("BASS", -16.0, -28.0, 2.0);
-    b.label("MID", 0.0, -28.0, 2.0);
-    b.label("TREBLE", 16.0, -28.0, 2.0);
-    b.label("LEVEL", 32.0, -28.0, 2.0);
-    b.label("STATUS", -32.0, -4.5, 1.6);
-    b.label("VOICE", 32.0, -4.5, 1.6);
+    b.organize("Knobs", |b| {
+        b.part_group("Gain", |b| {
+            b.knob("Gain", -32.0, -40.0, 15.0, 0, 0.56);
+            b.label("GAIN", -32.0, -28.0, 2.0);
+        });
+        b.part_group("Bass", |b| {
+            b.knob("Bass", -16.0, -40.0, 15.0, 1, 0.5);
+            b.label("BASS", -16.0, -28.0, 2.0);
+        });
+        b.part_group("Mid", |b| {
+            b.knob("Mid", 0.0, -40.0, 15.0, 0, 0.52);
+            b.label("MID", 0.0, -28.0, 2.0);
+        });
+        b.part_group("Treble", |b| {
+            b.knob("Treble", 16.0, -40.0, 15.0, 1, 0.54);
+            b.label("TREBLE", 16.0, -28.0, 2.0);
+        });
+        b.part_group("Level", |b| {
+            b.knob("Level", 32.0, -40.0, 15.0, 0, 0.62);
+            b.label("LEVEL", 32.0, -28.0, 2.0);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 34.0);
+            b.led("Status LED", -32.0, -13.0, 0xff3b2f);
+            b.label("STATUS", -32.0, -4.5, 1.6);
+        });
+        b.part_group("Voice switch", |b| {
+            b.toggle("Voice", 32.0, -13.0, true);
+            b.label("VOICE", 32.0, -4.5, 1.6);
+        });
+    });
+    b.organize("Jacks", |b| {
+        b.jacks_side_straight(10.0);
+    });
+    b.organize("Labels", |b| {
+        b.label_font("PREAMP", 0.0, -55.0, 3.4, 0);
+    });
     finish_template(
         "row-5-knob",
         "5-Knob Row",
@@ -594,25 +984,55 @@ fn grid_6_knob() -> PedalTemplate {
         0x1f2226,
         0xf5eedf,
     );
-    b.knob("Mix", -20.0, -36.0, 14.0, 0, 0.5);
-    b.knob("Decay", 0.0, -36.0, 14.0, 1, 0.58);
-    b.knob("Tone", 20.0, -36.0, 14.0, 0, 0.52);
-    b.knob("Pre-delay", -20.0, -11.0, 14.0, 1, 0.35);
-    b.knob("Mod", 0.0, -11.0, 14.0, 0, 0.4);
-    b.knob("Level", 20.0, -11.0, 14.0, 1, 0.6);
-    b.led("Status LED", -20.0, 13.0, 0xffb347);
-    b.toggle("Mode", 20.0, 13.0, true);
-    b.footswitch("Footswitch", 0.0, 38.0);
-    b.jacks_side_slanted(-10.0, 16.0);
-    b.label_font("REVERB", 0.0, -55.0, 3.0, 0);
-    b.label("MIX", -20.0, -23.5, 1.5);
-    b.label("DECAY", 0.0, -23.5, 1.5);
-    b.label("TONE", 20.0, -23.5, 1.5);
-    b.label("PRE", -20.0, 1.5, 1.5);
-    b.label("MOD", 0.0, 1.5, 1.5);
-    b.label("LEVEL", 20.0, 1.5, 1.5);
-    b.label("IN", -27.0, -10.0, 1.2);
-    b.label("OUT", 27.0, 16.0, 1.2);
+    b.organize("Knobs", |b| {
+        b.part_group("Mix", |b| {
+            b.knob("Mix", -20.0, -36.0, 14.0, 0, 0.5);
+            b.label("MIX", -20.0, -23.5, 1.5);
+        });
+        b.part_group("Decay", |b| {
+            b.knob("Decay", 0.0, -36.0, 14.0, 1, 0.58);
+            b.label("DECAY", 0.0, -23.5, 1.5);
+        });
+        b.part_group("Tone", |b| {
+            b.knob("Tone", 20.0, -36.0, 14.0, 0, 0.52);
+            b.label("TONE", 20.0, -23.5, 1.5);
+        });
+        b.part_group("Pre-delay", |b| {
+            b.knob("Pre-delay", -20.0, -11.0, 14.0, 1, 0.35);
+            b.label("PRE", -20.0, 1.5, 1.5);
+        });
+        b.part_group("Mod", |b| {
+            b.knob("Mod", 0.0, -11.0, 14.0, 0, 0.4);
+            b.label("MOD", 0.0, 1.5, 1.5);
+        });
+        b.part_group("Level", |b| {
+            b.knob("Level", 20.0, -11.0, 14.0, 1, 0.6);
+            b.label("LEVEL", 20.0, 1.5, 1.5);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 38.0);
+            b.led("Status LED", -20.0, 13.0, 0xffb347);
+        });
+        b.part_group("Mode switch", |b| {
+            b.toggle("Mode", 20.0, 13.0, true);
+        });
+    });
+    b.organize("Jacks", |b| {
+        let hw = b.enclosure.w * 0.5;
+        b.part_group("Input jack", |b| {
+            b.jack_at("Input jack", -1, -hw, -10.0);
+            b.label("IN", -27.0, -10.0, 1.2);
+        });
+        b.part_group("Output jack", |b| {
+            b.jack_at("Output jack", 1, hw, 16.0);
+            b.label("OUT", 27.0, 16.0, 1.2);
+        });
+    });
+    b.organize("Labels", |b| {
+        b.label_font("REVERB", 0.0, -55.0, 3.0, 0);
+    });
     finish_template(
         "grid-6-knob-3x2",
         "6-Knob 3×2 Grid",
@@ -634,22 +1054,34 @@ fn six_band_sliders() -> PedalTemplate {
         0x16181c,
     );
     let bands = [
-        ("100", -36.25),
-        ("200", -21.75),
-        ("400", -7.25),
-        ("800", 7.25),
-        ("1.6K", 21.75),
-        ("3.2K", 36.25),
+        ("100", "100 Hz", -36.25),
+        ("200", "200 Hz", -21.75),
+        ("400", "400 Hz", -7.25),
+        ("800", "800 Hz", 7.25),
+        ("1.6K", "1.6 kHz", 21.75),
+        ("3.2K", "3.2 kHz", 36.25),
     ];
-    for (name, x) in bands {
-        b.slider(name, x, -12.0, 0.5);
-        b.label(name, x, -45.0, 1.8);
-    }
-    b.led("Status LED", -28.0, 20.0, 0x65e08c);
-    b.footswitch("Footswitch", 0.0, 36.0);
-    b.jacks_side_straight(0.0);
-    b.label_font("SIX BAND EQ", 0.0, -54.0, 2.9, 8);
-    b.label("STATUS", -28.0, 27.5, 1.8);
+    b.organize("Sliders", |b| {
+        for (name, group_name, x) in bands {
+            b.part_group(group_name, |b| {
+                b.slider(name, x, -12.0, 0.5);
+                b.label(name, x, -45.0, 1.8);
+            });
+        }
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 36.0);
+            b.led("Status LED", -28.0, 20.0, 0x65e08c);
+            b.label("STATUS", -28.0, 27.5, 1.8);
+        });
+    });
+    b.organize("Jacks", |b| {
+        b.jacks_side_straight(0.0);
+    });
+    b.organize("Labels", |b| {
+        b.label_font("SIX BAND EQ", 0.0, -54.0, 2.9, 8);
+    });
     finish_template(
         "six-band-sliders",
         "6-Band Sliders",
@@ -670,24 +1102,44 @@ fn dual_footswitch() -> PedalTemplate {
         0x1f2226,
         0xf5eedf,
     );
-    b.knob("Time", -30.0, -40.0, 16.0, 0, 0.55);
-    b.knob("Feedback", -10.0, -40.0, 16.0, 1, 0.45);
-    b.knob("Mix", 10.0, -40.0, 16.0, 0, 0.5);
-    b.knob("Tone", 30.0, -40.0, 16.0, 1, 0.52);
-    b.led("Status LED", -30.0, -13.0, 0xff3b2f);
-    b.led("Tempo LED", 30.0, -13.0, 0xffb347);
-    b.footswitch("Bypass footswitch", -22.0, 36.0);
-    b.footswitch("Tap footswitch", 22.0, 36.0);
-    b.jacks_side_straight(8.0);
-    b.label_font("TAP DELAY", 0.0, -55.0, 3.2, 0);
-    b.label("TIME", -30.0, -27.0, 2.0);
-    b.label("FEEDBACK", -10.0, -27.0, 1.95);
-    b.label("MIX", 10.0, -27.0, 2.0);
-    b.label("TONE", 30.0, -27.0, 2.0);
-    b.label("STATUS", -30.0, -4.5, 1.6);
-    b.label("TEMPO", 30.0, -4.5, 1.6);
-    b.label("BYPASS", -22.0, 16.0, 1.6);
-    b.label("TAP", 22.0, 16.0, 1.6);
+    b.organize("Knobs", |b| {
+        b.part_group("Time", |b| {
+            b.knob("Time", -30.0, -40.0, 16.0, 0, 0.55);
+            b.label("TIME", -30.0, -27.0, 2.0);
+        });
+        b.part_group("Feedback", |b| {
+            b.knob("Feedback", -10.0, -40.0, 16.0, 1, 0.45);
+            b.label("FEEDBACK", -10.0, -27.0, 1.95);
+        });
+        b.part_group("Mix", |b| {
+            b.knob("Mix", 10.0, -40.0, 16.0, 0, 0.5);
+            b.label("MIX", 10.0, -27.0, 2.0);
+        });
+        b.part_group("Tone", |b| {
+            b.knob("Tone", 30.0, -40.0, 16.0, 1, 0.52);
+            b.label("TONE", 30.0, -27.0, 2.0);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Bypass switch + status LED", |b| {
+            b.footswitch("Bypass footswitch", -22.0, 36.0);
+            b.led("Status LED", -30.0, -13.0, 0xff3b2f);
+            b.label("STATUS", -30.0, -4.5, 1.6);
+            b.label("BYPASS", -22.0, 16.0, 1.6);
+        });
+        b.part_group("Tap switch + tempo LED", |b| {
+            b.footswitch("Tap footswitch", 22.0, 36.0);
+            b.led("Tempo LED", 30.0, -13.0, 0xffb347);
+            b.label("TEMPO", 30.0, -4.5, 1.6);
+            b.label("TAP", 22.0, 16.0, 1.6);
+        });
+    });
+    b.organize("Jacks", |b| {
+        b.jacks_side_straight(8.0);
+    });
+    b.organize("Labels", |b| {
+        b.label_font("TAP DELAY", 0.0, -55.0, 3.2, 0);
+    });
     finish_template(
         "dual-footswitch",
         "Dual Footswitch",
@@ -709,19 +1161,37 @@ fn vertical_3_knob() -> PedalTemplate {
         0x202227,
         0xf8f1e3,
     );
-    b.knob("Rate", 0.0, -38.0, 16.0, 0, 0.55);
-    b.knob("Depth", 0.0, -16.0, 16.0, 1, 0.48);
-    b.knob("Level", 0.0, 6.0, 16.0, 0, 0.65);
-    b.led("Status LED", -19.0, -16.0, 0xffb347);
-    b.toggle("Mode", 19.0, -16.0, true);
-    b.footswitch("Footswitch", 0.0, 38.0);
-    b.jacks_side_straight(4.0);
-    b.label_font("TREMOLO", 0.0, -55.0, 3.0, 0);
-    b.label("RATE", 0.0, -27.0, 1.3);
-    b.label("DEPTH", 0.0, -5.0, 1.3);
-    b.label("LEVEL", 0.0, 17.0, 1.3);
-    b.label("STATUS", -19.0, -5.0, 1.2);
-    b.label("WAVE", 19.0, -5.0, 1.2);
+    b.organize("Knobs", |b| {
+        b.part_group("Rate", |b| {
+            b.knob("Rate", 0.0, -38.0, 16.0, 0, 0.55);
+            b.label("RATE", 0.0, -27.0, 1.3);
+        });
+        b.part_group("Depth", |b| {
+            b.knob("Depth", 0.0, -16.0, 16.0, 1, 0.48);
+            b.label("DEPTH", 0.0, -5.0, 1.3);
+        });
+        b.part_group("Level", |b| {
+            b.knob("Level", 0.0, 6.0, 16.0, 0, 0.65);
+            b.label("LEVEL", 0.0, 17.0, 1.3);
+        });
+    });
+    b.organize("Switches", |b| {
+        b.part_group("Footswitch + status LED", |b| {
+            b.footswitch("Footswitch", 0.0, 38.0);
+            b.led("Status LED", -19.0, -16.0, 0xffb347);
+            b.label("STATUS", -19.0, -5.0, 1.2);
+        });
+        b.part_group("Wave switch", |b| {
+            b.toggle("Mode", 19.0, -16.0, true);
+            b.label("WAVE", 19.0, -5.0, 1.2);
+        });
+    });
+    b.organize("Jacks", |b| {
+        b.jacks_side_straight(4.0);
+    });
+    b.organize("Labels", |b| {
+        b.label_font("TREMOLO", 0.0, -55.0, 3.0, 0);
+    });
     finish_template(
         "vertical-3-knob",
         "Vertical 3-Knob",
@@ -736,6 +1206,69 @@ mod tests {
 
     use super::*;
     use crate::model::{jack_placement, JackWall};
+
+    fn collect_leaves(nodes: &[LayerNode], parts: &mut Vec<u64>, labels: &mut Vec<u64>, lights: &mut Vec<u64>) {
+        for node in nodes {
+            match node {
+                LayerNode::Group { group } => {
+                    collect_leaves(&group.children, parts, labels, lights);
+                }
+                LayerNode::Part { id } => parts.push(*id),
+                LayerNode::Label { id } => labels.push(*id),
+                LayerNode::Light { id } => lights.push(*id),
+            }
+        }
+    }
+
+    fn has_empty_group(nodes: &[LayerNode]) -> bool {
+        for node in nodes {
+            if let LayerNode::Group { group } = node {
+                if group.children.is_empty() || has_empty_group(&group.children) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn find_part_group<'a>(nodes: &'a [LayerNode], part_id: u64) -> Option<&'a LayerGroup> {
+        for node in nodes {
+            if let LayerNode::Group { group } = node {
+                if group.group_type == GroupKind::Part
+                    && group.children.iter().any(|child| matches!(child, LayerNode::Part { id } if *id == part_id))
+                {
+                    return Some(group);
+                }
+                if let Some(found) = find_part_group(&group.children, part_id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn group_has_part(group: &LayerGroup, id: u64) -> bool {
+        group
+            .children
+            .iter()
+            .any(|child| matches!(child, LayerNode::Part { id: child_id } if *child_id == id))
+    }
+
+    fn group_has_label(group: &LayerGroup) -> bool {
+        group
+            .children
+            .iter()
+            .any(|child| matches!(child, LayerNode::Label { .. }))
+    }
+
+    fn group_has_name(nodes: &[LayerNode], name: &str) -> bool {
+        nodes.iter().any(|node| match node {
+            LayerNode::Group { group } => {
+                group.name == name || group_has_name(&group.children, name)
+            }
+            _ => false,
+        })
+    }
 
     #[test]
     fn library_covers_distinct_layout_archetypes() {
@@ -815,6 +1348,118 @@ mod tests {
                 template.id
             );
             assert!(!project.labels.is_empty(), "{} has no labels", template.id);
+        }
+    }
+
+    #[test]
+    fn template_layers_group_controls_labels_and_status_lights() {
+        for template in templates() {
+            let project = &template.project;
+            assert!(
+                !has_empty_group(&project.layers),
+                "{} has an empty layer group",
+                template.id
+            );
+
+            // Every item is represented exactly once.
+            let mut parts = Vec::new();
+            let mut labels = Vec::new();
+            let mut lights = Vec::new();
+            collect_leaves(&project.layers, &mut parts, &mut labels, &mut lights);
+            let expected_parts: HashSet<u64> = project.parts.iter().map(|part| part.id).collect();
+            let expected_labels: HashSet<u64> = project.labels.iter().map(|label| label.id).collect();
+            let actual_parts: HashSet<u64> = parts.iter().copied().collect();
+            let actual_labels: HashSet<u64> = labels.iter().copied().collect();
+            assert_eq!(parts.len(), actual_parts.len(), "{} duplicates a part", template.id);
+            assert_eq!(labels.len(), actual_labels.len(), "{} duplicates a label", template.id);
+            assert_eq!(actual_parts, expected_parts, "{} misses a part", template.id);
+            assert_eq!(actual_labels, expected_labels, "{} misses a label", template.id);
+            assert!(lights.is_empty() && project.lights.is_empty(), "{} has unexpected lights", template.id);
+
+            // Top-level folders are Organize groups and there is no empty light folder.
+            for node in &project.layers {
+                match node {
+                    LayerNode::Group { group } => {
+                        assert_eq!(
+                            group.group_type,
+                            GroupKind::Organize,
+                            "{} top-level folder {} should be Organize",
+                            template.id,
+                            group.name
+                        );
+                    }
+                    _ => panic!("{} has an ungrouped root layer", template.id),
+                }
+            }
+            if project.lights.is_empty() {
+                assert!(
+                    !group_has_name(&project.layers, "Scene lights")
+                        && !group_has_name(&project.layers, "Lights"),
+                    "{} should not create a light folder",
+                    template.id
+                );
+            }
+
+            // Knobs / sliders live in Part groups with their matching label.
+            for part in project
+                .parts
+                .iter()
+                .filter(|part| matches!(part.kind, PartKind::Knob | PartKind::Slider))
+            {
+                let group = find_part_group(&project.layers, part.id).unwrap_or_else(|| {
+                    panic!("{} / {} is not in a Part group", template.id, part.name)
+                });
+                assert!(
+                    group_has_label(group),
+                    "{} / {} has no label in its Part group",
+                    template.id,
+                    part.name
+                );
+            }
+
+            // Toggles live in Part groups (paired with their label when present).
+            for part in project.parts.iter().filter(|part| part.kind == PartKind::Toggle) {
+                assert!(
+                    find_part_group(&project.layers, part.id).is_some(),
+                    "{} / {} is not in a Part group",
+                    template.id,
+                    part.name
+                );
+            }
+
+            // Every footswitch is Part-grouped with its status LED and starts in sync.
+            for part in project.parts.iter().filter(|part| part.kind == PartKind::Footswitch) {
+                let group = find_part_group(&project.layers, part.id).unwrap_or_else(|| {
+                    panic!("{} / {} is not in a Part group", template.id, part.name)
+                });
+                let led = project
+                    .parts
+                    .iter()
+                    .find(|candidate| candidate.kind == PartKind::Led && group_has_part(group, candidate.id))
+                    .unwrap_or_else(|| panic!("{} / {} has no paired LED", template.id, part.name));
+                assert_eq!(
+                    part.on, led.on,
+                    "{} / {} and its LED start in different states",
+                    template.id,
+                    part.name
+                );
+            }
+
+            // Every LED is paired with a footswitch in its Part group.
+            for part in project.parts.iter().filter(|part| part.kind == PartKind::Led) {
+                let group = find_part_group(&project.layers, part.id).unwrap_or_else(|| {
+                    panic!("{} / {} is not in a Part group", template.id, part.name)
+                });
+                assert!(
+                    project
+                        .parts
+                        .iter()
+                        .any(|candidate| candidate.kind == PartKind::Footswitch && group_has_part(group, candidate.id)),
+                    "{} / {} is not paired with a footswitch",
+                    template.id,
+                    part.name
+                );
+            }
         }
     }
 

@@ -4,7 +4,7 @@ import { useAppStore } from "@/state/store";
 import { commandHint } from "@/lib/commands";
 import { componentDef } from "@/lib/components";
 import { ipc } from "@/lib/ipc";
-import { toErrorMessage } from "@/lib/format";
+import { rgbCss, toErrorMessage } from "@/lib/format";
 import { gradientFromPaint, gradientPaintFromGradient } from "@/lib/gradient";
 import { jackWall } from "@/lib/jackPlacement";
 import {
@@ -46,7 +46,6 @@ import {
   COMPONENT_EMBED_UNIT,
   FONT_OPTIONS,
   FONT_WEIGHT_OPTIONS,
-  indicatorStyleOptions,
   INSPECTOR_EXPORT_DESKTOP_ONLY,
   INSPECTOR_EXPORT_LABEL,
   INSPECTOR_GROUP_CONTENTS,
@@ -87,14 +86,27 @@ import {
   LIGHT_KIND_OPTIONS,
   MATERIAL_FIXED_COLOR_HINT,
   MATERIAL_USES_COLOR,
-  SECTION_APPEARANCE,
   SECTION_BACKDROP,
+  SECTION_BODY,
+  SECTION_CAP,
+  SECTION_COLOUR,
+  SECTION_DIAL_SCALE,
   SECTION_ENCLOSURE,
+  SECTION_FADER_SCALE,
   SECTION_FILL,
-  SECTION_GEOMETRY,
+  SECTION_FINISH,
+  SECTION_IMAGE,
+  SECTION_INDICATOR,
   SECTION_LIGHT,
+  SECTION_MODEL,
   SECTION_PLACEMENT,
+  SECTION_POINTER,
+  SECTION_POSITION,
   SECTION_PROJECT,
+  SECTION_ROTATION,
+  SECTION_RING,
+  SECTION_SIZE,
+  SECTION_STATE,
   SECTION_STUDIO_FLOOR,
   SECTION_TRANSFORM,
   SECTION_TYPOGRAPHY,
@@ -144,16 +156,32 @@ import { FontList } from "./FontList";
 import { HardwareFinishGrid } from "./HardwareFinishGrid";
 import { HardwareModelGrid } from "./HardwareModelGrid";
 import { MaterialPresetGrid } from "./MaterialPresetGrid";
+import { DialScaleGrid, FaderScaleGrid, IndicatorStyleGrid } from "./StylePreviewGrids";
 import {
+  IconArea,
   IconBox,
   IconCopy,
+  IconCrosshair,
+  IconDroplet,
   IconFolder,
+  IconHorizon,
   IconImage,
   IconLabel,
+  IconLayers,
   IconLight,
   IconLock,
-  IconPlus,
+  IconMove,
+  IconPalette,
+  IconReset,
+  IconRuler,
+  IconSliders,
+  IconSpot,
+  IconSun,
   IconTrash,
+  IconType,
+  IconUngroup,
+  IconUnlock,
+  IconUpload,
   IconWarning,
   IconX,
   PartIcon,
@@ -161,10 +189,50 @@ import {
 
 /* Small inspector building blocks ----------------------------------------- */
 
+const SECTION_ICONS: Record<string, ReactNode> = {
+  [SECTION_PLACEMENT]: <IconCrosshair size={12} />,
+  [SECTION_POSITION]: <IconCrosshair size={12} />,
+  [SECTION_ROTATION]: <IconMove size={12} />,
+  [SECTION_MODEL]: <IconBox size={12} />,
+  [SECTION_SIZE]: <IconRuler size={12} />,
+  [SECTION_BODY]: <IconSliders size={12} />,
+  [SECTION_POINTER]: <IconMove size={12} />,
+  [SECTION_INDICATOR]: <IconCrosshair size={12} />,
+  [SECTION_DIAL_SCALE]: <IconRuler size={12} />,
+  [SECTION_FADER_SCALE]: <IconRuler size={12} />,
+  [SECTION_CAP]: <IconBox size={12} />,
+  [SECTION_RING]: <IconDroplet size={12} />,
+  [SECTION_FINISH]: <IconPalette size={12} />,
+  [SECTION_COLOUR]: <IconDroplet size={12} />,
+  [SECTION_IMAGE]: <IconImage size={12} />,
+  [SECTION_STATE]: <IconSliders size={12} />,
+  [SECTION_TYPOGRAPHY]: <IconType size={12} />,
+  [SECTION_FILL]: <IconDroplet size={12} />,
+  [SECTION_LIGHT]: <IconLight size={12} />,
+  [SECTION_TRANSFORM]: <IconMove size={12} />,
+  [INSPECTOR_GROUP_TITLE]: <IconFolder size={12} />,
+  [LAYERS_PART_GROUP_TITLE]: <IconBox size={12} />,
+  [INSPECTOR_GROUP_CONTENTS]: <IconFolder size={12} />,
+  [INSPECTOR_LAYERS_TITLE]: <IconLayers size={12} />,
+  [SECTION_ENCLOSURE]: <IconBox size={12} />,
+  [SECTION_PROJECT]: <IconFolder size={12} />,
+  [SECTION_BACKDROP]: <IconImage size={12} />,
+  [SECTION_STUDIO_FLOOR]: <IconHorizon size={12} />,
+  [INSPECTOR_MULTI_TITLE]: <IconBox size={12} />,
+};
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
+  const icon = SECTION_ICONS[title];
   return (
     <section className="inspector-section">
-      <h3 className="inspector-section-title">{title}</h3>
+      <h3 className="inspector-section-title">
+        {icon && (
+          <span className="inspector-section-icon" aria-hidden="true">
+            {icon}
+          </span>
+        )}
+        {title}
+      </h3>
       <div className="inspector-section-body">{children}</div>
     </section>
   );
@@ -353,6 +421,37 @@ function MaterialControls({
   );
 }
 
+function ResetSizeButtons({
+  onResetSize,
+  onResetAllSizes,
+}: {
+  onResetSize: () => void;
+  onResetAllSizes: () => void;
+}) {
+  return (
+    <div className="field-grid-2">
+      <Button
+        variant="ghost"
+        size="sm"
+        icon={<IconReset size={13} />}
+        onClick={onResetSize}
+        title="Reset this part's size to the default"
+      >
+        Reset size
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        icon={<IconReset size={13} />}
+        onClick={onResetAllSizes}
+        title="Reset every part's size to the default"
+      >
+        Reset all sizes
+      </Button>
+    </div>
+  );
+}
+
 /* Part inspector ---------------------------------------------------------- */
 
 function PartInspector({ part }: { part: Part }) {
@@ -448,7 +547,179 @@ function PartInspector({ part }: { part: Part }) {
         </div>
       </div>
 
-      <Section title={SECTION_PLACEMENT}>
+      {(part.kind === "Knob" || part.kind === "Slider") && (
+        <Section title={SECTION_STATE}>
+          <InspectorSlider
+            label="Value"
+            value={Math.round(part.value * 100)}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            decimals={0}
+            coalesceKey={`part:${id}:value`}
+            build={(value) => ({ type: "updatePart", id, patch: { value: value / 100 } })}
+          />
+        </Section>
+      )}
+
+      {part.kind === "Toggle" && (
+        <Section title={SECTION_STATE}>
+          <Switch
+            label="Tilted right"
+            checked={part.on}
+            onChange={(on) => update({ on })}
+          />
+        </Section>
+      )}
+
+      {part.kind === "Led" && (
+        <Section title={SECTION_STATE}>
+          <Switch label="Lit" checked={part.on} onChange={(on) => update({ on })} />
+        </Section>
+      )}
+
+      {part.kind === "Footswitch" && (
+        <Section title={SECTION_STATE}>
+          <Switch label="Pressed" checked={part.on} onChange={(on) => update({ on })} />
+        </Section>
+      )}
+
+      {(part.kind === "Knob" ||
+        part.kind === "Slider" ||
+        part.kind === "Toggle" ||
+        part.kind === "Led" ||
+        part.kind === "Footswitch" ||
+        part.kind === "Asset") && (
+        <Section title={SECTION_SIZE}>
+          {part.kind === "Knob" && !hasComponent && (
+            <InspectorSlider
+              label="Diameter"
+              value={part.size}
+              min={10}
+              max={28}
+              step={0.5}
+              unit="mm"
+              decimals={1}
+              coalesceKey={`part:${id}:size`}
+              build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
+            />
+          )}
+          {part.kind === "Knob" && hasComponent && (
+            <InspectorSlider
+              label="Scale"
+              value={Math.round(part.scale * 100)}
+              min={50}
+              max={200}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:scale`}
+              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+            />
+          )}
+          {part.kind === "Slider" && (
+            <InspectorSlider
+              label="Scale"
+              value={Math.round(part.scale * 100)}
+              min={50}
+              max={200}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:scale`}
+              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+            />
+          )}
+          {part.kind === "Toggle" && (
+            <InspectorSlider
+              label="Scale"
+              value={Math.round(part.scale * 100)}
+              min={50}
+              max={200}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:scale`}
+              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+            />
+          )}
+          {part.kind === "Led" && !hasComponent && (
+            <InspectorSlider
+              label="Size"
+              value={part.size}
+              min={4}
+              max={12}
+              step={0.5}
+              unit="mm"
+              decimals={1}
+              coalesceKey={`part:${id}:size`}
+              build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
+            />
+          )}
+          {part.kind === "Led" && hasComponent && (
+            <InspectorSlider
+              label="Scale"
+              value={Math.round(part.scale * 100)}
+              min={50}
+              max={200}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:scale`}
+              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+            />
+          )}
+          {part.kind === "Footswitch" && (
+            <InspectorSlider
+              label="Scale"
+              value={Math.round(part.scale * 100)}
+              min={50}
+              max={200}
+              step={1}
+              unit="%"
+              decimals={0}
+              coalesceKey={`part:${id}:scale`}
+              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
+            />
+          )}
+          {part.kind === "Asset" && (
+            <InspectorSlider
+              label="Height"
+              value={part.size}
+              min={2}
+              max={40}
+              step={0.5}
+              unit="mm"
+              decimals={1}
+              coalesceKey={`part:${id}:size`}
+              build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
+            />
+          )}
+          <ResetSizeButtons onResetSize={resetSize} onResetAllSizes={resetAllSizes} />
+        </Section>
+      )}
+
+      <Section title={SECTION_ROTATION}>
+        <LabeledNumber
+          label="Rotation"
+          value={part.rotation}
+          onCommit={(rotation) =>
+            update(
+              { rotation: (((rotation + 180) % 360) + 360) % 360 - 180 },
+              `part:${id}:rotation`,
+            )
+          }
+          min={-180}
+          max={180}
+          step={15}
+          decimals={1}
+          suffix="°"
+          ariaLabel="Part rotation"
+        />
+      </Section>
+
+      <Section title={SECTION_POSITION}>
         {part.kind === "Jack" ? (
           <LabeledNumber
             label="Position along side"
@@ -483,285 +754,6 @@ function PartInspector({ part }: { part: Part }) {
             />
           </div>
         )}
-      </Section>
-
-      <Section title={SECTION_GEOMETRY}>
-        {componentSelectable && (
-          <HardwareModelGrid kind={part.kind} value={part.component} onChange={setComponent} />
-        )}
-        {hasComponent && (
-          <LabeledNumber
-            label={COMPONENT_EMBED_LABEL}
-            value={part.embed}
-            onCommit={(embed) => update({ embed }, `part:${id}:embed`)}
-            min={-20}
-            max={40}
-            step={0.1}
-            decimals={2}
-            suffix={COMPONENT_EMBED_UNIT}
-            ariaLabel="Embed depth in millimetres"
-          />
-        )}
-        {hasComponent && (
-          <span className="field-hint">
-            {COMPONENT_EMBED_HINT} Model default: {comp?.defaultEmbed ?? 0} mm.
-          </span>
-        )}
-
-        {part.kind === "Slider" && (
-          <>
-            <InspectorSlider
-              label="Scale"
-              value={Math.round(part.scale * 100)}
-              min={50}
-              max={200}
-              step={1}
-              unit="%"
-              decimals={0}
-              coalesceKey={`part:${id}:scale`}
-              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
-            />
-            <InspectorSlider
-              label="Value"
-              value={Math.round(part.value * 100)}
-              min={0}
-              max={100}
-              step={1}
-              unit="%"
-              decimals={0}
-              coalesceKey={`part:${id}:value`}
-              build={(value) => ({ type: "updatePart", id, patch: { value: value / 100 } })}
-            />
-          </>
-        )}
-
-        {part.kind === "Knob" && (
-          <>
-            {!hasComponent && (
-              <>
-                <InspectorSlider
-                  label="Diameter"
-                  value={part.size}
-                  min={10}
-                  max={28}
-                  step={0.5}
-                  unit="mm"
-                  decimals={1}
-                  coalesceKey={`part:${id}:size`}
-                  build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
-                />
-                <SelectField
-                  label="Body style"
-                  value={part.style}
-                  options={KNOB_STYLE_OPTIONS}
-                  onChange={(style) => update({ style })}
-                />
-                <InspectorSlider
-                  label="Pointer size"
-                  value={Math.round(part.pointer_scale * 100)}
-                  min={30}
-                  max={250}
-                  step={1}
-                  unit="%"
-                  decimals={0}
-                  coalesceKey={`part:${id}:pointer`}
-                  build={(value) => ({
-                    type: "updatePart",
-                    id,
-                    patch: { pointer_scale: value / 100 },
-                  })}
-                />
-              </>
-            )}
-            {hasComponent && (
-              <InspectorSlider
-                label="Scale"
-                value={Math.round(part.scale * 100)}
-                min={50}
-                max={200}
-                step={1}
-                unit="%"
-                decimals={0}
-                coalesceKey={`part:${id}:scale`}
-                build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
-              />
-            )}
-            {hasComponent && (
-              <SelectField
-                label="Indicator"
-                value={part.indicator_style}
-                options={indicatorStyleOptions(part.component)}
-                onChange={(indicator_style) => update({ indicator_style })}
-              />
-            )}
-            <Switch
-              label="Tick marks"
-              checked={part.indicator_ticks}
-              onChange={(indicator_ticks) => update({ indicator_ticks })}
-            />
-            {part.indicator_ticks && (
-              <InspectorSlider
-                label="Steps"
-                value={part.indicator_steps}
-                min={2}
-                max={20}
-                step={1}
-                decimals={0}
-                coalesceKey={`part:${id}:steps`}
-                build={(value) => ({ type: "updatePart", id, patch: { indicator_steps: value } })}
-              />
-            )}
-            <Switch
-              label="MIN / MAX labels"
-              checked={part.indicator_minmax}
-              onChange={(indicator_minmax) => update({ indicator_minmax })}
-            />
-            <InspectorSlider
-              label="Value"
-              value={Math.round(part.value * 100)}
-              min={0}
-              max={100}
-              step={1}
-              unit="%"
-              decimals={0}
-              coalesceKey={`part:${id}:value`}
-              build={(value) => ({ type: "updatePart", id, patch: { value: value / 100 } })}
-            />
-          </>
-        )}
-
-        {part.kind === "Asset" && (
-          <>
-            <Button variant="ghost" size="sm" onClick={replaceAssetImage} title="Choose another SVG or PNG">
-              Replace image…
-            </Button>
-            <InspectorSlider
-              label="Height"
-              value={part.size}
-              min={2}
-              max={40}
-              step={0.5}
-              unit="mm"
-              decimals={1}
-              coalesceKey={`part:${id}:size`}
-              build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
-            />
-          </>
-        )}
-
-        {part.kind === "Toggle" && (
-          <>
-            {!hasComponent && (
-              <SelectField
-                label="Style"
-                value={part.style}
-                options={TOGGLE_STYLE_OPTIONS}
-                onChange={(style) => update({ style })}
-              />
-            )}
-            {hasComponent && (
-              <InspectorSlider
-                label="Scale"
-                value={Math.round(part.scale * 100)}
-                min={50}
-                max={200}
-                step={1}
-                unit="%"
-                decimals={0}
-                coalesceKey={`part:${id}:scale`}
-                build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
-              />
-            )}
-            <Switch
-              label="Tilted right"
-              checked={part.on}
-              onChange={(on) => update({ on })}
-            />
-          </>
-        )}
-
-        {part.kind === "Led" && (
-          <>
-            {!hasComponent && (
-              <InspectorSlider
-                label="Size"
-                value={part.size}
-                min={4}
-                max={12}
-                step={0.5}
-                unit="mm"
-                decimals={1}
-                coalesceKey={`part:${id}:size`}
-                build={(value) => ({ type: "updatePart", id, patch: { size: value } })}
-              />
-            )}
-            {hasComponent && (
-              <InspectorSlider
-                label="Scale"
-                value={Math.round(part.scale * 100)}
-                min={50}
-                max={200}
-                step={1}
-                unit="%"
-                decimals={0}
-                coalesceKey={`part:${id}:scale`}
-                build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
-              />
-            )}
-            <Switch label="Lit" checked={part.on} onChange={(on) => update({ on })} />
-          </>
-        )}
-
-        {part.kind === "Footswitch" && (
-          <>
-            <InspectorSlider
-              label="Scale"
-              value={Math.round(part.scale * 100)}
-              min={50}
-              max={200}
-              step={1}
-              unit="%"
-              decimals={0}
-              coalesceKey={`part:${id}:scale`}
-              build={(value) => ({ type: "updatePart", id, patch: { scale: value / 100 } })}
-            />
-            <Switch
-              label="Colour cap top"
-              checked={part.cap_top_color}
-              onChange={(cap_top_color) => update({ cap_top_color })}
-            />
-            <Switch label="Pressed" checked={part.on} onChange={(on) => update({ on })} />
-          </>
-        )}
-
-        <LabeledNumber
-          label="Rotation"
-          value={part.rotation}
-          onCommit={(rotation) => update({ rotation: ((rotation + 180) % 360 + 360) % 360 - 180 }, `part:${id}:rotation`)}
-          min={-180}
-          max={180}
-          step={15}
-          decimals={1}
-          suffix="°"
-          ariaLabel="Part rotation"
-        />
-
-        {(part.kind === "Knob" ||
-          part.kind === "Toggle" ||
-          part.kind === "Led" ||
-          part.kind === "Footswitch" ||
-          part.kind === "Slider" ||
-          part.kind === "Asset") && (
-          <div className="field-grid-2">
-            <Button variant="ghost" size="sm" onClick={resetSize} title="Reset this part's size to the default">
-              Reset size
-            </Button>
-            <Button variant="ghost" size="sm" onClick={resetAllSizes} title="Reset every part's size to the default">
-              Reset all sizes
-            </Button>
-          </div>
-        )}
-
         {part.kind === "Jack" && (
           <Field label="Side">
             <Segmented<number>
@@ -778,9 +770,68 @@ function PartInspector({ part }: { part: Part }) {
         )}
       </Section>
 
-      <Section title={SECTION_APPEARANCE}>
-        {part.kind === "Knob" && (
-          <>
+      {componentSelectable && (
+        <Section title={SECTION_MODEL}>
+          <HardwareModelGrid kind={part.kind} value={part.component} onChange={setComponent} />
+          {hasComponent && (
+            <>
+              <LabeledNumber
+                label={COMPONENT_EMBED_LABEL}
+                value={part.embed}
+                onCommit={(embed) => update({ embed }, `part:${id}:embed`)}
+                min={-20}
+                max={40}
+                step={0.1}
+                decimals={2}
+                suffix={COMPONENT_EMBED_UNIT}
+                ariaLabel="Embed depth in millimetres"
+              />
+              <span className="field-hint">
+                {COMPONENT_EMBED_HINT} Model default: {comp?.defaultEmbed ?? 0} mm.
+              </span>
+            </>
+          )}
+          {part.kind === "Toggle" && !hasComponent && (
+            <SelectField
+              label="Style"
+              value={part.style}
+              options={TOGGLE_STYLE_OPTIONS}
+              onChange={(style) => update({ style })}
+            />
+          )}
+        </Section>
+      )}
+
+      {part.kind === "Asset" && (
+        <Section title={SECTION_IMAGE}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<IconImage size={14} />}
+            onClick={replaceAssetImage}
+            title="Choose another SVG or PNG"
+          >
+            Replace image…
+          </Button>
+          <ColorField
+            label="Colour"
+            value={part.color}
+            onChange={(color) => update({ color }, `part:${id}:color`)}
+          />
+        </Section>
+      )}
+
+      {part.kind === "Knob" && (
+        <>
+          <Section title={SECTION_BODY}>
+            {!hasComponent && (
+              <SelectField
+                label="Body style"
+                value={part.style}
+                options={KNOB_STYLE_OPTIONS}
+                onChange={(style) => update({ style })}
+              />
+            )}
             <MaterialControls
               label="Body colour"
               partId={id}
@@ -792,7 +843,24 @@ function PartInspector({ part }: { part: Part }) {
               roughness={part.color_roughness}
               update={update}
             />
-            {!hasComponent && (
+          </Section>
+          {!hasComponent && (
+            <Section title={SECTION_POINTER}>
+              <InspectorSlider
+                label="Pointer size"
+                value={Math.round(part.pointer_scale * 100)}
+                min={30}
+                max={250}
+                step={1}
+                unit="%"
+                decimals={0}
+                coalesceKey={`part:${id}:pointer`}
+                build={(value) => ({
+                  type: "updatePart",
+                  id,
+                  patch: { pointer_scale: value / 100 },
+                })}
+              />
               <MaterialControls
                 label="Pointer colour"
                 partId={id}
@@ -804,9 +872,16 @@ function PartInspector({ part }: { part: Part }) {
                 roughness={part.aux_roughness}
                 update={update}
               />
-            )}
-            {hasComponent &&
-              (part.indicator_style > 0 || part.indicator_ticks || part.indicator_minmax) && (
+            </Section>
+          )}
+          {hasComponent && (
+            <Section title={SECTION_INDICATOR}>
+              <IndicatorStyleGrid
+                component={part.component}
+                value={part.indicator_style}
+                onChange={(indicator_style) => update({ indicator_style })}
+              />
+              {part.indicator_style > 0 && (
                 <MaterialControls
                   label="Indicator colour"
                   partId={id}
@@ -819,74 +894,68 @@ function PartInspector({ part }: { part: Part }) {
                   update={update}
                 />
               )}
-          </>
-        )}
-
-        {part.kind === "Toggle" && (
-          <HardwareFinishGrid
-            value={part.finish}
-            onChange={(finish) => update({ finish })}
-          />
-        )}
-
-        {part.kind === "Led" && (
-          <>
-            <ColorField
-              label="LED colour"
-              value={part.color}
-              gradient={gradientPaintFromGradient(part.color_gradient)}
-              onGradientChange={(paint) => setGradient("color", gradientFromPaint(paint))}
-              onChange={(color) => update({ color }, `part:${id}:color`)}
+            </Section>
+          )}
+          <Section title={SECTION_DIAL_SCALE}>
+            <DialScaleGrid
+              value={part.dial_scale_style}
+              steps={part.dial_scale_steps}
+              labels={part.dial_scale_labels}
+              size={part.dial_scale_size}
+              onChange={(dial_scale_style) => update({ dial_scale_style })}
             />
-            <ColorField
-              label="Off colour"
-              value={part.aux_color}
-              gradient={gradientPaintFromGradient(part.aux_gradient)}
-              onGradientChange={(paint) => setGradient("aux", gradientFromPaint(paint))}
-              onChange={(aux_color) => update({ aux_color }, `part:${id}:aux_color`)}
-            />
-            <HardwareFinishGrid
-              value={part.finish}
-              onChange={(finish) => update({ finish })}
-            />
-          </>
-        )}
-
-        {part.kind === "Footswitch" && (
-          <>
-            {part.cap_top_color && (
-              <MaterialControls
-                label="Cap top colour"
-                partId={id}
-                field="color"
-                color={part.color}
-                gradient={part.color_gradient}
-                onGradientChange={(gradient) => setGradient("color", gradient)}
-                metallic={part.color_metallic}
-                roughness={part.color_roughness}
-                update={update}
-              />
+            {part.dial_scale_style > 0 && (
+              <>
+                <InspectorSlider
+                  label="Scale steps"
+                  value={part.dial_scale_steps}
+                  min={2}
+                  max={20}
+                  step={1}
+                  decimals={0}
+                  coalesceKey={`part:${id}:dialSteps`}
+                  build={(value) => ({
+                    type: "updatePart",
+                    id,
+                    patch: { dial_scale_steps: value },
+                  })}
+                />
+                <InspectorSlider
+                  label="Scale size"
+                  value={Math.round(part.dial_scale_size * 100)}
+                  min={70}
+                  max={150}
+                  step={1}
+                  unit="%"
+                  decimals={0}
+                  coalesceKey={`part:${id}:dialSize`}
+                  build={(value) => ({
+                    type: "updatePart",
+                    id,
+                    patch: { dial_scale_size: value / 100 },
+                  })}
+                />
+                <Switch
+                  label="Scale labels"
+                  checked={part.dial_scale_labels}
+                  onChange={(dial_scale_labels) => update({ dial_scale_labels })}
+                />
+                <ColorField
+                  label="Scale colour"
+                  value={part.dial_scale_color ?? part.aux_color}
+                  onChange={(dial_scale_color) =>
+                    update({ dial_scale_color }, `part:${id}:dial_scale_color`)
+                  }
+                />
+              </>
             )}
-            <MaterialControls
-              label="Ring colour"
-              partId={id}
-              field="aux"
-              color={part.aux_color}
-              gradient={part.aux_gradient}
-              onGradientChange={(gradient) => setGradient("aux", gradient)}
-              metallic={part.aux_metallic}
-              roughness={part.aux_roughness}
-              update={update}
-            />
-            <HardwareFinishGrid
-              value={part.finish}
-              onChange={(finish) => update({ finish })}
-            />
-          </>
-        )}
+          </Section>
+        </>
+      )}
 
-        {part.kind === "Slider" && (
-          <>
+      {part.kind === "Slider" && (
+        <>
+          <Section title={SECTION_CAP}>
             <MaterialControls
               label="Cap colour"
               partId={id}
@@ -909,28 +978,131 @@ function PartInspector({ part }: { part: Part }) {
               roughness={part.aux_roughness}
               update={update}
             />
-            <HardwareFinishGrid
-              value={part.finish}
-              onChange={(finish) => update({ finish })}
+          </Section>
+          <Section title={SECTION_FADER_SCALE}>
+            <FaderScaleGrid
+              component={part.component}
+              value={part.fader_scale_style}
+              steps={part.fader_scale_steps}
+              labels={part.fader_scale_labels}
+              size={part.fader_scale_size}
+              onChange={(fader_scale_style) => update({ fader_scale_style })}
             />
-          </>
-        )}
+            {part.fader_scale_style > 0 && (
+              <>
+                <InspectorSlider
+                  label="Scale steps"
+                  value={part.fader_scale_steps}
+                  min={2}
+                  max={20}
+                  step={1}
+                  decimals={0}
+                  coalesceKey={`part:${id}:faderSteps`}
+                  build={(value) => ({
+                    type: "updatePart",
+                    id,
+                    patch: { fader_scale_steps: value },
+                  })}
+                />
+                <InspectorSlider
+                  label="Scale size"
+                  value={Math.round(part.fader_scale_size * 100)}
+                  min={70}
+                  max={150}
+                  step={1}
+                  unit="%"
+                  decimals={0}
+                  coalesceKey={`part:${id}:faderSize`}
+                  build={(value) => ({
+                    type: "updatePart",
+                    id,
+                    patch: { fader_scale_size: value / 100 },
+                  })}
+                />
+                <Switch
+                  label="Scale labels"
+                  checked={part.fader_scale_labels}
+                  onChange={(fader_scale_labels) => update({ fader_scale_labels })}
+                />
+                <ColorField
+                  label="Scale colour"
+                  value={part.fader_scale_color ?? part.aux_color}
+                  onChange={(fader_scale_color) =>
+                    update({ fader_scale_color }, `part:${id}:fader_scale_color`)
+                  }
+                />
+              </>
+            )}
+          </Section>
+        </>
+      )}
 
-        {part.kind === "Asset" && (
+      {part.kind === "Led" && (
+        <Section title={SECTION_COLOUR}>
           <ColorField
-            label="Colour"
+            label="LED colour"
             value={part.color}
+            gradient={gradientPaintFromGradient(part.color_gradient)}
+            onGradientChange={(paint) => setGradient("color", gradientFromPaint(paint))}
             onChange={(color) => update({ color }, `part:${id}:color`)}
           />
-        )}
-
-        {part.kind === "Jack" && (
-          <HardwareFinishGrid
-            value={part.finish}
-            onChange={(finish) => update({ finish })}
+          <ColorField
+            label="Off colour"
+            value={part.aux_color}
+            gradient={gradientPaintFromGradient(part.aux_gradient)}
+            onGradientChange={(paint) => setGradient("aux", gradientFromPaint(paint))}
+            onChange={(aux_color) => update({ aux_color }, `part:${id}:aux_color`)}
           />
-        )}
-      </Section>
+        </Section>
+      )}
+
+      {part.kind === "Footswitch" && (
+        <>
+          <Section title={SECTION_CAP}>
+            <Switch
+              label="Colour cap top"
+              checked={part.cap_top_color}
+              onChange={(cap_top_color) => update({ cap_top_color })}
+            />
+            {part.cap_top_color && (
+              <MaterialControls
+                label="Cap top colour"
+                partId={id}
+                field="color"
+                color={part.color}
+                gradient={part.color_gradient}
+                onGradientChange={(gradient) => setGradient("color", gradient)}
+                metallic={part.color_metallic}
+                roughness={part.color_roughness}
+                update={update}
+              />
+            )}
+          </Section>
+          <Section title={SECTION_RING}>
+            <MaterialControls
+              label="Ring colour"
+              partId={id}
+              field="aux"
+              color={part.aux_color}
+              gradient={part.aux_gradient}
+              onGradientChange={(gradient) => setGradient("aux", gradient)}
+              metallic={part.aux_metallic}
+              roughness={part.aux_roughness}
+              update={update}
+            />
+          </Section>
+        </>
+      )}
+
+      {(part.kind === "Toggle" ||
+        part.kind === "Led" ||
+        part.kind === "Footswitch" ||
+        part.kind === "Slider" ||
+        part.kind === "Jack") && (
+        <Section title={SECTION_FINISH}>
+          <HardwareFinishGrid value={part.finish} onChange={(finish) => update({ finish })} />
+        </Section>
+      )}
 
       <div className="inspector-footer">
         <Button
@@ -960,6 +1132,19 @@ function PartInspector({ part }: { part: Part }) {
 }
 
 /* Label inspector --------------------------------------------------------- */
+
+function LightKindIcon({ kind }: { kind: LightKind }) {
+  switch (kind) {
+    case "Point":
+      return <IconLight size={14} />;
+    case "Sun":
+      return <IconSun size={14} />;
+    case "Spot":
+      return <IconSpot size={14} />;
+    case "Area":
+      return <IconArea size={14} />;
+  }
+}
 
 function AlignIcon({ align }: { align: TextAlign }) {
   const widths = [12, 8, 11, 7];
@@ -1124,6 +1309,7 @@ function LabelInspector({ label }: { label: Label }) {
               <div className="typo-custom-actions">
                 <Button
                   size="sm"
+                  icon={<IconUpload size={13} />}
                   disabled={uploading}
                   title={LABEL_FONT_REPLACE}
                   onClick={() => {
@@ -1135,6 +1321,7 @@ function LabelInspector({ label }: { label: Label }) {
                 <Button
                   size="sm"
                   variant="danger"
+                  icon={<IconTrash size={13} />}
                   title={LABEL_FONT_REMOVE}
                   onClick={removeCustomFont}
                 >
@@ -1147,7 +1334,7 @@ function LabelInspector({ label }: { label: Label }) {
               size="sm"
               className="typo-upload-btn"
               disabled={uploading}
-              icon={<IconPlus size={13} />}
+              icon={<IconUpload size={13} />}
               title={LABEL_FONT_UPLOAD}
               onClick={() => {
                 void uploadFont();
@@ -1346,6 +1533,7 @@ function LightInspector({ light }: { light: Light }) {
           options={LIGHT_KIND_OPTIONS.map((option) => ({
             value: option.value,
             label: option.label,
+            icon: <LightKindIcon kind={option.value} />,
             title: LIGHT_KIND_HINTS[option.value],
           }))}
           value={light.kind}
@@ -1602,6 +1790,7 @@ function GroupInspector({ group, count }: { group: LayerGroup; count: number }) 
           <Button
             variant="default"
             size="sm"
+            icon={<IconUngroup size={13} />}
             onClick={() => {
               void useAppStore.getState().dispatch({ type: "ungroupLayer", id });
             }}
@@ -1937,6 +2126,14 @@ function BackgroundInspector() {
                 key={preset.id}
                 size="sm"
                 variant="default"
+                icon={
+                  preset.patch.color ? (
+                    <span
+                      className="background-preset-swatch"
+                      style={{ background: rgbCss(preset.patch.color) }}
+                    />
+                  ) : undefined
+                }
                 onClick={() => {
                   if (background.gradient) {
                     setBackgroundGradient(null);
@@ -2173,7 +2370,12 @@ export function InspectorPanel() {
   return (
     <aside className="dock inspector-card" aria-label="Inspector">
       <header className="dock-head">
-        <h2 className="dock-title">{INSPECTOR_TITLE}</h2>
+        <h2 className="dock-title">
+          <span className="dock-title-icon">
+            <IconSliders size={13} />
+          </span>
+          {INSPECTOR_TITLE}
+        </h2>
       </header>
       <div className="inspector-scroll" key={key}>
         {lockSource !== null && (
@@ -2191,7 +2393,7 @@ export function InspectorPanel() {
                   : LAYERS_LOCKED_GROUP_DETAIL}
               </span>
             </div>
-            <Button size="sm" variant="default" onClick={unlock}>
+            <Button size="sm" variant="default" icon={<IconUnlock size={13} />} onClick={unlock}>
               {lockSource === "self"
                 ? LAYERS_UNLOCK_ACTION
                 : LAYERS_UNLOCK_GROUP_ACTION}

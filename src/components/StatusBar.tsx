@@ -8,7 +8,7 @@ import {
   STATUS_PREVIEW_PREFIX,
 } from "@/lib/labels";
 import { statusHintsFor } from "@/lib/hints";
-import { IconFolder, IconSpinner } from "./icons";
+import { IconBox, IconFolder, IconLabel, IconLight, IconSpinner } from "./icons";
 
 export function StatusBar() {
   const selection = useAppStore((s) => s.selection);
@@ -96,12 +96,32 @@ export function StatusBar() {
             {STATUS_PREVIEW_PREFIX} {Math.round(previewMs)} ms
           </span>
         )}
-        <span className="statusbar-meta" title="Parts, labels and scene lights in this project">
-          {partCount} {partCount === 1 ? "part" : "parts"} · {labelCount}{" "}
-          {labelCount === 1 ? "label" : "labels"}
-          {lightCount > 0
-            ? ` · ${lightCount} ${lightCount === 1 ? "light" : "lights"}`
-            : ""}
+        <span
+          className="statusbar-meta statusbar-counts"
+          title="Parts, labels and scene lights in this project"
+        >
+          <span className="statusbar-count">
+            <IconBox size={12} />
+            {partCount} {partCount === 1 ? "part" : "parts"}
+          </span>
+          <span className="statusbar-sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="statusbar-count">
+            <IconLabel size={12} />
+            {labelCount} {labelCount === 1 ? "label" : "labels"}
+          </span>
+          {lightCount > 0 && (
+            <>
+              <span className="statusbar-sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="statusbar-count">
+                <IconLight size={12} />
+                {lightCount} {lightCount === 1 ? "light" : "lights"}
+              </span>
+            </>
+          )}
         </span>
         <span
           className={clsx(

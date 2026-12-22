@@ -15,7 +15,7 @@ import {
   BLENDER_READY,
 } from "@/lib/labels";
 import { Button, Modal } from "./ui";
-import { LogoMark } from "./icons";
+import { IconX, LogoMark } from "./icons";
 
 export function AboutDialog() {
   const closeDialog = useAppStore((s) => s.closeDialog);
@@ -70,7 +70,7 @@ export function AboutDialog() {
         </dl>
 
         <div className="modal-actions">
-          <Button variant="primary" onClick={closeDialog}>
+          <Button variant="primary" icon={<IconX size={15} />} onClick={closeDialog}>
             Close
           </Button>
         </div>

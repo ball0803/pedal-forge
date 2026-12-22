@@ -5,7 +5,7 @@ import {
   SHORTCUT_GROUPS,
 } from "@/lib/labels";
 import { Button, Kbd, Modal } from "./ui";
-import { IconKeyboard } from "./icons";
+import { IconKeyboard, IconX } from "./icons";
 
 export function ShortcutsDialog() {
   const closeDialog = useAppStore((s) => s.closeDialog);
@@ -39,7 +39,7 @@ export function ShortcutsDialog() {
         ))}
       </div>
       <div className="modal-actions">
-        <Button variant="primary" onClick={closeDialog}>
+        <Button variant="primary" icon={<IconX size={15} />} onClick={closeDialog}>
           Close
         </Button>
       </div>

@@ -203,32 +203,31 @@ fn build_labels(project: &Project, cam: &raster::PreviewCam, depth: &[f32], w: u
             visible,
         });
     }
-    // Knob indicator MIN / MAX marks are generated labels (read-only overlay, baked
-    // as text geometry in the Cycles scene).
+    // Dial and fader scale labels are generated read-only overlays (baked as
+    // text geometry in the Cycles scene).
     for part in &project.parts {
         if flags.hidden_parts.contains(&part.id) {
             continue;
         }
-        if part.kind != crate::model::PartKind::Knob || !part.indicator_minmax {
+        let geometry = crate::scales::part_scale_geometry(part);
+        if geometry.labels.is_empty() {
             continue;
         }
-        let r = knob_radius_mm(part).max(1.0);
-        let font_mm = (r * 0.20).max(1.2);
-        let ring = r * 1.26;
-        let tick = (r * 0.12).max(0.7) * 1.5;
-        let dist = ring + tick * 0.8 + font_mm * 0.5;
-        let dirs = [(-0.70710678f32, 0.70710678f32, "MIN"), (0.70710678f32, 0.70710678f32, "MAX")];
-        for (k, (dx, dz, text)) in dirs.iter().enumerate() {
-            if let Some((u, v, depth_pt)) = cam.project([part.x + dx * dist, top_y, part.z + dz * dist]) {
-                let font_rel = label_font_rel(cam, font_mm, depth_pt);
+        let rotation = part.rotation.to_radians();
+        let (sin, cos) = rotation.sin_cos();
+        for (k, label) in geometry.labels.iter().enumerate() {
+            let lx = label.x * cos - label.y * sin;
+            let lz = label.x * sin + label.y * cos;
+            if let Some((u, v, depth_pt)) = cam.project([part.x + lx, top_y, part.z + lz]) {
+                let font_rel = label_font_rel(cam, label.size, depth_pt);
                 let visible = label_visible(cam, depth, w, h, u, v, depth_pt, font_rel);
                 labels.push(LabelMeta {
-                    id: 1_000_000 + part.id * 2 + k as u64,
-                    text: (*text).to_string(),
+                    id: 1_000_000 + part.id * 128 + k as u64,
+                    text: label.text.clone(),
                     u,
                     v,
                     font_rel,
-                    rotation: 0.0,
+                    rotation: part.rotation,
                     font: 0,
                     font_file: None,
                     font_weight: 0,
@@ -237,9 +236,9 @@ fn build_labels(project: &Project, cam: &raster::PreviewCam, depth: &[f32], w: u
                     strikethrough: false,
                     letter_spacing: 0.0,
                     line_height: 1.2,
-                    text_align: TextAlign::Center,
+                    text_align: label.align,
                     text_transform: TextTransform::None,
-                    color: part.aux_color,
+                    color: crate::scales::scale_color(part),
                     visible,
                 });
             }

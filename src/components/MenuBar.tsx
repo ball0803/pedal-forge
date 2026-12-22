@@ -12,6 +12,7 @@ import {
 import { APP_VERSION, APP_VERSION_SHORT, APP_WORDMARK, UNSAVED_LABEL } from "@/lib/labels";
 import type { Projection, ViewMode } from "@/lib/types";
 import { IconCheck, LogoMark } from "./icons";
+import { CommandIcon } from "./CommandIcon";
 
 type MenuId = "file" | "edit" | "view" | "help";
 
@@ -310,10 +311,15 @@ export function MenuBar() {
                         title={reason ?? undefined}
                         onClick={() => selectItem(menu, entry.id)}
                       >
-                        <span className="menubar-check" aria-hidden="true">
-                          {checked ? <IconCheck size={13} /> : null}
+                        <span className="menubar-item-icon" aria-hidden="true">
+                          <CommandIcon id={entry.id} />
                         </span>
                         <span className="menubar-item-label">{definition.label}</span>
+                        {checked && (
+                          <span className="menubar-check" aria-hidden="true">
+                            <IconCheck size={13} />
+                          </span>
+                        )}
                         {accelerator && <span className="menubar-shortcut">{accelerator}</span>}
                       </button>
                     );

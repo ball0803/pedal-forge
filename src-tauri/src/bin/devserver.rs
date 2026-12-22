@@ -145,6 +145,17 @@ fn handle_asset_upload(body: &[u8], name: &str) -> Response {
     }
 }
 
+fn handle_wrap_template(query: &str) -> Response {
+    let parse = |key: &str| query_param(query, key).and_then(|v| v.parse::<f32>().ok());
+    let (Some(w), Some(d), Some(h)) = (parse("w"), parse("d"), parse("h")) else {
+        return Response::error(400, "Missing enclosure dimensions");
+    };
+    match art::wrap_template_png(w, d, h) {
+        Ok(bytes) => Response::png(bytes),
+        Err(e) => Response::error(400, e),
+    }
+}
+
 fn handle_artwork_get(file: &str) -> Response {
     let Some(path) = art::resolve_path(file) else {
         return Response::error(404, "Artwork file not found");
@@ -201,6 +212,7 @@ fn response_for(method: &str, target: &str, body: &[u8]) -> Response {
             Some(file) => handle_artwork_get(&file),
             None => Response::error(400, "Missing artwork file"),
         },
+        ("GET", "/wrap-template") => handle_wrap_template(query),
         ("POST", "/font/import") => {
             let name = query_param(query, "name").unwrap_or_else(|| "font.ttf".into());
             handle_font_import(body, &name)

@@ -3,7 +3,7 @@ import { useAppStore } from "@/state/store";
 import { ipc } from "@/lib/ipc";
 import type { SymbolInfo } from "@/lib/types";
 import { Button, Modal } from "./ui";
-import { IconAsset } from "./icons";
+import { IconAsset, IconUpload, IconX } from "./icons";
 
 function svgDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -142,14 +142,14 @@ export function AssetPickerDialog() {
       <div className="modal-actions modal-actions--split">
         <Button
           variant="ghost"
-          icon={<IconAsset size={15} />}
+          icon={<IconUpload size={15} />}
           onClick={() => void importFile()}
           disabled={busy}
         >
           Import SVG / PNG from file…
         </Button>
         <div className="modal-actions-group">
-          <Button variant="ghost" onClick={closeDialog}>
+          <Button variant="ghost" icon={<IconX size={15} />} onClick={closeDialog}>
             Cancel
           </Button>
         </div>

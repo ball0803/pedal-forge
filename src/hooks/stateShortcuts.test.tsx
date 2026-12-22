@@ -43,9 +43,16 @@ function makePart(id: number, overrides: Partial<Part> = {}): Part {
     asset_data: "",
     asset_aspect: 1,
     indicator_style: 0,
-    indicator_ticks: false,
-    indicator_minmax: false,
-    indicator_steps: 10,
+    dial_scale_style: 0,
+    dial_scale_steps: 10,
+    dial_scale_labels: true,
+    dial_scale_size: 1,
+    dial_scale_color: null,
+    fader_scale_style: 0,
+    fader_scale_steps: 10,
+    fader_scale_labels: true,
+    fader_scale_size: 1,
+    fader_scale_color: null,
     visible: true,
     locked: false,
     color_tag: 0,
@@ -140,6 +147,81 @@ describe("state keyboard shortcuts", () => {
       expect(parts.find((part) => part.id === 1)?.on).toBe(true);
       expect(parts.find((part) => part.id === 2)?.on).toBe(false);
     });
+  });
+
+  it("toggles a Part group's switch and LED together with Space", async () => {
+    const project = makeProject([
+      makePart(1, { kind: "Footswitch", name: "Footswitch", on: false }),
+      makePart(2, { kind: "Led", name: "Status LED", on: false }),
+    ]);
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          id: 10,
+          group_type: "part",
+          name: "Footswitch + status LED",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+        },
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "group", id: 10 } });
+    render(<Harness />);
+
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
+
+    await waitFor(() => expect(mockedApply).toHaveBeenCalledTimes(1));
+    expect(mockedApply.mock.calls[0][1]).toEqual({
+      type: "updateParts",
+      updates: [
+        { id: 1, patch: { on: true } },
+        { id: 2, patch: { on: true } },
+      ],
+    });
+    await waitFor(() => {
+      const parts = useAppStore.getState().project?.parts ?? [];
+      expect(parts.find((part) => part.id === 1)?.on).toBe(true);
+      expect(parts.find((part) => part.id === 2)?.on).toBe(true);
+    });
+  });
+
+  it("adjusts a knob inside a selected Part group with left/right arrows", async () => {
+    const project = makeProject([
+      makePart(4, { kind: "Knob", name: "Gain", value: 0.4 }),
+    ]);
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          id: 10,
+          group_type: "part",
+          name: "Gain",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [{ kind: "part", id: 4 }],
+        },
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "group", id: 10 } });
+    render(<Harness />);
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+
+    await waitFor(() => expect(mockedApply).toHaveBeenCalledTimes(1));
+    const action = mockedApply.mock.calls[0][1];
+    expect(action).toMatchObject({ type: "updatePart", id: 4 });
+    if (action.type === "updatePart") {
+      expect(action.patch.value).toBeCloseTo(0.45, 3);
+    }
   });
 
   it("does not toggle locked parts with Space", () => {

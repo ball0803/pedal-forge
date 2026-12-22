@@ -88,11 +88,18 @@ import {
   IconFolder,
   IconFolderPlus,
   IconImage,
+  IconLayers,
   IconLabel,
   IconLight,
   IconLock,
+  IconPencil,
+  IconTrash,
+  IconUngroup,
   IconUnlock,
   IconX,
+  IconCopy,
+  IconChevronUp,
+  IconGroup,
   PartIcon,
 } from "./icons";
 
@@ -1082,6 +1089,9 @@ export function LayersPanel({ project }: { project: Project }) {
           disabled={locked}
           onClick={closeAnd(() => startEditing(info))}
         >
+          <span className="layer-menu-icon" aria-hidden="true">
+            <IconPencil size={13} />
+          </span>
           {LAYERS_RENAME}
         </button>
         <button
@@ -1090,6 +1100,9 @@ export function LayersPanel({ project }: { project: Project }) {
           className="layer-menu-item"
           onClick={closeAnd(() => void groupNode(ref))}
         >
+          <span className="layer-menu-icon" aria-hidden="true">
+            <IconGroup size={13} />
+          </span>
           {LAYERS_GROUP_IN_NEW}
         </button>
         {info.group && (
@@ -1099,6 +1112,9 @@ export function LayersPanel({ project }: { project: Project }) {
             className="layer-menu-item"
             onClick={closeAnd(() => void createGroup(info.group!.id))}
           >
+            <span className="layer-menu-icon" aria-hidden="true">
+              <IconFolderPlus size={13} />
+            </span>
             {LAYERS_NEW_GROUP_INSIDE}
           </button>
         )}
@@ -1111,6 +1127,9 @@ export function LayersPanel({ project }: { project: Project }) {
               dispatch({ type: "moveLayer", node: ref, parent: null, index: 0 }),
             )}
           >
+            <span className="layer-menu-icon" aria-hidden="true">
+              <IconChevronUp size={13} />
+            </span>
             {LAYERS_MOVE_TOP_LEVEL}
           </button>
         )}
@@ -1123,6 +1142,9 @@ export function LayersPanel({ project }: { project: Project }) {
               dispatch({ type: "ungroupLayer", id: info.group!.id }),
             )}
           >
+            <span className="layer-menu-icon" aria-hidden="true">
+              <IconUngroup size={13} />
+            </span>
             {LAYERS_UNGROUP}
           </button>
         )}
@@ -1133,6 +1155,9 @@ export function LayersPanel({ project }: { project: Project }) {
             className="layer-menu-item"
             onClick={closeAnd(duplicateAction)}
           >
+            <span className="layer-menu-icon" aria-hidden="true">
+              <IconCopy size={13} />
+            </span>
             {LAYERS_DUPLICATE}
           </button>
         )}
@@ -1190,6 +1215,9 @@ export function LayersPanel({ project }: { project: Project }) {
           disabled={!info.group && locked}
           onClick={closeAnd(deleteAction)}
         >
+          <span className="layer-menu-icon" aria-hidden="true">
+            <IconTrash size={13} />
+          </span>
           {info.group ? LAYERS_DELETE_GROUP : LAYERS_DELETE}
         </button>
       </div>,
@@ -1211,7 +1239,12 @@ export function LayersPanel({ project }: { project: Project }) {
   return (
     <section className="dock layers-card" aria-label={LAYERS_TITLE}>
       <header className="dock-head layers-head">
-        <h2 className="dock-title">{LAYERS_TITLE}</h2>
+        <h2 className="dock-title">
+          <span className="dock-title-icon">
+            <IconLayers size={13} />
+          </span>
+          {LAYERS_TITLE}
+        </h2>
         <span className="dock-head-meta" title={itemCountLabel(totalItems)}>
           {totalItems} items
         </span>

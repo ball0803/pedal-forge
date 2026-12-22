@@ -72,6 +72,11 @@ import {
 import { labelTextAlign, labelTypographyStyle } from "@/lib/labelStyle";
 import { tintAssetDataUrl } from "@/lib/asset";
 import {
+  dialScaleGeometry,
+  faderScaleGeometry,
+  type ScaleGeometry,
+} from "@/lib/scales";
+import {
   snapLabelMove,
   snapPartMove,
   snapThresholdMm,
@@ -90,6 +95,8 @@ import {
 import { stageHintsFor } from "@/lib/hints";
 import {
   CANVAS_FAST_LABEL,
+  FONT_FAMILIES,
+  FONT_WEIGHTS,
   MATERIAL_USES_COLOR,
   PREVIEW_TITLE,
   STAGE_FAST_LIVE,
@@ -135,7 +142,15 @@ import {
 import { SelectionMarquee, type MarqueeBox } from "./SelectionMarquee";
 import { SnapGuides } from "./SnapGuides";
 import { IconButton } from "./ui";
-import { IconMinus, IconPlus, IconX } from "./icons";
+import {
+  IconCube,
+  IconFit,
+  IconGrid,
+  IconMagnet,
+  IconMinus,
+  IconPlus,
+  IconX,
+} from "./icons";
 
 const WHEEL_ZOOM_STEP = 0.1;
 const VIEWPORT_MARGIN = 48;
@@ -460,46 +475,68 @@ function momentaryCoverPath(px: number, py: number, hw: number, hh: number): str
   ].join(" ");
 }
 
-function renderKnobTicks(
-  part: Part,
+function renderScaleGeometry(
+  geom: ScaleGeometry | null,
   px: number,
   py: number,
   ppm: number,
   aux: string,
+  kindClass: "fast-dial-scale" | "fast-fader-scale",
+  style: number,
 ): ReactNode {
-  if (!part.indicator_ticks) {
+  if (
+    !geom ||
+    (geom.lines.length === 0 && geom.circles.length === 0 && geom.labels.length === 0)
+  ) {
     return null;
   }
-  const rMm = knobDiameter(part) * 0.5;
-  const steps = clamp(Math.round(part.indicator_steps ?? 10), 2, 20);
-  const ring = rMm * 1.26;
-  const baseL = Math.max(rMm * 0.12, 0.7);
-  const baseW = Math.max(rMm * 0.035, 0.25);
-  const ticks: ReactNode[] = [];
-  for (let i = 0; i <= steps; i += 1) {
-    const a = ((135 - (270 * i) / steps) * Math.PI) / 180;
-    const dx = -Math.sin(a);
-    const dy = -Math.cos(a);
-    const major = i === 0 || i === steps;
-    const length = baseL * (major ? 1.5 : 1) * ppm;
-    const strokeWidth = Math.max(0.9, baseW * ppm * (major ? 1.4 : 1));
-    const cx = px + dx * ring * ppm;
-    const cy = py + dy * ring * ppm;
-    ticks.push(
-      <line
-        key={i}
-        className="fast-knob-tick"
-        x1={cx - dx * length * 0.5}
-        y1={cy - dy * length * 0.5}
-        x2={cx + dx * length * 0.5}
-        y2={cy + dy * length * 0.5}
-        stroke={aux}
-        strokeWidth={strokeWidth}
-        strokeLinecap="round"
-      />,
-    );
-  }
-  return <>{ticks}</>;
+  return (
+    <g className={kindClass} data-scale-style={style}>
+      {geom.circles.map((circle, index) => (
+        <circle
+          key={`circle-${index}`}
+          className={`${kindClass}-ring`}
+          cx={px + circle.cx * ppm}
+          cy={py + circle.cy * ppm}
+          r={circle.r * ppm}
+          fill={circle.fill ? aux : "none"}
+          stroke={circle.fill ? undefined : aux}
+          strokeWidth={circle.fill ? undefined : Math.max(0.75, circle.width * ppm)}
+        />
+      ))}
+      {geom.lines.map((line, index) => (
+        <line
+          key={`line-${index}`}
+          className={`${kindClass}-tick`}
+          x1={px + line.x1 * ppm}
+          y1={py + line.y1 * ppm}
+          x2={px + line.x2 * ppm}
+          y2={py + line.y2 * ppm}
+          stroke={aux}
+          strokeWidth={Math.max(0.75, line.width * ppm)}
+          strokeLinecap="round"
+        />
+      ))}
+      {geom.labels.map((label, index) => (
+        <text
+          key={`label-${index}`}
+          className="fast-scale-label"
+          x={px + label.x * ppm}
+          y={py + label.y * ppm}
+          fill={aux}
+          fontFamily={FONT_FAMILIES[0]}
+          fontWeight={FONT_WEIGHTS[0]}
+          fontSize={label.size * 1.38 * ppm}
+          textAnchor={
+            label.align === "left" ? "start" : label.align === "right" ? "end" : "middle"
+          }
+          dominantBaseline="central"
+        >
+          {label.text}
+        </text>
+      ))}
+    </g>
+  );
 }
 
 function renderKnobIndicator(
@@ -2380,6 +2417,12 @@ export function FastStage() {
     };
     const color = paintFor("color", part.color_gradient, part.color);
     const aux = paintFor("aux", part.aux_gradient, part.aux_color);
+    const dialScaleColor = part.dial_scale_color
+      ? rgbCss(part.dial_scale_color)
+      : aux;
+    const faderScaleColor = part.fader_scale_color
+      ? rgbCss(part.fader_scale_color)
+      : aux;
     const colorLight = (amount: number, variant: string): string =>
       paintFor(
         "color",
@@ -2401,6 +2444,8 @@ export function FastStage() {
         ],
       );
     const finish = FINISH_FILL[part.finish];
+    const dialScale = part.kind === "Knob" ? dialScaleGeometry(part) : null;
+    const faderScale = part.kind === "Slider" ? faderScaleGeometry(part) : null;
 
     const rendered = (() => {
     switch (part.kind) {
@@ -2453,7 +2498,15 @@ export function FastStage() {
                 ry={r * 0.2}
                 fill="rgba(255,255,255,0.16)"
               />
-              {renderKnobTicks(part, px, py, ppm, aux)}
+              {renderScaleGeometry(
+                dialScale,
+                px,
+                py,
+                ppm,
+                dialScaleColor,
+                "fast-dial-scale",
+                part.dial_scale_style,
+              )}
               {renderKnobIndicator(part, px, py, ppm, aux)}
             </g>
           );
@@ -2527,7 +2580,15 @@ export function FastStage() {
                 strokeWidth={Math.max(0.6, bossR * 0.18)}
               />
               <circle cx={px} cy={py} r={0.5 * s * ppm} fill="rgba(0,0,0,0.55)" />
-              {renderKnobTicks(part, px, py, ppm, aux)}
+              {renderScaleGeometry(
+                dialScale,
+                px,
+                py,
+                ppm,
+                dialScaleColor,
+                "fast-dial-scale",
+                part.dial_scale_style,
+              )}
               {renderKnobIndicator(part, px, py, ppm, aux)}
             </g>
           );
@@ -2622,7 +2683,15 @@ export function FastStage() {
                   fill="rgba(255,255,255,0.18)"
                 />
               </g>
-              {renderKnobTicks(part, px, py, ppm, aux)}
+              {renderScaleGeometry(
+                dialScale,
+                px,
+                py,
+                ppm,
+                dialScaleColor,
+                "fast-dial-scale",
+                part.dial_scale_style,
+              )}
               {renderKnobIndicator(part, px, py, ppm, aux)}
             </g>
           );
@@ -2679,7 +2748,15 @@ export function FastStage() {
               strokeWidth={Math.max(1.5, r * 0.12 * pointerScale)}
               strokeLinecap="round"
             />
-            {renderKnobTicks(part, px, py, ppm, aux)}
+            {renderScaleGeometry(
+              dialScale,
+              px,
+              py,
+              ppm,
+              dialScaleColor,
+              "fast-dial-scale",
+              part.dial_scale_style,
+            )}
             {renderKnobIndicator(part, px, py, ppm, aux)}
           </g>
         );
@@ -3974,6 +4051,15 @@ export function FastStage() {
             data-part-kind={part.kind}
             data-component-model={part.component}
           >
+            {renderScaleGeometry(
+              faderScale,
+              px,
+              py,
+              ppm,
+              faderScaleColor,
+              "fast-fader-scale",
+              part.fader_scale_style,
+            )}
             {/* narrow routed faceplate slot around the lever travel; the pot plate shows inside */}
             <rect
               x={px - grooveW / 2}
@@ -4107,7 +4193,12 @@ export function FastStage() {
   return (
     <section className="dock stage-card" aria-label="Preview">
       <header className="dock-head stage-head">
-        <h2 className="dock-title">{PREVIEW_TITLE}</h2>
+        <h2 className="dock-title">
+          <span className="dock-title-icon">
+            <IconCube size={13} />
+          </span>
+          {PREVIEW_TITLE}
+        </h2>
         <div className="stage-head-right">
           <span className="stage-timing" title={STAGE_FAST_LIVE_HINT}>
             {STAGE_FAST_LIVE}
@@ -4551,7 +4642,8 @@ export function FastStage() {
             title={commandHint("view.fit")}
             onClick={() => runCommand("view.fit")}
           >
-            Fit
+            <IconFit size={14} />
+            <span>Fit</span>
           </button>
           <span className="stage-zoom-rule" aria-hidden="true" />
           <button
@@ -4561,7 +4653,8 @@ export function FastStage() {
             title={STAGE_GRID_RULER_HINT}
             onClick={() => runCommand("view.gridRuler")}
           >
-            {STAGE_GRID_RULER}
+            <IconGrid size={14} />
+            <span>{STAGE_GRID_RULER}</span>
           </button>
           <button
             type="button"
@@ -4570,7 +4663,8 @@ export function FastStage() {
             title={STAGE_SNAP_HINT}
             onClick={() => runCommand("view.snap")}
           >
-            {STAGE_SNAP}
+            <IconMagnet size={14} />
+            <span>{STAGE_SNAP}</span>
           </button>
           <span className="stage-zoom-rule" aria-hidden="true" />
           <button
@@ -4580,7 +4674,8 @@ export function FastStage() {
             disabled={previewLoading}
             onClick={togglePreview}
           >
-            {previewOpen ? STAGE_PREVIEW_CLOSE : STAGE_PREVIEW}
+            {previewOpen ? <IconX size={14} /> : <IconCube size={14} />}
+            <span>{previewOpen ? STAGE_PREVIEW_CLOSE : STAGE_PREVIEW}</span>
           </button>
         </div>
       </div>

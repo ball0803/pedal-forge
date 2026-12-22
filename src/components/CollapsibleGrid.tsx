@@ -1,6 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import { Button } from "./ui";
+import { IconChevronDown, IconChevronUp } from "./icons";
 
 /** Full rows mounted before the grid is clipped behind its Show more button. */
 const KEPT_ROWS = 2;
@@ -110,6 +111,7 @@ export function CollapsibleGrid<T>({
           variant="ghost"
           size="sm"
           className="preset-more"
+          icon={expanded ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
           aria-expanded={expanded}
           title={expanded ? lessTitle : moreTitle}
           onClick={() => setExpanded((open) => !open)}

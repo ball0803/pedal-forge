@@ -165,14 +165,44 @@ pub struct Part {
     /// Knob indicator mark: 0 none, 1 Henson dot, 2 Asato bar, 3 Forge arrow.
     #[serde(default)]
     pub indicator_style: u8,
-    /// Knob indicator: draw tick steps around the sweep.
+    /// Dial scale style around a knob: 0 none, 1..=8 built-in styles.
     #[serde(default)]
-    pub indicator_ticks: bool,
-    /// Knob indicator: draw MIN / MAX labels at the sweep ends.
-    #[serde(default)]
-    pub indicator_minmax: bool,
-    /// Knob indicator: number of steps in the tick ring.
+    pub dial_scale_style: u8,
+    /// Dial scale: number of major steps around the sweep (2..=20).
     #[serde(default = "default_steps")]
+    pub dial_scale_steps: u8,
+    /// Dial scale: draw labels where the style supports them.
+    #[serde(default = "default_true")]
+    pub dial_scale_labels: bool,
+    /// Dial scale size multiplier (0.7..=1.5).
+    #[serde(default = "one")]
+    pub dial_scale_size: f32,
+    /// Optional solid colour override for the dial scale; None uses aux_color.
+    #[serde(default)]
+    pub dial_scale_color: Option<[f32; 3]>,
+    /// Fader scale style beside a slider: 0 none, 1..=5 built-in styles.
+    #[serde(default)]
+    pub fader_scale_style: u8,
+    /// Fader scale: number of major steps along the travel (2..=20).
+    #[serde(default = "default_steps")]
+    pub fader_scale_steps: u8,
+    /// Fader scale: draw numeric labels where the style supports them.
+    #[serde(default = "default_true")]
+    pub fader_scale_labels: bool,
+    /// Fader scale size multiplier (0.7..=1.5).
+    #[serde(default = "one")]
+    pub fader_scale_size: f32,
+    /// Optional solid colour override for the fader scale; None uses aux_color.
+    #[serde(default)]
+    pub fader_scale_color: Option<[f32; 3]>,
+    /// Legacy knob tick flags, read only to migrate older project files.
+    #[serde(default, skip_serializing)]
+    pub indicator_ticks: bool,
+    /// Legacy MIN / MAX flag, read only to migrate older project files.
+    #[serde(default, skip_serializing)]
+    pub indicator_minmax: bool,
+    /// Legacy tick step count, read only to migrate older project files.
+    #[serde(default = "default_steps", skip_serializing)]
     pub indicator_steps: u8,
     /// Layer visibility (hidden layers are skipped by previews, picking and exports).
     #[serde(default = "default_true")]
@@ -229,6 +259,19 @@ pub struct EnclosureArt {
     /// Bleed the pixel colour at the face edge down the enclosure walls.
     #[serde(default = "default_true")]
     pub wrap_sides: bool,
+    /// Horizontal pan of the image across the unfolded box net, in millimetres.
+    #[serde(default)]
+    pub offset_x: f32,
+    /// Vertical pan of the image across the unfolded box net, in millimetres.
+    #[serde(default)]
+    pub offset_y: f32,
+    /// Resize multiplier applied on top of the fit size (1 = fit as chosen).
+    #[serde(default = "default_art_scale")]
+    pub scale: f32,
+}
+
+fn default_art_scale() -> f32 {
+    1.0
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -841,6 +884,16 @@ pub fn default_project() -> Project {
             asset_data: String::new(),
             asset_aspect: 1.0,
             indicator_style: 0,
+            dial_scale_style: 0,
+            dial_scale_steps: 10,
+            dial_scale_labels: true,
+            dial_scale_size: 1.0,
+            dial_scale_color: None,
+            fader_scale_style: 0,
+            fader_scale_steps: 10,
+            fader_scale_labels: true,
+            fader_scale_size: 1.0,
+            fader_scale_color: None,
             indicator_ticks: false,
             indicator_minmax: false,
             indicator_steps: 10,
@@ -878,6 +931,16 @@ pub fn default_project() -> Project {
         asset_data: String::new(),
         asset_aspect: 1.0,
         indicator_style: 0,
+        dial_scale_style: 0,
+        dial_scale_steps: 10,
+        dial_scale_labels: true,
+        dial_scale_size: 1.0,
+        dial_scale_color: None,
+        fader_scale_style: 0,
+        fader_scale_steps: 10,
+        fader_scale_labels: true,
+        fader_scale_size: 1.0,
+        fader_scale_color: None,
         indicator_ticks: false,
         indicator_minmax: false,
         indicator_steps: 10,
@@ -914,6 +977,16 @@ pub fn default_project() -> Project {
         asset_data: String::new(),
         asset_aspect: 1.0,
         indicator_style: 0,
+        dial_scale_style: 0,
+        dial_scale_steps: 10,
+        dial_scale_labels: true,
+        dial_scale_size: 1.0,
+        dial_scale_color: None,
+        fader_scale_style: 0,
+        fader_scale_steps: 10,
+        fader_scale_labels: true,
+        fader_scale_size: 1.0,
+        fader_scale_color: None,
         indicator_ticks: false,
         indicator_minmax: false,
         indicator_steps: 10,
@@ -950,6 +1023,16 @@ pub fn default_project() -> Project {
         asset_data: String::new(),
         asset_aspect: 1.0,
         indicator_style: 0,
+        dial_scale_style: 0,
+        dial_scale_steps: 10,
+        dial_scale_labels: true,
+        dial_scale_size: 1.0,
+        dial_scale_color: None,
+        fader_scale_style: 0,
+        fader_scale_steps: 10,
+        fader_scale_labels: true,
+        fader_scale_size: 1.0,
+        fader_scale_color: None,
         indicator_ticks: false,
         indicator_minmax: false,
         indicator_steps: 10,
@@ -986,6 +1069,16 @@ pub fn default_project() -> Project {
         asset_data: String::new(),
         asset_aspect: 1.0,
         indicator_style: 0,
+        dial_scale_style: 0,
+        dial_scale_steps: 10,
+        dial_scale_labels: true,
+        dial_scale_size: 1.0,
+        dial_scale_color: None,
+        fader_scale_style: 0,
+        fader_scale_steps: 10,
+        fader_scale_labels: true,
+        fader_scale_size: 1.0,
+        fader_scale_color: None,
         indicator_ticks: false,
         indicator_minmax: false,
         indicator_steps: 10,
@@ -1022,6 +1115,16 @@ pub fn default_project() -> Project {
         asset_data: String::new(),
         asset_aspect: 1.0,
         indicator_style: 0,
+        dial_scale_style: 0,
+        dial_scale_steps: 10,
+        dial_scale_labels: true,
+        dial_scale_size: 1.0,
+        dial_scale_color: None,
+        fader_scale_style: 0,
+        fader_scale_steps: 10,
+        fader_scale_labels: true,
+        fader_scale_size: 1.0,
+        fader_scale_color: None,
         indicator_ticks: false,
         indicator_minmax: false,
         indicator_steps: 10,

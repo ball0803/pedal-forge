@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import { useAppStore } from "@/state/store";
 import {
@@ -22,11 +22,29 @@ import {
 } from "@/lib/labels";
 import type { Projection } from "@/lib/types";
 import { Button, Field, Modal, Segmented } from "./ui";
-import { IconSliders } from "./icons";
+import {
+  IconOrtho,
+  IconPerspective,
+  IconSave,
+  IconSliders,
+  IconX,
+} from "./icons";
 
-const PROJECTION_OPTIONS: readonly { value: Projection; label: string }[] = [
-  { value: "perspective", label: SETTINGS_PROJECTION_PERSPECTIVE },
-  { value: "orthographic", label: SETTINGS_PROJECTION_ORTHOGRAPHIC },
+const PROJECTION_OPTIONS: readonly {
+  value: Projection;
+  label: string;
+  icon: ReactNode;
+}[] = [
+  {
+    value: "perspective",
+    label: SETTINGS_PROJECTION_PERSPECTIVE,
+    icon: <IconPerspective size={14} />,
+  },
+  {
+    value: "orthographic",
+    label: SETTINGS_PROJECTION_ORTHOGRAPHIC,
+    icon: <IconOrtho size={14} />,
+  },
 ];
 
 export function SettingsDialog() {
@@ -148,10 +166,20 @@ export function SettingsDialog() {
         </Field>
 
         <div className="modal-actions">
-          <Button variant="ghost" disabled={saving} onClick={closeDialog}>
+          <Button
+            variant="ghost"
+            icon={<IconX size={15} />}
+            disabled={saving}
+            onClick={closeDialog}
+          >
             {SETTINGS_CANCEL}
           </Button>
-          <Button variant="primary" type="submit" disabled={saving}>
+          <Button
+            variant="primary"
+            type="submit"
+            icon={<IconSave size={15} />}
+            disabled={saving}
+          >
             {SETTINGS_SAVE}
           </Button>
         </div>

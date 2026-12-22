@@ -360,8 +360,15 @@ pub fn spec_json_with_options(
                 "color_metallic": p.color_metallic, "color_roughness": p.color_roughness,
                 "aux_metallic": p.aux_metallic, "aux_roughness": p.aux_roughness,
                 "rotation": p.rotation, "asset_data": asset_data, "asset_aspect": p.asset_aspect,
-                "indicator_style": p.indicator_style, "indicator_ticks": p.indicator_ticks,
-                "indicator_minmax": p.indicator_minmax, "indicator_steps": p.indicator_steps,
+                "indicator_style": p.indicator_style,
+                "scale_geometry": serde_json::to_value(crate::scales::part_scale_geometry(p))
+                    .unwrap_or(serde_json::Value::Null),
+                "scale_color": crate::scales::scale_color(p),
+                "scale_gradient": if crate::scales::scale_color_overridden(p) {
+                    serde_json::Value::Null
+                } else {
+                    gradient_json(p.aux_gradient.as_ref())
+                },
                 "knob_top_z": comp.map(|d| d.indicator_top_z).unwrap_or(0.0),
                 "knob_top_radius": comp.map(|d| d.indicator_top_radius).unwrap_or(0.0),
                 "slide_travel": slider.map(|s| s.slide_travel).unwrap_or(0.0),
@@ -427,6 +434,9 @@ pub fn spec_json_with_options(
             "fit": fit,
             "rotation": art.rotation,
             "wrap_sides": art.wrap_sides,
+            "offset_x": art.offset_x,
+            "offset_y": art.offset_y,
+            "scale": art.scale,
             "width": art.width,
             "height": art.height,
         }))
@@ -1306,6 +1316,9 @@ mod tests {
             fit: crate::model::ArtFit::Contain,
             rotation: 90,
             wrap_sides: false,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
         });
         let missing = spec_json(&p);
         assert!(missing["background"]["image"].is_null());
