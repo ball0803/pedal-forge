@@ -837,6 +837,32 @@ pub fn hex(c: u32) -> [f32; 3] {
     ]
 }
 
+/// A truly blank starting point: just a 1590B enclosure, no parts, labels,
+/// lights or layers. Used by the app on launch and by the Blank template.
+pub fn empty_project() -> Project {
+    Project {
+        schema_version: SCHEMA_VERSION,
+        next_id: 1,
+        name: "untitled".into(),
+        enclosure: Enclosure {
+            preset: "1590B · 60.5 × 112 × 31".into(),
+            w: 60.5,
+            d: 112.0,
+            h: 31.0,
+            corner: 4.2,
+            material: EnclosureMaterial::Powder,
+            color: hex(0xb9ac96),
+            gradient: None,
+            screws: true,
+            art: None,
+        },
+        background: Background::default(),
+        parts: Vec::new(),
+        labels: Vec::new(),
+        lights: Vec::new(),
+        layers: Vec::new(),
+    }
+}
 pub fn default_project() -> Project {
     // Hardware palette inspired by the Neural DSP Archetype Mateus Asato pedals:
     // aged brass hardware, muted teal knobs/caps, cream powder-coated 1590B body.

@@ -143,7 +143,7 @@ pub fn bootstrap_payload(view3d: bool, is_desktop: bool) -> Bootstrap {
     let blender = blender_info(&settings);
     let export_root = settings::export_root(&settings).to_string_lossy().into_owned();
     Bootstrap {
-        project: model::default_project(),
+        project: model::empty_project(),
         presets: preset_infos(),
         templates: templates::templates(),
         settings,
@@ -751,14 +751,15 @@ mod tests {
         let v = serde_json::to_value(&b).unwrap();
         assert_eq!(v["is_desktop"], false);
         assert_eq!(v["view3d"], false);
-        assert!(v["project"]["parts"].as_array().unwrap().len() == 8);
+        assert!(v["project"]["parts"].as_array().unwrap().is_empty());
+        assert!(v["project"]["labels"].as_array().unwrap().is_empty());
         assert!(v["presets"].as_array().unwrap().len() == 5);
         assert!(!v["templates"].as_array().unwrap().is_empty());
         assert!(v["export_root"].is_string());
         assert!(v["blender"]["found"].is_boolean());
         // Round-trips through the TS-facing shape.
         let back: Bootstrap = serde_json::from_value(v).unwrap();
-        assert_eq!(back.project, default_project());
+        assert_eq!(back.project, model::empty_project());
         assert_eq!(back.templates, templates::templates());
     }
 

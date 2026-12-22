@@ -461,6 +461,9 @@ export const useAppStore = create<AppState>()((set, get) => {
           savedPath: null,
           quickAdd: null,
           pendingPlacement: null,
+          // Start the app on the New project picker so the user chooses a
+          // template (or the empty enclosure) instead of a prebuilt pedal.
+          dialog: "newProject",
         });
       } catch (error) {
         set({ bootError: toErrorMessage(error) });

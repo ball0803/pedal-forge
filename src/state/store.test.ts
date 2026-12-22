@@ -403,6 +403,7 @@ describe("bootstrap", () => {
     expect(state.past).toEqual([]);
     expect(state.future).toEqual([]);
     expect(state.savedSnapshot).toBe(JSON.stringify(state.project));
+    expect(state.dialog).toBe("newProject");
   });
 
   it("keeps an independent pristine copy for New project", () => {

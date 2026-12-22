@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    brass_color, default_project, hex, Background, Enclosure, EnclosureMaterial, Finish, GroupKind,
+    brass_color, empty_project, hex, Background, Enclosure, EnclosureMaterial, Finish, GroupKind,
     Label, LayerGroup, LayerNode, Part, PartKind, Project, TextAlign, TextTransform, SCHEMA_VERSION,
 };
 
@@ -42,8 +42,8 @@ pub fn templates() -> Vec<PedalTemplate> {
         PedalTemplate {
             id: "blank".into(),
             name: "Blank · 1590B".into(),
-            description: "The default Pedal Forge pedal — a clean 1590B base to customize.".into(),
-            project: blank_project(),
+            description: "An empty 1590B enclosure — add only the parts and labels you need.".into(),
+            project: empty_project(),
         },
         mini_1_knob(),
         vertical_2_knob(),
@@ -381,148 +381,6 @@ fn finish_template(id: &str, name: &str, description: &str, builder: Builder) ->
 
 // Preset indexes match `model::ENCLOSURE_PRESETS`:
 // 0 = 1590B, 1 = 125B, 2 = 1590A, 3 = 1590BB, 4 = 1590B landscape.
-
-/// The default pedal, upgraded to the same CAD hardware models and grouped
-/// layer tree as the layouts.
-fn blank_project() -> Project {
-    let mut project = default_project();
-    for part in &mut project.parts {
-        match part.kind {
-            PartKind::Knob => {
-                part.component = KNOB_COMPONENT.to_string();
-                part.scale = (part.size / KNOB_COMPONENT_DIAMETER).clamp(0.5, 2.0);
-                part.indicator_style = 3;
-            }
-            PartKind::Toggle => part.component = TOGGLE_COMPONENT.to_string(),
-            PartKind::Footswitch => {
-                part.component = FOOTSWITCH_COMPONENT.to_string();
-                part.on = true;
-            }
-            _ => {}
-        }
-    }
-
-    let part_id = |name: &str| {
-        project
-            .parts
-            .iter()
-            .find(|part| part.name == name)
-            .map(|part| part.id)
-            .unwrap_or_else(|| panic!("blank template is missing part {name}"))
-    };
-    let label_id = |text: &str| {
-        project
-            .labels
-            .iter()
-            .find(|label| label.text == text)
-            .map(|label| label.id)
-            .unwrap_or_else(|| panic!("blank template is missing label {text}"))
-    };
-
-    let drive = part_id("Drive");
-    let tone = part_id("Tone");
-    let level = part_id("Level");
-    let status_led = part_id("Status LED");
-    let mode_toggle = part_id("Mode toggle");
-    let footswitch = part_id("Footswitch");
-    let input_jack = part_id("Input jack");
-    let output_jack = part_id("Output jack");
-    let drive_label = label_id("DRIVE");
-    let tone_label = label_id("TONE");
-    let level_label = label_id("LEVEL");
-    let status_label = label_id("STATUS");
-    let mode_label = label_id("MODE");
-    let title_label = label_id("VELVET DRIVE");
-
-    project.layers = vec![
-        layer_group(
-            1,
-            GroupKind::Organize,
-            "Knobs",
-            vec![
-                layer_group(
-                    2,
-                    GroupKind::Part,
-                    "Drive",
-                    vec![
-                        LayerNode::Part { id: drive },
-                        LayerNode::Label { id: drive_label },
-                    ],
-                ),
-                layer_group(
-                    3,
-                    GroupKind::Part,
-                    "Tone",
-                    vec![
-                        LayerNode::Part { id: tone },
-                        LayerNode::Label { id: tone_label },
-                    ],
-                ),
-                layer_group(
-                    4,
-                    GroupKind::Part,
-                    "Level",
-                    vec![
-                        LayerNode::Part { id: level },
-                        LayerNode::Label { id: level_label },
-                    ],
-                ),
-            ],
-        ),
-        layer_group(
-            5,
-            GroupKind::Organize,
-            "Switches",
-            vec![
-                layer_group(
-                    6,
-                    GroupKind::Part,
-                    "Footswitch + status LED",
-                    vec![
-                        LayerNode::Part { id: footswitch },
-                        LayerNode::Part { id: status_led },
-                        LayerNode::Label { id: status_label },
-                    ],
-                ),
-                layer_group(
-                    7,
-                    GroupKind::Part,
-                    "Mode switch",
-                    vec![
-                        LayerNode::Part { id: mode_toggle },
-                        LayerNode::Label { id: mode_label },
-                    ],
-                ),
-            ],
-        ),
-        layer_group(
-            8,
-            GroupKind::Organize,
-            "Jacks",
-            vec![
-                layer_group(
-                    9,
-                    GroupKind::Part,
-                    "Input jack",
-                    vec![LayerNode::Part { id: input_jack }],
-                ),
-                layer_group(
-                    10,
-                    GroupKind::Part,
-                    "Output jack",
-                    vec![LayerNode::Part { id: output_jack }],
-                ),
-            ],
-        ),
-        layer_group(
-            11,
-            GroupKind::Organize,
-            "Labels",
-            vec![LayerNode::Label { id: title_label }],
-        ),
-    ];
-    project
-}
 
 /// 1590A: one centred knob, LED under it, footswitch at the bottom.
 fn mini_1_knob() -> PedalTemplate {
@@ -1304,6 +1162,13 @@ mod tests {
             crate::validate_project(&mut project)
                 .unwrap_or_else(|error| panic!("{} is invalid: {error}", template.id));
             assert_eq!(project.name, template.project.name);
+            if template.id == "blank" {
+                assert!(project.parts.is_empty(), "blank template must have no parts");
+                assert!(project.labels.is_empty(), "blank template must have no labels");
+                assert!(project.lights.is_empty(), "blank template must have no lights");
+                assert!(project.layers.is_empty(), "blank template must have no layers");
+                continue;
+            }
 
             for part in &project.parts {
                 let mut clamped = part.clone();
