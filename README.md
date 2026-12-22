@@ -134,9 +134,12 @@ and filmstrips by the same factor (width ÷ 1200); those assets keep the
 canonical angled camera and use the selected quality's sample counts.
 
 - `faceplate.png` — 2048×1500 at 1× (scaled by the export image size factor)
-  transparent RGBA faceplate in the angled view with labels, enclosure, jacks,
-  assets and knob scale marks; dynamic parts hidden (they are drawn on top as
-  sprites).
+  transparent RGBA faceplate in the angled view with the enclosure, jacks,
+  assets and knob scale marks; labels and dynamic parts hidden (labels are a
+  separate overlay and dynamic parts are drawn on top as sprites).
+- `labels.png` — optional transparent RGBA overlay (same size and canonical
+  camera as the faceplate, present when the project has visible labels) with
+  only the rendered label text, underline/strikethrough bars and label ink.
 - `sprites/<knob>.png` — vertical 101-frame filmstrip of the knob (0°–270°
   sweep), rendered from the same angled camera and windowed around the knob's
   projected position.

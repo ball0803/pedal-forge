@@ -103,6 +103,12 @@ export function estimateExportSeconds(project: Project, settings: Settings): num
   const faceWidth = Math.max(64, Math.round(2048 * assetScale));
   const faceHeight = Math.max(64, Math.round(1500 * assetScale));
   samplePixels += faceWidth * faceHeight * samples.faceplate;
+  const flags = effectiveLayerFlags(project);
+  // Labels are rendered to their own faceplate-sized transparent overlay.
+  if (project.labels.some((label) => !flags.hiddenLabels.has(label.id))) {
+    renderCount += 1;
+    samplePixels += faceWidth * faceHeight * samples.faceplate;
+  }
   // The optional separate background plate uses the faceplate camera/size.
   if (
     (settings.render_background ?? true) &&
@@ -114,7 +120,6 @@ export function estimateExportSeconds(project: Project, settings: Settings): num
 
   let renderedParts = 0;
   let filmstrips = 0;
-  const flags = effectiveLayerFlags(project);
   for (const part of project.parts) {
     if (flags.hiddenParts.has(part.id)) {
       continue;

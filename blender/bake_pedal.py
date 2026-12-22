@@ -2347,17 +2347,23 @@ def main():
     cam = make_camera(scene, "cam_angled")
     ortho_scale = configure_asset_camera(cam, w, d, h, face_w / float(face_h), projection)
     dyn = [i for i, pm in enumerate(parts_meta) if pm["kind"] in ("Knob", "Toggle", "Led", "Footswitch", "Slider")]
-    set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
+    set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=False, show_static=True)
     # Hide dynamic parts from the camera, keep jacks and assets. The hidden
     # parts still cast shadows and reflect onto the faceplate so the composite
     # matches the hero render's lighting.
     for idx in dyn:
         set_camera_visibility(groups[idx], False)
+    # Labels are baked to their own transparent overlay, so keep them out of
+    # the faceplate pass entirely (including shadows and reflections).
+    for ob in labels_objs:
+        ob.hide_render = True
     log(
         "Rendering faceplate (%s, Cycles, %d samples, %dx%d, scale %.2fx)…"
         % (projection, samples["faceplate"], face_w, face_h, asset_scale)
     )
     render_to(scene, os.path.join(out, "faceplate.png"))
+    for ob in labels_objs:
+        ob.hide_render = False
     log("faceplate done (%.1fs)" % (time.time() - t0))
 
     # ---------------- part sprites ----------------
@@ -2453,6 +2459,19 @@ def main():
                 glow["pf_off"] = not is_on
                 glow.hide_render = not is_on
         log("sprites for %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
+
+    # ---------------- separate labels overlay ----------------
+    if spec.get("labels"):
+        configure_asset_camera(cam, w, d, h, face_w / float(face_h), projection)
+        # Labels alone on a transparent plate so the faceplate stays clean.
+        set_visible(enc_objs, labels_objs, groups, visible_indices=set(), show_labels=True, show_static=False)
+        setup_cycles(scene, samples=samples["faceplate"], hdri=args["hdri"], transparent=True, width=face_w, height=face_h)
+        log(
+            "Rendering labels overlay (%s, Cycles, %d samples, %dx%d)…"
+            % (projection, samples["faceplate"], face_w, face_h)
+        )
+        render_to(scene, os.path.join(out, "labels.png"))
+        log("labels done (%.1fs)" % (time.time() - t0))
 
     # ---------------- separate background plate ----------------
     if include_background:

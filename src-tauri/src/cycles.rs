@@ -782,9 +782,13 @@ pub fn bake_cycles_with(
 
     let ids = part_ids(project);
     let include_background = options.render_background && project.background.visible;
+    let has_labels = !project.labels.is_empty();
     let mut files: Vec<String> = vec!["faceplate.png".into(), "pedal-hero.png".into()];
     if include_background {
         files.push("background.png".into());
+    }
+    if has_labels {
+        files.push("labels.png".into());
     }
     let mut json_parts = Vec::new();
     let ppm = px_per_mm(project.enclosure.w, project.enclosure.d);
@@ -920,7 +924,7 @@ pub fn bake_cycles_with(
             "faceplate": "faceplate.png",
             "hero": "pedal-hero.png",
             "background": if include_background { Some("background.png") } else { None },
-            "labels": null,
+            "labels": if has_labels { Some("labels.png") } else { None },
         },
         "parts": json_parts,
         "labels": labels_json,
