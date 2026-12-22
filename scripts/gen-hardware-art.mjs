@@ -98,6 +98,7 @@ const MODELS = [
       { file: "footswitch_3pdt_body.pfb", zOffset: 0 },
       { file: "footswitch_3pdt_plunger.pfb", zOffset: 0 },
       { file: "footswitch_3pdt_cap.pfb", zOffset: 0 },
+      { file: "footswitch_3pdt_captip.pfb", zOffset: 0 },
     ],
   },
   {
@@ -109,6 +110,7 @@ const MODELS = [
     meshes: [
       { file: "footswitch_3pdt_nut_body.pfb", zOffset: 0 },
       { file: "footswitch_3pdt_nut_cap.pfb", zOffset: 0 },
+      { file: "footswitch_3pdt_nut_captip.pfb", zOffset: 0 },
     ],
   },
   {

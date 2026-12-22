@@ -323,6 +323,8 @@ pub fn spec_json_with_projection(
                 "on": p.on, "side": p.side, "value": p.value,
                 "component": p.component, "component_kind": component_kind,
                 "embed": p.embed, "component_meshes": meshes,
+                "press_travel": crate::components::FOOTSWITCH_PRESS_TRAVEL,
+                "press_scale": crate::components::FOOTSWITCH_PRESS_SCALE,
                 "scale": crate::components::part_scale(p),
                 "pointer_scale": p.pointer_scale,
                 "cap_top_color": p.cap_top_color,

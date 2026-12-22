@@ -124,6 +124,11 @@ pub fn slider_spec(component_id: &str) -> Option<SliderSpec> {
 
 pub const MTS_TILT_PIVOT: [f32; 3] = [0.0, 0.0, 3.5];
 
+/// Footswitch cap travel when pressed (mm, unscaled).
+pub const FOOTSWITCH_PRESS_TRAVEL: f32 = 2.0;
+/// Footswitch cap radial shrink factor when pressed.
+pub const FOOTSWITCH_PRESS_SCALE: f32 = 0.94;
+
 pub struct ComponentDef {
     pub id: &'static str,
     pub label: &'static str,
@@ -226,7 +231,9 @@ pub const COMPONENTS: &[ComponentDef] = &[
         meshes: &[
             mesh("footswitch_3pdt_body.pfb", CompRole::Metal, 0.0, false, false),
             mesh("footswitch_3pdt_plunger.pfb", CompRole::Metal, 0.0, false, true),
-            mesh("footswitch_3pdt_cap.pfb", CompRole::BodyColor, 0.0, false, true),
+            // cap body is hardware finish; only the circular top insert takes the cap colour
+            mesh("footswitch_3pdt_cap.pfb", CompRole::Metal, 0.0, false, true),
+            mesh("footswitch_3pdt_captip.pfb", CompRole::BodyColor, 0.0, false, true),
         ],
     },
     ComponentDef {
@@ -240,7 +247,9 @@ pub const COMPONENTS: &[ComponentDef] = &[
         indicator_top_radius: 0.0,
         meshes: &[
             mesh("footswitch_3pdt_nut_body.pfb", CompRole::Metal, 0.0, false, false),
-            mesh("footswitch_3pdt_nut_cap.pfb", CompRole::BodyColor, 0.0, false, true),
+            // cap body is hardware finish; only the circular top insert takes the cap colour
+            mesh("footswitch_3pdt_nut_cap.pfb", CompRole::Metal, 0.0, false, true),
+            mesh("footswitch_3pdt_nut_captip.pfb", CompRole::BodyColor, 0.0, false, true),
         ],
     },
     ComponentDef {
@@ -554,6 +563,19 @@ mod tests {
             "led-bezel-hex-5mm",
         ] {
             assert!(component_def(id).is_some(), "{id}");
+        }
+        // Only the circular top insert takes the cap colour; the cap body stays metal.
+        for id in ["3pdt-footswitch", "3pdt-nut-footswitch"] {
+            let def = component_def(id).unwrap();
+            let colored: Vec<&str> = def
+                .meshes
+                .iter()
+                .filter(|m| matches!(m.role, CompRole::BodyColor))
+                .map(|m| m.file)
+                .collect();
+            assert_eq!(colored.len(), 1, "{id} should have one cap-top insert mesh");
+            assert!(colored[0].ends_with("_captip.pfb"), "{id}: {colored:?}");
+            assert!(def.meshes.iter().any(|m| m.press && matches!(m.role, CompRole::Metal)));
         }
         assert_eq!(components_for(PartKind::Knob).len(), 3);
         assert_eq!(components_for(PartKind::Footswitch).len(), 4);
