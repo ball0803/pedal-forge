@@ -144,6 +144,14 @@ const FINISH_FILL: Record<Finish, string> = {
   BlackOxide: "#17171a",
 };
 
+/** Top-view half extents (mm, unscaled) of each standard footswitch model. */
+const FOOTSWITCH_FOOTPRINTS: Readonly<Record<string, { hx: number; hz: number }>> = {
+  "3pdt-led-footswitch": { hx: 10.65, hz: 10.65 },
+  "3pdt-footswitch": { hx: 6.5, hz: 6.5 },
+  "3pdt-nut-footswitch": { hx: 8.5, hz: 8.5 },
+  "momentary-footswitch": { hx: 38.5, hz: 49 },
+};
+
 const artworkSrcCache = new Map<string, Promise<string>>();
 
 function loadArtworkSrc(file: string): Promise<string> {
@@ -366,6 +374,67 @@ function shadeHex(hex: string, factor: number): string {
   const g = clamp(Math.round(((value >> 8) & 0xff) * factor), 0, 255);
   const b = clamp(Math.round((value & 0xff) * factor), 0, 255);
   return `rgb(${r}, ${g}, ${b})`;
+}
+
+/** Points for a regular polygon centred on (cx, cy), first vertex straight up. */
+function polygonPoints(cx: number, cy: number, radius: number, sides: number): string {
+  return Array.from({ length: sides }, (_, index) => {
+    const angle = -Math.PI / 2 + (Math.PI * 2 * index) / sides;
+    return `${(cx + Math.cos(angle) * radius).toFixed(2)},${(
+      cy +
+      Math.sin(angle) * radius
+    ).toFixed(2)}`;
+  }).join(" ");
+}
+
+/**
+ * Outline of the rotary switch's wing knob in top view (mm offsets from the
+ * part centre, scaled to pixels). The wing is offset up-screen, matching the
+ * CAD mesh, and is rotated with the part value by the caller.
+ */
+function rotaryWingPath(px: number, py: number, spx: number): string {
+  const point = (x: number, y: number): string =>
+    `${(px + x * spx).toFixed(2)} ${(py + y * spx).toFixed(2)}`;
+  return [
+    `M ${point(-3.2, -23.5)}`,
+    `C ${point(-1.4, -24.1)} ${point(1.4, -24.1)} ${point(3.2, -23.5)}`,
+    `C ${point(4.0, -22.7)} ${point(4.4, -19.8)} ${point(4.9, -15.8)}`,
+    `C ${point(5.5, -12.0)} ${point(5.95, -8.0)} ${point(5.95, -3.0)}`,
+    `L ${point(5.95, 1.5)}`,
+    `C ${point(5.85, 5.0)} ${point(5.5, 8.5)} ${point(4.95, 11.0)}`,
+    `C ${point(4.55, 12.5)} ${point(4.0, 13.4)} ${point(3.2, 13.9)}`,
+    `C ${point(1.5, 14.4)} ${point(-1.5, 14.4)} ${point(-3.2, 13.9)}`,
+    `C ${point(-4.0, 13.4)} ${point(-4.55, 12.5)} ${point(-4.95, 11.0)}`,
+    `C ${point(-5.5, 8.5)} ${point(-5.85, 5.0)} ${point(-5.95, 1.5)}`,
+    `L ${point(-5.95, -3.0)}`,
+    `C ${point(-5.95, -8.0)} ${point(-5.5, -12.0)} ${point(-4.9, -15.8)}`,
+    `C ${point(-4.4, -19.8)} ${point(-4.0, -22.7)} ${point(-3.2, -23.5)}`,
+    "Z",
+  ].join(" ");
+}
+
+/**
+ * Outline of the momentary footswitch cover in top view. The lower end has a
+ * broad rounded shoulder while the upper end is almost square, matching the
+ * CAD cover mesh.
+ */
+function momentaryCoverPath(px: number, py: number, hw: number, hh: number): string {
+  const topCorner = Math.min(1.4 * (hw / 38.5), hw, hh);
+  const bottomCorner = Math.min(10.8 * (hw / 38.5), hw, hh);
+  const point = (x: number, y: number): string =>
+    `${(px + x).toFixed(2)} ${(py + y).toFixed(2)}`;
+  return [
+    `M ${point(-(hw - topCorner), -hh)}`,
+    `L ${point(hw - topCorner, -hh)}`,
+    `Q ${point(hw, -hh)} ${point(hw, -hh + topCorner)}`,
+    `L ${point(hw, hh - bottomCorner)}`,
+    `Q ${point(hw, hh)} ${point(hw - bottomCorner, hh)}`,
+    `L ${point(-(hw - bottomCorner), hh)}`,
+    `Q ${point(-hw, hh)} ${point(-hw, hh - bottomCorner)}`,
+    `L ${point(-hw, -hh + topCorner)}`,
+    `Q ${point(-hw, -hh)} ${point(-(hw - topCorner), -hh)}`,
+    "Z",
+  ].join(" ");
 }
 
 function renderKnobTicks(
@@ -2202,10 +2271,18 @@ export function FastStage() {
     const zMm = part.z;
     const px = FACE_CX + xMm * ppm;
     const py = FACE_CY + zMm * ppm;
+    const footswitchFootprint = part.component
+      ? FOOTSWITCH_FOOTPRINTS[part.component]
+      : undefined;
     const extents =
       part.kind === "Slider"
         ? sliderHalfExtents(part) ?? { hx: 8, hz: 36 }
-        : partHalfExtents(part);
+        : part.kind === "Footswitch" && footswitchFootprint
+          ? {
+              hx: footswitchFootprint.hx * partScale(part),
+              hz: footswitchFootprint.hz * partScale(part),
+            }
+          : partHalfExtents(part);
     const gradientFrame: GradientFrame = {
       cx: px,
       cy: py,
@@ -2240,6 +2317,18 @@ export function FastStage() {
         part.color,
         variant,
         (rgb) => mixWithWhite(rgb, amount),
+      );
+    const colorDark = (factor: number, variant: string): string =>
+      paintFor(
+        "color",
+        part.color_gradient,
+        part.color,
+        variant,
+        (rgb) => [
+          clamp(rgb[0] * factor, 0, 1),
+          clamp(rgb[1] * factor, 0, 1),
+          clamp(rgb[2] * factor, 0, 1),
+        ],
       );
     const finish = FINISH_FILL[part.finish];
 
@@ -2368,6 +2457,101 @@ export function FastStage() {
                 strokeWidth={Math.max(0.6, bossR * 0.18)}
               />
               <circle cx={px} cy={py} r={0.5 * s * ppm} fill="rgba(0,0,0,0.55)" />
+              {renderKnobTicks(part, px, py, ppm, aux)}
+              {renderKnobIndicator(part, px, py, ppm, aux)}
+            </g>
+          );
+        }
+        if (part.component === "rotary-switch-knob") {
+          const s = partScale(part);
+          const spx = s * ppm;
+          const rBase = 13.5 * spx;
+          const rotationAngle = 270 * clamp(part.value, 0, 1) - 135;
+          const wing = rotaryWingPath(px, py, spx);
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-hardware-rotary-knob"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              <ellipse
+                cx={px}
+                cy={py + rBase * 0.12 + 1.5}
+                rx={rBase * 1.03}
+                ry={rBase * 0.98}
+                fill="rgba(0,0,0,0.38)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={rBase}
+                fill={color}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, rBase * 0.055)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={rBase * 0.86}
+                fill={colorLight(0.12, "base-bevel")}
+                stroke="rgba(0,0,0,0.28)"
+                strokeWidth={Math.max(0.5, rBase * 0.025)}
+              />
+              <ellipse
+                cx={px - rBase * 0.32}
+                cy={py - rBase * 0.34}
+                rx={rBase * 0.42}
+                ry={rBase * 0.22}
+                fill="rgba(255,255,255,0.16)"
+                transform={`rotate(-32 ${px - rBase * 0.32} ${py - rBase * 0.34})`}
+              />
+              <g transform={`rotate(${rotationAngle} ${px} ${py})`}>
+                <path
+                  d={wing}
+                  transform={`translate(${(2.2 * spx).toFixed(2)} ${(3 * spx).toFixed(2)})`}
+                  fill="rgba(0,0,0,0.28)"
+                />
+                <path
+                  d={wing}
+                  fill={colorLight(0.04, "wing")}
+                  stroke="rgba(0,0,0,0.55)"
+                  strokeWidth={Math.max(0.75, rBase * 0.055)}
+                  strokeLinejoin="round"
+                />
+                <line
+                  x1={px - 3.2 * spx}
+                  y1={py - 18 * spx}
+                  x2={px - 3.2 * spx}
+                  y2={py + 8 * spx}
+                  stroke="rgba(255,255,255,0.12)"
+                  strokeWidth={Math.max(0.8, 1.2 * spx)}
+                  strokeLinecap="round"
+                />
+                <circle
+                  cx={px}
+                  cy={py}
+                  r={3.35 * spx}
+                  fill={colorLight(0.18, "boss")}
+                  stroke="rgba(0,0,0,0.35)"
+                  strokeWidth={Math.max(0.5, rBase * 0.025)}
+                />
+                <circle
+                  cx={px}
+                  cy={py}
+                  r={1.9 * spx}
+                  fill="#15171c"
+                  stroke="rgba(0,0,0,0.55)"
+                  strokeWidth={Math.max(0.5, rBase * 0.02)}
+                />
+                <circle
+                  cx={px - 0.55 * spx}
+                  cy={py - 0.65 * spx}
+                  r={0.55 * spx}
+                  fill="rgba(255,255,255,0.18)"
+                />
+              </g>
               {renderKnobTicks(part, px, py, ppm, aux)}
               {renderKnobIndicator(part, px, py, ppm, aux)}
             </g>
@@ -2637,7 +2821,9 @@ export function FastStage() {
       }
       case "Led": {
         const def = part.component ? componentDef(part.component) : undefined;
-        const R = (def ? def.diameter * partScale(part) * 0.5 : Math.max(part.size, 4) * 0.5) * ppm;
+        const s = partScale(part);
+        const spx = s * ppm;
+        const R = (def ? def.diameter * s * 0.5 : Math.max(part.size, 4) * 0.5) * ppm;
         const lensFill = part.on ? color : aux;
         const glowId = `fast-led-glow-${part.id}`;
         if (part.on && !gradientIds.has(glowId)) {
@@ -2650,6 +2836,392 @@ export function FastStage() {
               <stop offset="75%" stopColor={rgbCss(part.color)} stopOpacity={0.08} />
               <stop offset="100%" stopColor={rgbCss(part.color)} stopOpacity={0} />
             </radialGradient>,
+          );
+        }
+        const glowFor = (outerR: number): ReactNode =>
+          part.on ? (
+            <circle cx={px} cy={py} r={outerR * 4.2} fill={`url(#${glowId})`} />
+          ) : null;
+        const lensHighlight = (lensR: number, domed = false): ReactNode => (
+          <>
+            {part.on ? (
+              <circle
+                cx={px - lensR * 0.28}
+                cy={py - lensR * 0.3}
+                r={lensR * (domed ? 0.44 : 0.34)}
+                fill="rgba(255,255,255,0.85)"
+              />
+            ) : (
+              <ellipse
+                cx={px - lensR * 0.3}
+                cy={py - lensR * 0.32}
+                rx={lensR * 0.34}
+                ry={lensR * 0.18}
+                fill="rgba(255,255,255,0.22)"
+              />
+            )}
+            {domed && part.on && (
+              <circle
+                cx={px - lensR * 0.58}
+                cy={py - lensR * 0.56}
+                r={lensR * 0.16}
+                fill="rgba(255,255,255,0.65)"
+              />
+            )}
+          </>
+        );
+        if (
+          part.component === "led-bezel-round-5mm" ||
+          part.component === "led-bezel-round-3mm"
+        ) {
+          const large = part.component === "led-bezel-round-5mm";
+          const outer = (large ? 4.75 : 3.2) * spx;
+          const topRim = (large ? 3.5 : 2.25) * spx;
+          const lensR = (large ? 2.5 : 1.58) * spx;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-led-round"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              {glowFor(outer)}
+              <ellipse
+                cx={px}
+                cy={py + outer * 0.16}
+                rx={outer * 1.04}
+                ry={outer * 0.94}
+                fill="rgba(0,0,0,0.3)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={outer}
+                fill={shadeHex(finish, 0.82)}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, outer * 0.06)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={topRim}
+                fill={shadeHex(finish, 1.06)}
+                stroke="rgba(0,0,0,0.35)"
+                strokeWidth={Math.max(0.5, outer * 0.03)}
+              />
+              <ellipse
+                cx={px - outer * 0.3}
+                cy={py - outer * 0.34}
+                rx={outer * 0.34}
+                ry={outer * 0.16}
+                fill="rgba(255,255,255,0.2)"
+                transform={`rotate(-32 ${px - outer * 0.3} ${py - outer * 0.34})`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR * 1.1}
+                fill="rgba(0,0,0,0.35)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR}
+                fill={lensFill}
+                stroke="rgba(0,0,0,0.65)"
+                strokeWidth={Math.max(0.75, lensR * 0.11)}
+              />
+              {lensHighlight(lensR)}
+            </g>
+          );
+        }
+        if (part.component === "led-bezel-domed-5mm") {
+          const outer = 4.95 * spx;
+          const topRim = 3.25 * spx;
+          const lensR = 2.5 * spx;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-led-domed"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              {glowFor(outer)}
+              <ellipse
+                cx={px}
+                cy={py + outer * 0.16}
+                rx={outer * 1.04}
+                ry={outer * 0.94}
+                fill="rgba(0,0,0,0.3)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={outer}
+                fill={shadeHex(finish, 1.04)}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, outer * 0.06)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={outer * 0.86}
+                fill="none"
+                stroke="rgba(255,255,255,0.14)"
+                strokeWidth={Math.max(0.5, outer * 0.035)}
+              />
+              <ellipse
+                cx={px - outer * 0.32}
+                cy={py - outer * 0.36}
+                rx={outer * 0.38}
+                ry={outer * 0.18}
+                fill="rgba(255,255,255,0.2)"
+                transform={`rotate(-32 ${px - outer * 0.32} ${py - outer * 0.36})`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={topRim}
+                fill={shadeHex(finish, 0.78)}
+                stroke="rgba(0,0,0,0.4)"
+                strokeWidth={Math.max(0.5, outer * 0.035)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR * 1.1}
+                fill="rgba(0,0,0,0.34)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR}
+                fill={lensFill}
+                stroke="rgba(0,0,0,0.65)"
+                strokeWidth={Math.max(0.75, lensR * 0.11)}
+              />
+              {lensHighlight(lensR, true)}
+            </g>
+          );
+        }
+        if (
+          part.component === "led-bezel-square-5mm" ||
+          part.component === "led-bezel-square-3mm"
+        ) {
+          const large = part.component === "led-bezel-square-5mm";
+          const half = (large ? 5.25 : 4.0) * spx;
+          const corner = (large ? 1.55 : 1.15) * spx;
+          const lensR = (large ? 2.5 : 1.58) * spx;
+          const side = half * 2;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-led-square"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              {glowFor(half)}
+              <rect
+                x={px - half + 1.5}
+                y={py - half + 2.5}
+                width={side}
+                height={side}
+                rx={corner}
+                fill="rgba(0,0,0,0.3)"
+              />
+              <rect
+                x={px - half}
+                y={py - half}
+                width={side}
+                height={side}
+                rx={corner}
+                fill={shadeHex(finish, 0.82)}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, half * 0.06)}
+              />
+              <rect
+                x={px - half * 0.84}
+                y={py - half * 0.84}
+                width={half * 1.68}
+                height={half * 1.68}
+                rx={corner * 0.8}
+                fill={shadeHex(finish, 1.03)}
+                stroke="rgba(0,0,0,0.3)"
+                strokeWidth={Math.max(0.5, half * 0.035)}
+              />
+              <ellipse
+                cx={px - half * 0.38}
+                cy={py - half * 0.46}
+                rx={half * 0.34}
+                ry={half * 0.14}
+                fill="rgba(255,255,255,0.18)"
+                transform={`rotate(-32 ${px - half * 0.38} ${py - half * 0.46})`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR * 1.1}
+                fill="rgba(0,0,0,0.35)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR}
+                fill={lensFill}
+                stroke="rgba(0,0,0,0.65)"
+                strokeWidth={Math.max(0.75, lensR * 0.11)}
+              />
+              {lensHighlight(lensR)}
+            </g>
+          );
+        }
+        if (part.component === "led-holder-plastic-5mm") {
+          const outer = 4.6 * spx;
+          const collar = 3.3 * spx;
+          const lensR = 2.5 * spx;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-led-holder"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              {glowFor(outer)}
+              <ellipse
+                cx={px}
+                cy={py + outer * 0.16}
+                rx={outer * 1.04}
+                ry={outer * 0.94}
+                fill="rgba(0,0,0,0.3)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={outer}
+                fill={shadeHex(finish, 0.8)}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, outer * 0.06)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={outer * 0.88}
+                fill="none"
+                stroke="rgba(255,255,255,0.14)"
+                strokeWidth={Math.max(0.5, outer * 0.035)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={collar}
+                fill={shadeHex(finish, 1.05)}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.65, outer * 0.045)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={collar * 0.86}
+                fill="none"
+                stroke="rgba(0,0,0,0.22)"
+                strokeWidth={Math.max(0.5, outer * 0.03)}
+              />
+              <ellipse
+                cx={px - collar * 0.32}
+                cy={py - collar * 0.36}
+                rx={collar * 0.36}
+                ry={collar * 0.16}
+                fill="rgba(255,255,255,0.2)"
+                transform={`rotate(-32 ${px - collar * 0.32} ${py - collar * 0.36})`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR * 1.12}
+                fill="rgba(0,0,0,0.38)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR}
+                fill={lensFill}
+                stroke="rgba(0,0,0,0.65)"
+                strokeWidth={Math.max(0.75, lensR * 0.11)}
+              />
+              {lensHighlight(lensR)}
+            </g>
+          );
+        }
+        if (part.component === "led-bezel-hex-5mm") {
+          const hexR = 5.31 * spx;
+          const collar = 3.55 * spx;
+          const lensR = 2.5 * spx;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-led-hex"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              {glowFor(hexR)}
+              <ellipse
+                cx={px}
+                cy={py + hexR * 0.14}
+                rx={hexR * 1.02}
+                ry={hexR * 0.9}
+                fill="rgba(0,0,0,0.32)"
+              />
+              <polygon
+                points={polygonPoints(px, py, hexR, 6)}
+                fill={shadeHex(finish, 0.82)}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, hexR * 0.055)}
+              />
+              <ellipse
+                cx={px - hexR * 0.3}
+                cy={py - hexR * 0.36}
+                rx={hexR * 0.38}
+                ry={hexR * 0.16}
+                fill="rgba(255,255,255,0.16)"
+                transform={`rotate(-32 ${px - hexR * 0.3} ${py - hexR * 0.36})`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={collar}
+                fill={shadeHex(finish, 1.05)}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.65, hexR * 0.04)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={collar * 0.85}
+                fill="none"
+                stroke="rgba(0,0,0,0.2)"
+                strokeWidth={Math.max(0.5, hexR * 0.028)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR * 1.1}
+                fill="rgba(0,0,0,0.35)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={lensR}
+                fill={lensFill}
+                stroke="rgba(0,0,0,0.65)"
+                strokeWidth={Math.max(0.75, lensR * 0.11)}
+              />
+              {lensHighlight(lensR)}
+            </g>
           );
         }
         return (
@@ -2761,6 +3333,233 @@ export function FastStage() {
                 rx={tipR * 0.4}
                 ry={tipR * 0.2}
                 fill="rgba(255,255,255,0.2)"
+              />
+            </g>
+          );
+        }
+        if (part.component === "3pdt-footswitch") {
+          const s = partScale(part);
+          const spx = s * ppm;
+          const collarR = 6.5 * spx;
+          const bushingR = 5.95 * spx;
+          const capR = 5.0 * spx;
+          const tipR = 4.5 * spx;
+          const tipFill = part.cap_top_color ? color : finish;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-hardware-footswitch-3pdt"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              <ellipse
+                cx={px}
+                cy={py + collarR * 0.22}
+                rx={collarR * 1.04}
+                ry={collarR * 0.94}
+                fill="rgba(0,0,0,0.34)"
+              />
+              <polygon
+                points={polygonPoints(px, py, collarR, 16)}
+                fill={shadeHex(finish, 0.84)}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, collarR * 0.06)}
+              />
+              {Array.from({ length: 16 }, (_, index) => {
+                const angle = (Math.PI * 2 * index) / 16;
+                return (
+                  <line
+                    key={index}
+                    x1={px + Math.cos(angle) * collarR * 0.82}
+                    y1={py + Math.sin(angle) * collarR * 0.82}
+                    x2={px + Math.cos(angle) * collarR * 0.99}
+                    y2={py + Math.sin(angle) * collarR * 0.99}
+                    stroke="rgba(0,0,0,0.2)"
+                    strokeWidth={Math.max(0.5, collarR * 0.04)}
+                  />
+                );
+              })}
+              <circle
+                cx={px}
+                cy={py}
+                r={bushingR}
+                fill={shadeHex(finish, 0.93)}
+                stroke="rgba(0,0,0,0.48)"
+                strokeWidth={Math.max(0.65, collarR * 0.045)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={bushingR * 0.97}
+                fill="none"
+                stroke="rgba(255,255,255,0.16)"
+                strokeWidth={Math.max(0.5, collarR * 0.03)}
+                strokeDasharray={`${(collarR * 0.09).toFixed(2)} ${(collarR * 0.07).toFixed(2)}`}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={capR}
+                fill={shadeHex(finish, 1.06)}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, capR * 0.055)}
+              />
+              {Array.from({ length: 24 }, (_, index) => {
+                const angle = (Math.PI * 2 * index) / 24;
+                return (
+                  <line
+                    key={index}
+                    x1={px + Math.cos(angle) * capR * 0.86}
+                    y1={py + Math.sin(angle) * capR * 0.86}
+                    x2={px + Math.cos(angle) * capR * 0.98}
+                    y2={py + Math.sin(angle) * capR * 0.98}
+                    stroke="rgba(0,0,0,0.16)"
+                    strokeWidth={Math.max(0.4, capR * 0.03)}
+                  />
+                );
+              })}
+              <circle
+                cx={px}
+                cy={py}
+                r={tipR}
+                fill={tipFill}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, tipR * 0.055)}
+              />
+              <ellipse
+                cx={px - tipR * 0.28}
+                cy={py - tipR * 0.3}
+                rx={tipR * 0.4}
+                ry={tipR * 0.2}
+                fill="rgba(255,255,255,0.2)"
+              />
+            </g>
+          );
+        }
+        if (part.component === "3pdt-nut-footswitch") {
+          const s = partScale(part);
+          const spx = s * ppm;
+          const flangeR = 8.5 * spx;
+          const hexR = 8.08 * spx;
+          const capR = 4.4 * spx;
+          const tipR = 3.4 * spx;
+          const tipFill = part.cap_top_color ? color : finish;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-hardware-footswitch-3pdt-nut"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              <ellipse
+                cx={px}
+                cy={py + flangeR * 0.18}
+                rx={flangeR * 1.02}
+                ry={flangeR * 0.92}
+                fill="rgba(0,0,0,0.32)"
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={flangeR}
+                fill={shadeHex(finish, 0.82)}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, flangeR * 0.05)}
+              />
+              <ellipse
+                cx={px - flangeR * 0.28}
+                cy={py - flangeR * 0.32}
+                rx={flangeR * 0.46}
+                ry={flangeR * 0.2}
+                fill="rgba(255,255,255,0.14)"
+              />
+              <polygon
+                points={polygonPoints(px, py, hexR, 6)}
+                fill={shadeHex(finish, 0.96)}
+                stroke="rgba(0,0,0,0.52)"
+                strokeWidth={Math.max(0.75, hexR * 0.05)}
+              />
+              <polygon
+                points={polygonPoints(px, py, hexR * 0.82, 6)}
+                fill="none"
+                stroke="rgba(255,255,255,0.12)"
+                strokeWidth={Math.max(0.5, hexR * 0.028)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={capR}
+                fill={shadeHex(finish, 1.09)}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, capR * 0.055)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={capR * 0.87}
+                fill="none"
+                stroke="rgba(0,0,0,0.22)"
+                strokeWidth={Math.max(0.5, capR * 0.035)}
+              />
+              <circle
+                cx={px}
+                cy={py}
+                r={tipR}
+                fill={tipFill}
+                stroke="rgba(0,0,0,0.5)"
+                strokeWidth={Math.max(0.75, tipR * 0.055)}
+              />
+              <ellipse
+                cx={px - tipR * 0.28}
+                cy={py - tipR * 0.3}
+                rx={tipR * 0.4}
+                ry={tipR * 0.2}
+                fill="rgba(255,255,255,0.2)"
+              />
+            </g>
+          );
+        }
+        if (part.component === "momentary-footswitch") {
+          const s = partScale(part);
+          const spx = s * ppm;
+          const halfW = 38.5 * spx;
+          const halfH = 49 * spx;
+          const cover = momentaryCoverPath(px, py, halfW, halfH);
+          const innerCover = momentaryCoverPath(
+            px,
+            py,
+            halfW - 1.6 * spx,
+            halfH - 1.6 * spx,
+          );
+          const headFill = part.cap_top_color ? color : finish;
+          return (
+            <g
+              key={part.id}
+              className="fast-hardware fast-hardware-footswitch-momentary"
+              data-part-id={part.id}
+              data-part-kind={part.kind}
+              data-component-model={part.component}
+            >
+              <path
+                d={cover}
+                transform={`translate(${(2.5 * spx).toFixed(2)} ${(4 * spx).toFixed(2)})`}
+                fill="rgba(0,0,0,0.35)"
+              />
+              <path
+                d={cover}
+                fill={headFill}
+                stroke="rgba(0,0,0,0.55)"
+                strokeWidth={Math.max(0.75, spx * 0.35)}
+                strokeLinejoin="round"
+              />
+              <path
+                d={innerCover}
+                fill="none"
+                stroke="rgba(255,255,255,0.14)"
+                strokeWidth={Math.max(0.6, spx * 0.24)}
+                strokeLinejoin="round"
               />
             </g>
           );
@@ -2882,6 +3681,220 @@ export function FastStage() {
         const capL = (def?.capHalfL ?? 12.3) * 2 * s * ppm;
         const travel = (def?.slideTravel ?? 46) * s * ppm;
         const capY = py - travel * ((part.value ?? 0.5) - 0.5);
+        const spx = s * ppm;
+        const capX = px - capW / 2;
+        const capTop = capY - capL / 2;
+        const capStroke = Math.max(0.75, ppm * 0.11);
+        const capShell = (
+          variant: string,
+          radius: number,
+          inset: number,
+          children: ReactNode,
+        ): ReactNode => (
+          <>
+            <rect
+              x={capX + 1.5}
+              y={capTop + 2.5}
+              width={capW}
+              height={capL}
+              rx={radius}
+              fill="rgba(0,0,0,0.35)"
+            />
+            <rect
+              data-slider-cap="true"
+              className={`fast-slider-cap fast-cap-${variant}`}
+              x={capX}
+              y={capTop}
+              width={capW}
+              height={capL}
+              rx={radius}
+              fill={colorDark(0.84, `${variant}-bevel`)}
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={capStroke}
+            />
+            <rect
+              x={capX + inset}
+              y={capTop + inset}
+              width={Math.max(0, capW - inset * 2)}
+              height={Math.max(0, capL - inset * 2)}
+              rx={Math.max(0, radius - inset * 0.55)}
+              fill={color}
+            />
+            {children}
+          </>
+        );
+        const gripLines = (offsets: readonly number[], inset: number, opacity: number): ReactNode =>
+          offsets.map((offset) => (
+            <line
+              key={offset}
+              x1={capX + inset}
+              y1={capY + offset * spx}
+              x2={capX + capW - inset}
+              y2={capY + offset * spx}
+              stroke={`rgba(0,0,0,${opacity})`}
+              strokeWidth={Math.max(0.6, spx * 0.22)}
+              strokeLinecap="round"
+            />
+          ));
+        const capHighlight = (): ReactNode => (
+          <rect
+            x={capX + Math.max(1, 1.1 * spx)}
+            y={capTop + Math.max(1.5, 1.6 * spx)}
+            width={capW * 0.22}
+            height={Math.max(0, capL - Math.max(3, 3.2 * spx) * 2)}
+            rx={Math.min(1.2 * spx, capW * 0.12)}
+            fill="rgba(255,255,255,0.12)"
+          />
+        );
+        const capDrawing = (() => {
+          switch (part.component) {
+            case "slidepot-60mm-alps": {
+              const radius = Math.min(1.4 * spx, capW * 0.22);
+              const inset = 0.75 * spx;
+              return capShell(
+                "alps",
+                radius,
+                inset,
+                <>
+                  {capHighlight()}
+                  {gripLines([-8.7, -6.5, -4.3, 4.3, 6.5, 8.7], 1.5 * spx, 0.14)}
+                  <line
+                    x1={capX + 0.5 * spx}
+                    y1={capY}
+                    x2={capX + capW - 0.5 * spx}
+                    y2={capY}
+                    stroke={aux}
+                    strokeWidth={Math.max(1.1, 1.98 * spx)}
+                    strokeLinecap="butt"
+                  />
+                </>,
+              );
+            }
+            case "slidepot-60mm-akai": {
+              const radius = Math.min(1.8 * spx, capL * 0.32);
+              const inset = 1.15 * spx;
+              const barH = 1.96 * spx;
+              const innerOff = 3.75 * spx;
+              const outerOff = 8.69 * spx;
+              const barStroke = "rgba(0,0,0,0.28)";
+              const barWidth = Math.max(0.5, 0.16 * spx);
+              return capShell(
+                "akai",
+                radius,
+                inset,
+                <>
+                  {capHighlight()}
+                  <rect
+                    x={px - outerOff}
+                    y={capY - barH / 2}
+                    width={outerOff - innerOff}
+                    height={barH}
+                    rx={0.35 * spx}
+                    fill={aux}
+                    stroke={barStroke}
+                    strokeWidth={barWidth}
+                  />
+                  <rect
+                    x={px + innerOff}
+                    y={capY - barH / 2}
+                    width={outerOff - innerOff}
+                    height={barH}
+                    rx={0.35 * spx}
+                    fill={aux}
+                    stroke={barStroke}
+                    strokeWidth={barWidth}
+                  />
+                </>,
+              );
+            }
+            case "slidepot-60mm-grove": {
+              const radius = Math.min(1.2 * spx, capW * 0.2);
+              const inset = 0.7 * spx;
+              return capShell(
+                "grove",
+                radius,
+                inset,
+                <>
+                  {capHighlight()}
+                  {gripLines([-7.4, -5.4, -3.4, 3.4, 5.4, 7.4], 1.2 * spx, 0.14)}
+                  <line
+                    x1={px - 4.68 * spx}
+                    y1={capY}
+                    x2={px + 4.68 * spx}
+                    y2={capY}
+                    stroke={aux}
+                    strokeWidth={Math.max(1.1, 1.98 * spx)}
+                    strokeLinecap="butt"
+                  />
+                </>,
+              );
+            }
+            case "slidepot-60mm-bouton": {
+              const radius = Math.min(2.6 * spx, capW * 0.3);
+              const inset = 0.85 * spx;
+              return capShell(
+                "bouton",
+                radius,
+                inset,
+                <>
+                  {capHighlight()}
+                  {gripLines([-9.4, -7.0, -4.6, 4.6, 7.0, 9.4], 1.4 * spx, 0.1)}
+                  <line
+                    x1={px - 6.34 * spx}
+                    y1={capY}
+                    x2={px + 6.34 * spx}
+                    y2={capY}
+                    stroke={aux}
+                    strokeWidth={Math.max(1.1, 1.0 * spx)}
+                    strokeLinecap="butt"
+                  />
+                </>,
+              );
+            }
+            default:
+              return (
+                <>
+                  <rect
+                    x={px - capW / 2 + 1.5}
+                    y={capY - capL / 2 + 2.5}
+                    width={capW}
+                    height={capL}
+                    rx={Math.min(1.8 * s * ppm, capW * 0.24)}
+                    fill="rgba(0,0,0,0.35)"
+                  />
+                  <rect
+                    data-slider-cap="true"
+                    className="fast-slider-cap"
+                    x={px - capW / 2}
+                    y={capY - capL / 2}
+                    width={capW}
+                    height={capL}
+                    rx={Math.min(1.8 * s * ppm, capW * 0.24)}
+                    fill={color}
+                    stroke="rgba(0,0,0,0.55)"
+                    strokeWidth={capStroke}
+                  />
+                  <rect
+                    x={px - capW * 0.34}
+                    y={capY - capL / 2 + 2.2 * s * ppm}
+                    width={capW * 0.3}
+                    height={Math.max(0, capL - 4.4 * s * ppm)}
+                    rx={Math.min(1.2 * s * ppm, capW * 0.15)}
+                    fill="rgba(255,255,255,0.14)"
+                  />
+                  <line
+                    x1={px - capW / 2}
+                    y1={capY}
+                    x2={px + capW / 2}
+                    y2={capY}
+                    stroke={aux}
+                    strokeWidth={Math.max(1.1, 1.5 * s * ppm)}
+                    strokeLinecap="round"
+                  />
+                </>
+              );
+          }
+        })();
         return (
           <g
             key={part.id}
@@ -2909,42 +3922,7 @@ export function FastStage() {
               strokeWidth={Math.max(0.6, ppm * 0.14)}
             />
             {/* integral fader cap, travelling with the part value */}
-            <rect
-              x={px - capW / 2 + 1.5}
-              y={capY - capL / 2 + 2.5}
-              width={capW}
-              height={capL}
-              rx={Math.min(1.8 * s * ppm, capW * 0.24)}
-              fill="rgba(0,0,0,0.35)"
-            />
-            <rect
-              data-slider-cap="true"
-              x={px - capW / 2}
-              y={capY - capL / 2}
-              width={capW}
-              height={capL}
-              rx={Math.min(1.8 * s * ppm, capW * 0.24)}
-              fill={color}
-              stroke="rgba(0,0,0,0.55)"
-              strokeWidth={Math.max(0.75, ppm * 0.11)}
-            />
-            <rect
-              x={px - capW * 0.34}
-              y={capY - capL / 2 + 2.2 * s * ppm}
-              width={capW * 0.3}
-              height={Math.max(0, capL - 4.4 * s * ppm)}
-              rx={Math.min(1.2 * s * ppm, capW * 0.15)}
-              fill="rgba(255,255,255,0.14)"
-            />
-            <line
-              x1={px - capW / 2}
-              y1={capY}
-              x2={px + capW / 2}
-              y2={capY}
-              stroke={aux}
-              strokeWidth={Math.max(1.1, 1.5 * s * ppm)}
-              strokeLinecap="round"
-            />
+            {capDrawing}
           </g>
         );
       }

@@ -215,7 +215,11 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   `assets/components/`, selectable per part in the inspector under
   **Hardware model** as a grid of blueprint line-art thumbnails — each model
   drawn in its best reading angle, with its name underneath; the line art is
-  generated from the meshes by `pnpm art` / `scripts/gen-hardware-art.mjs`):
+  generated from the meshes by `pnpm art` / `scripts/gen-hardware-art.mjs`).
+  Fast · Edit draws each model with its own top-view illustration and CAD
+  footprint (wing knob, knurled and hex-nut footswitches, momentary cover,
+  round/domed/square/raised/hex LED housings and each fader cap shape) instead
+  of reusing one generic scaled sketch:
   - `grayhill-947705-017` — Grayhill 947705-017 knob for 94H rotary DIP switch (Ø9.4 × 5.3 mm, pointer wing grip) — Knob.
   - `nkk-mrk112-a` — NKK MRK knob (Ø19 × 13 mm knurled knob only, no rotary switch body) — Knob; the knob rotates with the part value.
   - `rotary-switch-knob` — Rotary switch wing knob (Ø27 × 23.5 mm base, pointer wing and top set-screw boss) — Knob; the knob rotates with the part value.

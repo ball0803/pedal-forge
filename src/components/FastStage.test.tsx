@@ -628,6 +628,130 @@ describe("FastStage", () => {
     expect(threePdt?.querySelector(".fast-footswitch-ring")).not.toBeNull();
   });
 
+  it("gives every remaining standard hardware model its own fast-view drawing", () => {
+    const project = makeProject();
+    const models: readonly {
+      component: string;
+      kind: Part["kind"];
+      marker: string;
+    }[] = [
+      { component: "rotary-switch-knob", kind: "Knob", marker: "fast-hardware-rotary-knob" },
+      {
+        component: "3pdt-footswitch",
+        kind: "Footswitch",
+        marker: "fast-hardware-footswitch-3pdt",
+      },
+      {
+        component: "3pdt-nut-footswitch",
+        kind: "Footswitch",
+        marker: "fast-hardware-footswitch-3pdt-nut",
+      },
+      {
+        component: "momentary-footswitch",
+        kind: "Footswitch",
+        marker: "fast-hardware-footswitch-momentary",
+      },
+      {
+        component: "led-bezel-round-5mm",
+        kind: "Led",
+        marker: "fast-led-round",
+      },
+      {
+        component: "led-bezel-round-3mm",
+        kind: "Led",
+        marker: "fast-led-round",
+      },
+      {
+        component: "led-bezel-domed-5mm",
+        kind: "Led",
+        marker: "fast-led-domed",
+      },
+      {
+        component: "led-bezel-square-5mm",
+        kind: "Led",
+        marker: "fast-led-square",
+      },
+      {
+        component: "led-bezel-square-3mm",
+        kind: "Led",
+        marker: "fast-led-square",
+      },
+      {
+        component: "led-holder-plastic-5mm",
+        kind: "Led",
+        marker: "fast-led-holder",
+      },
+      {
+        component: "led-bezel-hex-5mm",
+        kind: "Led",
+        marker: "fast-led-hex",
+      },
+      {
+        component: "slidepot-60mm-alps",
+        kind: "Slider",
+        marker: "fast-cap-alps",
+      },
+      {
+        component: "slidepot-60mm-akai",
+        kind: "Slider",
+        marker: "fast-cap-akai",
+      },
+      {
+        component: "slidepot-60mm-grove",
+        kind: "Slider",
+        marker: "fast-cap-grove",
+      },
+      {
+        component: "slidepot-60mm-bouton",
+        kind: "Slider",
+        marker: "fast-cap-bouton",
+      },
+    ];
+    project.parts = models.map((model, index) =>
+      makeKnob(index + 1, {
+        kind: model.kind,
+        name: model.component,
+        component: model.component,
+        size: 0,
+        x: -20,
+        z: -30,
+      }),
+    );
+    project.labels = [];
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+
+    for (const model of models) {
+      const node = view.container.querySelector(`[data-component-model="${model.component}"]`);
+      expect(node).not.toBeNull();
+      expect(
+        node?.classList.contains(model.marker) ||
+          node?.querySelector(`.${model.marker}`) !== null,
+      ).toBe(true);
+    }
+
+    // Shape-specific markers so a model cannot silently fall back to a default sketch.
+    expect(
+      view.container.querySelector('[data-component-model="rotary-switch-knob"] path'),
+    ).not.toBeNull();
+    expect(
+      view.container.querySelector(
+        '[data-component-model="momentary-footswitch"] path',
+      ),
+    ).not.toBeNull();
+    expect(
+      view.container.querySelector('[data-component-model="led-bezel-square-5mm"] rect'),
+    ).not.toBeNull();
+    expect(
+      view.container.querySelector('[data-component-model="led-bezel-hex-5mm"] polygon'),
+    ).not.toBeNull();
+    expect(
+      view.container.querySelectorAll(
+        '[data-component-model="slidepot-60mm-akai"] rect',
+      ).length,
+    ).toBeGreaterThanOrEqual(6);
+  });
+
   it("renders a slider assembly with its groove and a cap that travels with value", () => {
     const sliderProject = (value: number) => {
       const project = makeProject();
