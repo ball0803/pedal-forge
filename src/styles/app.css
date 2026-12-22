@@ -1161,6 +1161,22 @@
   cursor: grabbing;
 }
 
+.stage-asset {
+  position: absolute;
+  pointer-events: none;
+  transform-origin: center;
+  user-select: none;
+}
+
+.stage-asset.is-interactive {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.stage-frame.is-dragging .stage-asset.is-interactive {
+  cursor: grabbing;
+}
+
 .stage-empty {
   position: absolute;
   inset: 0;

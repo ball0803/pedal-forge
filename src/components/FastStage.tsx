@@ -31,6 +31,7 @@ import {
   withClampedPosition,
 } from "@/lib/partTransform";
 import {
+  assetOverlayTransform,
   labelOverlayTransform,
   labelResizePatch,
   labelSelectionTopCorners,
@@ -2398,6 +2399,9 @@ export function FastStage() {
   const previewLabels = previewFrame
     ? previewFrame.meta.labels.filter((label) => label.visible)
     : [];
+  const previewAssets = previewFrame?.meta.assets
+    ? previewFrame.meta.assets.filter((asset) => asset.visible && asset.data_url)
+    : [];
 
   const hint =
     selection.kind === "part" ||
@@ -2700,6 +2704,33 @@ export function FastStage() {
               <canvas ref={previewCanvasRef} />
               {previewLoading && (
                 <div className="fast-preview-loading">{STAGE_PREVIEW_LOADING}</div>
+              )}
+              {previewFrame && previewAssets.length > 0 && (
+                <div className="stage-labels" aria-hidden="true">
+                  {previewAssets.map((asset) => (
+                    <img
+                      key={`preview-asset-${asset.id}`}
+                      className="stage-asset"
+                      src={asset.data_url}
+                      alt=""
+                      draggable={false}
+                      style={{
+                        left: `${asset.u * 100}%`,
+                        top: `${asset.v * 100}%`,
+                        width: `${asset.w_rel * frameW}px`,
+                        height: `${asset.h_rel * frameW}px`,
+                        transform: assetOverlayTransform(
+                          asset,
+                          previewFrame.meta.camera,
+                          enc,
+                          frameW,
+                          frameH,
+                        ),
+                        transformOrigin: "center",
+                      }}
+                    />
+                  ))}
+                </div>
               )}
               {previewFrame && previewLabels.length > 0 && (
                 <div className="stage-labels" aria-hidden="true">

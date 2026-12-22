@@ -33,6 +33,7 @@ import {
   withClampedPosition,
 } from "@/lib/partTransform";
 import {
+  assetOverlayTransform,
   labelOverlayTransform,
   labelResizePatch,
   labelSelectionWorldCorners,
@@ -957,6 +958,51 @@ function RasterStage() {
       }
     }
 
+    // Asset images are interactive HTML overlays; clicking one selects and
+    // drags its part using the exact image bounds even under perspective.
+    const assetTarget =
+      event.target instanceof Element ? event.target.closest("[data-asset-id]") : null;
+    if (assetTarget) {
+      const rawId = assetTarget.getAttribute("data-asset-id");
+      const assetId = rawId === null ? Number.NaN : Number(rawId);
+      const part = Number.isFinite(assetId)
+        ? current.parts.find((candidate) => candidate.id === assetId)
+        : undefined;
+      if (
+        part &&
+        !flags.hiddenParts.has(part.id) &&
+        !flags.lockedParts.has(part.id)
+      ) {
+        event.preventDefault();
+        try {
+          frame.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture is best-effort.
+        }
+        const store = useAppStore.getState();
+        store.select({ kind: "part", id: part.id });
+        const cam = metaRef.current?.camera ?? null;
+        const world = cam
+          ? unprojectToTopPlane(cam, u, v, current.enclosure.h)
+          : null;
+        const { center } = partAnchorWorld(part, current.enclosure);
+        const centre = partCenterMm(part, current.enclosure);
+        dragRef.current = {
+          id: part.id,
+          kind: part.kind,
+          pointerId: event.pointerId,
+          offX: world ? world.x - center[0] : 0,
+          offZ: world ? world.z - center[2] : 0,
+          origCx: centre.x,
+          origCz: centre.z,
+        };
+        store.beginGesture();
+        setGuides([]);
+        setDragging(true);
+        return;
+      }
+    }
+
     // Light gizmos sit on top of the scene: pick them before parts / marquee.
     const lights = (current.lights ?? []).filter(
       (light) => !flags.hiddenLights.has(light.id) && !flags.lockedLights.has(light.id),
@@ -1585,6 +1631,7 @@ function RasterStage() {
 
   const enclosure = project.enclosure;
   const labelsById = new Map(project.labels.map((label) => [label.id, label]));
+  const partsById = new Map(project.parts.map((part) => [part.id, part]));
   let guideProjector:
     | ((x: number, z: number) => { x: number; y: number } | null)
     | null = null;
@@ -1698,24 +1745,38 @@ function RasterStage() {
 
           {frameW > 0 && visibleAssets.length > 0 && (
             <div className="stage-labels" aria-hidden="true">
-              {visibleAssets.map((asset) => (
-                <img
-                  key={`asset-${asset.id}`}
-                  src={asset.data_url}
-                  alt=""
-                  draggable={false}
-                  style={{
-                    position: "absolute",
-                    left: `${asset.u * 100}%`,
-                    top: `${asset.v * 100}%`,
-                    width: `${asset.w_rel * frameW}px`,
-                    height: `${asset.h_rel * frameW}px`,
-                    transform: `translate(-50%, -50%) rotate(${asset.rotation}deg)`,
-                    pointerEvents: "none",
-                    userSelect: "none",
-                  }}
-                />
-              ))}
+              {visibleAssets.map((asset) => {
+                const source = partsById.get(asset.id);
+                const interactive =
+                  !!source &&
+                  source.kind === "Asset" &&
+                  !layerFlags.hiddenParts.has(asset.id) &&
+                  !layerFlags.lockedParts.has(asset.id);
+                return (
+                  <img
+                    key={`asset-${asset.id}`}
+                    className={clsx("stage-asset", interactive && "is-interactive")}
+                    data-asset-id={source ? asset.id : undefined}
+                    src={asset.data_url}
+                    alt=""
+                    draggable={false}
+                    style={{
+                      left: `${asset.u * 100}%`,
+                      top: `${asset.v * 100}%`,
+                      width: `${asset.w_rel * frameW}px`,
+                      height: `${asset.h_rel * frameW}px`,
+                      transform: assetOverlayTransform(
+                        asset,
+                        meta?.camera ?? null,
+                        enclosure,
+                        frameW,
+                        frameH,
+                      ),
+                      transformOrigin: "center",
+                    }}
+                  />
+                );
+              })}
             </div>
           )}
 

@@ -1,6 +1,13 @@
 import { clamp } from "./format";
 import { rotateTopLocal } from "./partTransform";
-import type { CameraMeta, Enclosure, Label, LabelMeta, LabelPatch } from "./types";
+import type {
+  AssetMeta,
+  CameraMeta,
+  Enclosure,
+  Label,
+  LabelMeta,
+  LabelPatch,
+} from "./types";
 
 /**
  * Shared geometry for text labels: the top-face anchor plane, selection
@@ -10,6 +17,8 @@ import type { CameraMeta, Enclosure, Label, LabelMeta, LabelPatch } from "./type
 
 /** Labels sit slightly above the faceplate, matching the preview/export. */
 export const LABEL_TOP_OFFSET_MM = 0.25;
+/** Assets sit on the faceplate at the same plane as the Rust preview overlay. */
+export const ASSET_TOP_OFFSET_MM = 0.2;
 /** Blender font size multiplier / CSS font-size scale used by the preview. */
 export const LABEL_FONT_SCALE = 1.38;
 /** Core `updateLabel` size limits, in millimetres. */
@@ -31,6 +40,11 @@ function dot3(a: Vec3, b: Vec3): number {
 /** World height of the label plane (enclosure top face + label offset). */
 export function labelTopY(enc: Pick<Enclosure, "h">): number {
   return enc.h + LABEL_TOP_OFFSET_MM;
+}
+
+/** World height of the asset plane (enclosure top face + asset offset). */
+export function assetTopY(enc: Pick<Enclosure, "h">): number {
+  return enc.h + ASSET_TOP_OFFSET_MM;
 }
 
 /** Nominal world font size in mm (the em box used by Blender and the preview). */
@@ -170,16 +184,15 @@ function unprojectToTopPlane(
 }
 
 /**
- * CSS transform for a label overlay in the 3D preview. The text is treated as
- * a flat rectangle lying on the enclosure's top face at the label's anchor:
- * its local axes are rotated in world space and projected through the active
- * camera, producing the same skew, foreshortening and perspective convergence
- * as geometry built into the pedal.
+ * CSS transform for a flat overlay rectangle lying on a horizontal plane of
+ * the pedal (top face at `topY`). Local axes are rotated in world space and
+ * projected through the active camera, producing the same skew, foreshortening
+ * and perspective convergence as geometry built into the pedal.
  */
-export function labelOverlayTransform(
+function overlayTransformOnPlane(
   meta: Pick<LabelMeta, "u" | "v" | "rotation">,
   cam: CameraMeta | null | undefined,
-  enc: Pick<Enclosure, "h">,
+  topY: number,
   frameW: number,
   frameH: number,
 ): string {
@@ -187,7 +200,6 @@ export function labelOverlayTransform(
   if (!cam || frameW <= 0 || frameH <= 0) {
     return rotateFallback;
   }
-  const topY = labelTopY(enc);
   const anchor = unprojectToTopPlane(cam, meta.u, meta.v, topY);
   if (!anchor) {
     return rotateFallback;
@@ -276,4 +288,26 @@ export function labelOverlayTransform(
   }
   const formatted = values.map((value) => Number(value.toFixed(6))).join(", ");
   return `translate(-50%, -50%) matrix3d(${formatted})`;
+}
+
+/** CSS transform for a label overlay on the enclosure's top face. */
+export function labelOverlayTransform(
+  meta: Pick<LabelMeta, "u" | "v" | "rotation">,
+  cam: CameraMeta | null | undefined,
+  enc: Pick<Enclosure, "h">,
+  frameW: number,
+  frameH: number,
+): string {
+  return overlayTransformOnPlane(meta, cam, labelTopY(enc), frameW, frameH);
+}
+
+/** CSS transform for an asset image overlay on the enclosure's top face. */
+export function assetOverlayTransform(
+  meta: Pick<AssetMeta, "u" | "v" | "rotation">,
+  cam: CameraMeta | null | undefined,
+  enc: Pick<Enclosure, "h">,
+  frameW: number,
+  frameH: number,
+): string {
+  return overlayTransformOnPlane(meta, cam, assetTopY(enc), frameW, frameH);
 }

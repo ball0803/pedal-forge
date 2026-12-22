@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assetOverlayTransform,
   labelOverlayTransform,
   labelResizePatch,
   labelSelectionTopCorners,
@@ -76,6 +77,35 @@ describe("labelOverlayTransform", () => {
     expect(
       labelOverlayTransform({ u: 0.5, v: 0.5, rotation: 12 }, null, { h: 31 }, 1024, 750),
     ).toBe("translate(-50%, -50%) rotate(12deg)");
+  });
+});
+
+describe("assetOverlayTransform", () => {
+  it("lays an asset on the perspective top face like a label", () => {
+    const transform = assetOverlayTransform(
+      { u: 0.5, v: 0.5, rotation: 0 },
+      angledPerspective,
+      { h: 31 },
+      1024,
+      750,
+    );
+    const args = matrixArgs(transform);
+    expect(args).toHaveLength(16);
+    expect(args[5]).toBeCloseTo(0.8, 3);
+    expect(Math.abs(args[7])).toBeGreaterThan(1e-4);
+  });
+
+  it("matches CSS rotate in a straight-down orthographic view", () => {
+    const transform = assetOverlayTransform(
+      { u: 0.5, v: 0.5, rotation: 90 },
+      topOrtho,
+      { h: 31 },
+      1024,
+      750,
+    );
+    expect(transform).toBe(
+      "translate(-50%, -50%) matrix3d(0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)",
+    );
   });
 });
 
