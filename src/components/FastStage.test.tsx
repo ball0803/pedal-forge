@@ -161,6 +161,15 @@ beforeEach(() => {
           ),
         };
       }
+      if (action.type === "updateParts") {
+        return {
+          ...project,
+          parts: project.parts.map((part) => {
+            const update = action.updates.find((entry) => entry.id === part.id);
+            return update ? { ...part, ...update.patch } : part;
+          }),
+        };
+      }
       return project;
     });
 });
@@ -756,6 +765,212 @@ describe("FastStage", () => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     });
 
+    it("renders quick state controls only for parts that carry state", () => {
+      const project = makeProject();
+      project.labels = [];
+      project.parts = [
+        makeKnob(1, { kind: "Footswitch", name: "Footswitch", size: 0, x: -18, z: 30 }),
+        makeKnob(2, { kind: "Toggle", name: "Tilt", x: 0, z: 30 }),
+        makeKnob(3, { kind: "Led", name: "LED", x: 18, z: 30 }),
+        makeKnob(4, { kind: "Knob", name: "Gain", x: -10, z: -20, value: 0.25 }),
+        makeKnob(5, {
+          kind: "Slider",
+          name: "Fader",
+          component: "slidepot-60mm-alps",
+          x: 10,
+          z: 0,
+          value: 0.75,
+        }),
+      ];
+      useAppStore.setState({
+        project,
+        selection: { kind: "parts", ids: [1, 2, 3, 4, 5] },
+      });
+      const view = render(<FastStage />);
+
+      expect(view.container.querySelectorAll('[data-state-control="toggle"]')).toHaveLength(3);
+      expect(view.container.querySelectorAll('[data-state-control="value"]')).toHaveLength(2);
+      expect(
+        view.container.querySelector('[data-state-part="1"][data-state-control="toggle"]'),
+      ).not.toBeNull();
+      expect(
+        view.container.querySelector('[data-state-part="4"][data-state-control="value"]'),
+      ).not.toBeNull();
+    });
+
+    it("toggles a stateful part from its selection outline control", async () => {
+      const project = makeProject();
+      project.labels = [];
+      project.parts = [
+        makeKnob(1, { kind: "Footswitch", name: "Footswitch", size: 0, on: false }),
+      ];
+      useAppStore.setState({ project, selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const control = view.container.querySelector(
+        '[data-state-control="toggle"][data-state-part="1"]',
+      ) as SVGGElement;
+      expect(control.getAttribute("data-state-value")).toBe("off");
+
+      fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updatePart", id: 1 });
+      if (action?.type === "updatePart") {
+        expect(action.patch.on).toBe(true);
+      }
+    });
+
+    it("sets a knob value by clicking its selection outline slider", async () => {
+      useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const svg = view.container.querySelector(".fast-svg") as SVGSVGElement;
+      svg.getBoundingClientRect = () => rect;
+      const control = view.container.querySelector(
+        '[data-state-control="value"][data-state-part="1"]',
+      ) as SVGGElement;
+      const transform = control.getAttribute("transform") ?? "";
+      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(transform);
+      expect(match).not.toBeNull();
+      const originX = Number(match?.[1]);
+      const track = view.container.querySelector(
+        '[data-state-track="1"]',
+      ) as SVGGElement;
+      const logicalX = originX + 38 + 112 * 0.8;
+      const clientX = (logicalX / LOGICAL_WIDTH) * rect.width;
+
+      fireEvent.pointerDown(track, { pointerId: 1, clientX, clientY: 100 });
+      await waitFor(() =>
+        expect(
+          view.container
+            .querySelector('[data-state-control="value"][data-state-part="1"]')
+            ?.getAttribute("data-state-value"),
+        ).toBe("0.800"),
+      );
+      fireEvent.pointerUp(track, { pointerId: 1, clientX, clientY: 100 });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updatePart", id: 1 });
+      if (action?.type === "updatePart") {
+        expect(action.patch.value).toBeCloseTo(0.8, 2);
+      }
+    });
+
+    it("steps a knob value with the plus/minus controls", async () => {
+      useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const plus = view.container.querySelector(
+        '[data-state-step="up"]',
+      ) as SVGGElement;
+
+      fireEvent.pointerDown(plus, { pointerId: 1, button: 0 });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updatePart", id: 1 });
+      if (action?.type === "updatePart") {
+        expect(action.patch.value).toBeCloseTo(0.6, 2);
+      }
+    });
+
+    it("ctrl-clicks parts to build and toggle a multi-selection in the preview", () => {
+      useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const knob = client(0, 0);
+      const footswitch = client(0, 30);
+
+      fireEvent.pointerDown(frame, {
+        pointerId: 1,
+        button: 0,
+        ctrlKey: true,
+        ...footswitch,
+      });
+      expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
+      const group = view.container.querySelector('[data-group-selection="true"]');
+      expect(group).not.toBeNull();
+      expect(group?.getAttribute("data-group-parts")).toBe("1,2");
+
+      // Ctrl-clicking an already selected part removes it again.
+      fireEvent.pointerDown(frame, {
+        pointerId: 2,
+        button: 0,
+        ctrlKey: true,
+        ...knob,
+      });
+      expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 2 });
+
+      fireEvent.pointerDown(frame, {
+        pointerId: 3,
+        button: 0,
+        ctrlKey: true,
+        ...footswitch,
+      });
+      expect(useAppStore.getState().selection).toEqual({ kind: "enclosure" });
+    });
+
+    it("ctrl-clicks labels and assets into a mixed multi-selection", () => {
+      const project = makeProject();
+      project.parts = [
+        makeKnob(1, {
+          kind: "Asset",
+          name: "Logo",
+          x: 0,
+          z: 0,
+          size: 12,
+          asset_data: "data:image/png;base64,AAAA",
+          asset_aspect: 1,
+        }),
+      ];
+      project.labels = [makeLabel(7, { text: "GAIN", x: 20, z: -20 })];
+      useAppStore.setState({ project, selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+
+      const labelSpan = view.container.querySelector(
+        '[data-label-id="7"]',
+      ) as HTMLElement;
+      expect(labelSpan).not.toBeNull();
+      fireEvent.pointerDown(labelSpan, {
+        pointerId: 1,
+        button: 0,
+        ctrlKey: true,
+        ...client(20, -20),
+      });
+      expect(useAppStore.getState().selection).toEqual({
+        kind: "layers",
+        refs: [
+          { kind: "part", id: 1 },
+          { kind: "label", id: 7 },
+        ],
+      });
+
+      // Ctrl-clicking the asset removes it while preserving the label.
+      fireEvent.pointerDown(frame, {
+        pointerId: 2,
+        button: 0,
+        ctrlKey: true,
+        ...client(0, 0),
+      });
+      expect(useAppStore.getState().selection).toEqual({ kind: "label", id: 7 });
+
+      // Ctrl-clicking the asset again restores the mixed selection.
+      fireEvent.pointerDown(frame, {
+        pointerId: 3,
+        button: 0,
+        ctrlKey: true,
+        ...client(0, 0),
+      });
+      expect(useAppStore.getState().selection).toEqual({
+        kind: "layers",
+        refs: [
+          { kind: "label", id: 7 },
+          { kind: "part", id: 1 },
+        ],
+      });
+    });
+
     it("draws a dashed group rectangle with corner and rotate handles for multiple selected parts", () => {
       useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
       const view = render(<FastStage />);
@@ -817,6 +1032,107 @@ describe("FastStage", () => {
       if (action?.type === "updatePart") {
         expect(action.patch.rotation).toBe(45);
       }
+    });
+
+    it("moves every selected part together when dragging the group", async () => {
+      useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...client(0, 0) });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...client(10, 5) });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...client(10, 5) });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updateParts" });
+      if (action?.type === "updateParts") {
+        const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
+        expect(updates.get(1)?.x).toBeCloseTo(10, 1);
+        expect(updates.get(1)?.z).toBeCloseTo(5, 1);
+        expect(updates.get(2)?.x).toBeCloseTo(10, 1);
+        expect(updates.get(2)?.z).toBeCloseTo(35, 1);
+      }
+      expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
+    });
+
+    it("resizes every selected part from the group corner", async () => {
+      useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const handle = view.container.querySelector(
+        '[data-resize-group="true"][data-resize-handle="2"]',
+      ) as SVGGElement;
+      expect(handle).not.toBeNull();
+
+      // Group bounds: x [-16, 16], z [-11, 46], centre (0, 17.5).
+      const centerZ = 17.5;
+      const factor = 1.2;
+      const targetX = 16 * factor;
+      const targetZ = centerZ + (46 - centerZ) * factor;
+      fireEvent.pointerDown(handle, { pointerId: 1, button: 0, ...client(16, 46) });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...client(targetX, targetZ) });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...client(targetX, targetZ) });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updateParts" });
+      if (action?.type === "updateParts") {
+        const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
+        expect(updates.get(1)?.size).toBeCloseTo(21.6, 1);
+        expect(updates.get(1)?.z).toBeCloseTo(-3.5, 1);
+        expect(updates.get(2)?.scale).toBeCloseTo(1.2, 2);
+        expect(updates.get(2)?.z).toBeCloseTo(32.5, 1);
+      }
+    });
+
+    it("rotates every selected part around the group centre", async () => {
+      useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const handle = view.container.querySelector(
+        '[data-rotate-group="true"]',
+      ) as SVGGElement;
+      expect(handle).not.toBeNull();
+      const ppm = topPpm(makeProject().enclosure);
+      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
+        handle.getAttribute("transform") ?? "",
+      );
+      expect(match).not.toBeNull();
+      const handleX = (Number(match?.[1]) - LOGICAL_WIDTH / 2) / ppm;
+      const handleZ = (Number(match?.[2]) - LOGICAL_HEIGHT / 2) / ppm;
+      const radius = 17.5 - handleZ;
+      fireEvent.pointerDown(handle, {
+        pointerId: 1,
+        button: 0,
+        ...client(handleX, handleZ),
+      });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...client(radius, 17.5) });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...client(radius, 17.5) });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updateParts" });
+      if (action?.type === "updateParts") {
+        const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
+        expect(updates.get(1)?.rotation).toBe(90);
+        expect(updates.get(1)?.x).toBeCloseTo(17.5, 1);
+        expect(updates.get(1)?.z).toBeCloseTo(17.5, 1);
+        expect(updates.get(2)?.rotation).toBe(90);
+        expect(updates.get(2)?.x).toBeCloseTo(-12.5, 1);
+        expect(updates.get(2)?.z).toBeCloseTo(17.5, 1);
+      }
+    });
+
+    it("collapses a multi-selection to one part on a click without dragging", () => {
+      useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const point = client(0, 0);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...point });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...point });
+
+      expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
     });
   });
 

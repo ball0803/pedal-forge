@@ -165,6 +165,32 @@ export function selectionPartIds(selection: Selection): number[] {
   return ids;
 }
 
+/**
+ * Toggles any layer target (part, label, light, group) in a selection
+ * (Ctrl/Cmd-click): removes it when already selected, otherwise adds it.
+ * Mixed selections are canonicalized through `selectionFromTargets`.
+ */
+export function toggleLayerTargetSelection(
+  selection: Selection,
+  target: LayerRef,
+): Selection {
+  const current = selectionTargets(selection).filter(
+    (candidate): candidate is LayerRef =>
+      candidate.kind !== "enclosure" && candidate.kind !== "background",
+  );
+  const key = layerTargetKey(target);
+  const exists = current.some((candidate) => layerTargetKey(candidate) === key);
+  const next = exists
+    ? current.filter((candidate) => layerTargetKey(candidate) !== key)
+    : [...current, target];
+  return selectionFromTargets(next);
+}
+
+/** Toggles one part in a selection, preserving any other selected targets. */
+export function togglePartSelection(selection: Selection, id: number): Selection {
+  return toggleLayerTargetSelection(selection, { kind: "part", id });
+}
+
 /* Tree lookup -------------------------------------------------------------- */
 
 export interface LayerLocation {

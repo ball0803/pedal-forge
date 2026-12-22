@@ -28,11 +28,19 @@ import {
 import { AXIS_VIEWS, type AxisDir } from "@/lib/viewAxes";
 import { clampPartPosition } from "@/lib/partGeometry";
 import {
+  boundingCorners,
   jackSelectionWorldCorners,
+  partPatchChanges,
   partResizePatch,
   partSelectionTopCorners,
+  partStateDescriptor,
+  partTopCenter,
+  resizePartsAround,
+  rotatePartsAround,
+  selectionGroupTopCenter,
   snapPartRotation,
   withClampedPosition,
+  type PartTransformMember,
 } from "@/lib/partTransform";
 import {
   assetOverlayTransform,
@@ -41,7 +49,13 @@ import {
   labelSelectionWorldCorners,
   labelTopY,
 } from "@/lib/labelTransform";
-import { effectiveLayerFlags, selectionPartIds } from "@/lib/layers";
+import {
+  effectiveLayerFlags,
+  selectionPartIds,
+  selectionTargets,
+  toggleLayerTargetSelection,
+  togglePartSelection,
+} from "@/lib/layers";
 import { snapPartMove, type SnapGuide } from "@/lib/snapping";
 import {
   DRAFT_SIZE,
@@ -58,6 +72,7 @@ import {
   type Part,
   type PartKind,
   type PartPatch,
+  type PartUpdate,
   type PreviewFrame,
   type PreviewMeta,
   type Project,
@@ -116,6 +131,17 @@ interface MarqueeDragInfo {
   additive: boolean;
 }
 
+interface DragMember {
+  id: number;
+  kind: PartKind;
+  startPart: Part;
+  startX: number;
+  startZ: number;
+  /** Centre at drag start, used by the Shift axis lock. */
+  centerX: number;
+  centerZ: number;
+}
+
 interface DragInfo {
   id: number;
   kind: PartKind;
@@ -125,12 +151,20 @@ interface DragInfo {
   /** Centre at drag start, used by the Shift axis lock. */
   origCx: number;
   origCz: number;
+  /** Selected parts moving together; the grabbed part is always first. */
+  members?: DragMember[];
+  /** Pointer position in top-view millimetres when the drag began. */
+  startWorld?: { x: number; z: number };
+  /** A click without movement collapses a multi-selection to the grabbed part. */
+  collapseToIdOnClick?: boolean;
 }
 
 interface PendingMove {
   x: number;
   z: number;
   guides: SnapGuide[];
+  /** Absolute positions for a multi-part move. */
+  updates?: PartUpdate[];
 }
 
 interface LightDragInfo {
@@ -160,6 +194,16 @@ interface RasterTransformDragInfo {
   plane: "top" | "side";
   startCenter: { a: number; b: number };
   startPoint: { a: number; b: number };
+  startDistance: number;
+  startAngle: number;
+}
+
+interface RasterGroupTransformDragInfo {
+  mode: "resize" | "rotate";
+  pointerId: number;
+  corner: number;
+  members: PartTransformMember[];
+  center: { x: number; z: number };
   startDistance: number;
   startAngle: number;
 }
@@ -461,6 +505,30 @@ function partIdsInMarquee(
   return ids;
 }
 
+/** Projected selection rectangle corners for a part in the 3D preview. */
+function partSelectionScreenCorners(
+  part: Part,
+  enclosure: Enclosure,
+  cam: CameraMeta,
+): { x: number; y: number }[] | null {
+  const worldCorners: Vec3[] =
+    part.kind === "Jack"
+      ? jackSelectionWorldCorners(part, enclosure)
+      : partSelectionTopCorners(part, enclosure).map((point) => [
+          point.x,
+          enclosure.h,
+          point.z,
+        ]);
+  const projected = worldCorners.map((point) => projectCamera(cam, point));
+  if (projected.some((point) => point === null)) {
+    return null;
+  }
+  return projected.map((point) => ({
+    x: point!.u * LOGICAL_WIDTH,
+    y: point!.v * LOGICAL_HEIGHT,
+  }));
+}
+
 function RasterStage() {
   const project = useAppStore((s) => s.project);
   const showBackground = resolveBackground(project?.background).visible !== false;
@@ -502,14 +570,19 @@ function RasterStage() {
   const orbitDragRef = useRef<OrbitDragInfo | null>(null);
   const marqueeDragRef = useRef<MarqueeDragInfo | null>(null);
   const transformDragRef = useRef<RasterTransformDragInfo | null>(null);
+  const groupTransformDragRef = useRef<RasterGroupTransformDragInfo | null>(null);
   const labelDragRef = useRef<LabelDragInfo | null>(null);
   const labelTransformDragRef = useRef<RasterLabelTransformDragInfo | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<PendingMove | null>(null);
   const pendingLightRef = useRef<PendingLightPatch | null>(null);
   const pendingTransformRef = useRef<{ id: number; patch: PartPatch } | null>(null);
+  const pendingGroupTransformRef = useRef<PartUpdate[] | null>(null);
   const pendingLabelMoveRef = useRef<{ id: number; x: number; z: number } | null>(null);
   const pendingLabelTransformRef = useRef<{ id: number; patch: LabelPatch } | null>(null);
+  const valueDragIdRef = useRef<number | null>(null);
+  const pendingStateValueRef = useRef<{ id: number; value: number } | null>(null);
+  const stateRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -702,14 +775,24 @@ function RasterStage() {
     pendingMoveRef.current = null;
     pendingLightRef.current = null;
     pendingTransformRef.current = null;
+    pendingGroupTransformRef.current = null;
     pendingLabelMoveRef.current = null;
     pendingLabelTransformRef.current = null;
+    if (stateRafRef.current !== null) {
+      cancelAnimationFrame(stateRafRef.current);
+      stateRafRef.current = null;
+    }
+    pendingStateValueRef.current = null;
+    const valueDragId = valueDragIdRef.current;
+    valueDragIdRef.current = null;
     const drag = dragRef.current;
     dragRef.current = null;
     const lightDrag = lightDragRef.current;
     lightDragRef.current = null;
     const transformDrag = transformDragRef.current;
     transformDragRef.current = null;
+    const groupTransformDrag = groupTransformDragRef.current;
+    groupTransformDragRef.current = null;
     const labelDrag = labelDragRef.current;
     labelDragRef.current = null;
     const labelTransformDrag = labelTransformDragRef.current;
@@ -726,6 +809,13 @@ function RasterStage() {
     }
     if (transformDrag) {
       releasePointerCapture(frameRef.current, transformDrag.pointerId);
+      void useAppStore.getState().endGesture();
+    }
+    if (groupTransformDrag) {
+      releasePointerCapture(frameRef.current, groupTransformDrag.pointerId);
+      void useAppStore.getState().endGesture();
+    }
+    if (valueDragId !== null) {
       void useAppStore.getState().endGesture();
     }
     if (labelDrag) {
@@ -823,6 +913,166 @@ function RasterStage() {
     setDragging(true);
   };
 
+  const beginGroupTransform = (
+    event: ReactPointerEvent<Element>,
+    mode: "resize" | "rotate",
+    corner = 0,
+  ): void => {
+    const frame = frameRef.current;
+    const store = useAppStore.getState();
+    const current = store.project;
+    const cam = metaRef.current?.camera ?? null;
+    if (!frame || !current || !cam) {
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    const parts: Part[] = [];
+    for (const id of selectionPartIds(store.selection)) {
+      const part = current.parts.find((candidate) => candidate.id === id);
+      if (!part || flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
+        continue;
+      }
+      parts.push(part);
+    }
+    if (parts.length < 2) {
+      return;
+    }
+    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const enc = current.enclosure;
+    const point = unprojectToTopPlane(cam, u, v, enc.h);
+    if (!point) {
+      return;
+    }
+    const groupCorners = boundingCorners(
+      parts.flatMap((part) => partSelectionScreenCorners(part, enc, cam) ?? []),
+    );
+    let center = selectionGroupTopCenter(parts, enc);
+    if (groupCorners) {
+      const centerHit = unprojectToTopPlane(
+        cam,
+        (groupCorners[0].x + groupCorners[1].x) * 0.5 / LOGICAL_WIDTH,
+        (groupCorners[0].y + groupCorners[2].y) * 0.5 / LOGICAL_HEIGHT,
+        enc.h,
+      );
+      if (centerHit) {
+        center = centerHit;
+      }
+    }
+    event.preventDefault();
+    try {
+      frame.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    const members: PartTransformMember[] = parts.map((part) => ({
+      id: part.id,
+      part,
+      center: partTopCenter(part, enc),
+    }));
+    const dx = point.x - center.x;
+    const dz = point.z - center.z;
+    groupTransformDragRef.current = {
+      mode,
+      pointerId: event.pointerId,
+      corner,
+      members,
+      center,
+      startDistance: Math.max(Math.hypot(dx, dz), 1e-3),
+      startAngle: Math.atan2(dz, dx),
+    };
+    pendingGroupTransformRef.current = null;
+    store.beginGesture();
+    setGuides([]);
+    setDragging(true);
+  };
+
+  const setPartStatePatch = (id: number, patch: PartPatch): void => {
+    const store = useAppStore.getState();
+    const current = store.project;
+    if (!current) {
+      return;
+    }
+    const part = current.parts.find((candidate) => candidate.id === id);
+    if (!part) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    if (flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
+      return;
+    }
+    if (!partPatchChanges(part, patch)) {
+      return;
+    }
+    void store.dispatch({ type: "updatePart", id, patch });
+  };
+
+  const togglePartState = (id: number): void => {
+    const current = useAppStore
+      .getState()
+      .project?.parts.find((candidate) => candidate.id === id);
+    if (!current) {
+      return;
+    }
+    setPartStatePatch(id, { on: !current.on });
+  };
+
+  const beginValueState = (id: number): void => {
+    if (valueDragIdRef.current === id) {
+      return;
+    }
+    valueDragIdRef.current = id;
+    pendingStateValueRef.current = null;
+    useAppStore.getState().beginGesture();
+  };
+
+  const inputValueState = (id: number, value: number): void => {
+    pendingStateValueRef.current = { id, value: clamp(value, 0, 1) };
+    if (stateRafRef.current !== null) {
+      return;
+    }
+    stateRafRef.current = window.requestAnimationFrame(() => {
+      stateRafRef.current = null;
+      const pending = pendingStateValueRef.current;
+      pendingStateValueRef.current = null;
+      if (!pending) {
+        return;
+      }
+      void useAppStore
+        .getState()
+        .gestureAction({
+          type: "updatePart",
+          id: pending.id,
+          patch: { value: pending.value },
+        });
+    });
+  };
+
+  const commitValueState = (id: number, value: number): void => {
+    const next = clamp(value, 0, 1);
+    if (valueDragIdRef.current === id) {
+      valueDragIdRef.current = null;
+      if (stateRafRef.current !== null) {
+        cancelAnimationFrame(stateRafRef.current);
+        stateRafRef.current = null;
+      }
+      pendingStateValueRef.current = null;
+      const store = useAppStore.getState();
+      void store.gestureAction({
+        type: "updatePart",
+        id,
+        patch: { value: next },
+      });
+      void store.endGesture();
+    } else {
+      setPartStatePatch(id, { value: next });
+    }
+  };
+
   const beginLabelTransform = (
     event: ReactPointerEvent<Element>,
     id: number,
@@ -882,6 +1132,74 @@ function RasterStage() {
     setDragging(true);
   };
 
+  const startPartPointerDrag = (
+    part: Part,
+    pointerId: number,
+    pointerWorld: { x: number; z: number } | null,
+    offX: number,
+    offZ: number,
+    origCx: number,
+    origCz: number,
+  ): void => {
+    const store = useAppStore.getState();
+    const current = store.project;
+    if (!current) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    const selectedIds = selectionPartIds(store.selection);
+    const inMulti = selectedIds.length > 1 && selectedIds.includes(part.id);
+    let members: DragMember[] | undefined;
+    let startWorld: { x: number; z: number } | undefined;
+    if (inMulti && pointerWorld) {
+      const others: Part[] = [];
+      for (const id of selectedIds) {
+        if (id === part.id) {
+          continue;
+        }
+        const candidate = current.parts.find((candidate) => candidate.id === id);
+        if (
+          !candidate ||
+          flags.hiddenParts.has(id) ||
+          flags.lockedParts.has(id)
+        ) {
+          continue;
+        }
+        others.push(candidate);
+      }
+      if (others.length > 0) {
+        members = [part, ...others].map((member) => ({
+          id: member.id,
+          kind: member.kind,
+          startPart: member,
+          startX: member.x,
+          startZ: member.z,
+          centerX: partCenterMm(member, current.enclosure).x,
+          centerZ: member.z,
+        }));
+        startWorld = { x: pointerWorld.x, z: pointerWorld.z };
+      }
+    }
+    if (!members) {
+      store.select({ kind: "part", id: part.id });
+    }
+    dragRef.current = {
+      id: part.id,
+      kind: part.kind,
+      pointerId,
+      offX,
+      offZ,
+      origCx,
+      origCz,
+      ...(members && startWorld
+        ? { members, startWorld, collapseToIdOnClick: true }
+        : {}),
+    };
+    store.beginGesture();
+    setGuides([]);
+    setDragging(true);
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 && event.button !== 2) {
       return;
@@ -934,12 +1252,21 @@ function RasterStage() {
         !flags.lockedLabels.has(label.id)
       ) {
         event.preventDefault();
+        const store = useAppStore.getState();
+        if (event.ctrlKey || event.metaKey) {
+          store.select(
+            toggleLayerTargetSelection(store.selection, {
+              kind: "label",
+              id: label.id,
+            }),
+          );
+          return;
+        }
         try {
           frame.setPointerCapture(event.pointerId);
         } catch {
           // Pointer capture is best-effort.
         }
-        const store = useAppStore.getState();
         store.select({ kind: "label", id: label.id });
         const cam = metaRef.current?.camera ?? null;
         const world = cam
@@ -977,31 +1304,36 @@ function RasterStage() {
         !flags.lockedParts.has(part.id)
       ) {
         event.preventDefault();
+        const store = useAppStore.getState();
+        if (event.ctrlKey || event.metaKey) {
+          store.select(
+            toggleLayerTargetSelection(store.selection, {
+              kind: "part",
+              id: part.id,
+            }),
+          );
+          return;
+        }
         try {
           frame.setPointerCapture(event.pointerId);
         } catch {
           // Pointer capture is best-effort.
         }
-        const store = useAppStore.getState();
-        store.select({ kind: "part", id: part.id });
         const cam = metaRef.current?.camera ?? null;
         const world = cam
           ? unprojectToTopPlane(cam, u, v, current.enclosure.h)
           : null;
         const { center } = partAnchorWorld(part, current.enclosure);
         const centre = partCenterMm(part, current.enclosure);
-        dragRef.current = {
-          id: part.id,
-          kind: part.kind,
-          pointerId: event.pointerId,
-          offX: world ? world.x - center[0] : 0,
-          offZ: world ? world.z - center[2] : 0,
-          origCx: centre.x,
-          origCz: centre.z,
-        };
-        store.beginGesture();
-        setGuides([]);
-        setDragging(true);
+        startPartPointerDrag(
+          part,
+          event.pointerId,
+          world,
+          world ? world.x - center[0] : 0,
+          world ? world.z - center[2] : 0,
+          centre.x,
+          centre.z,
+        );
         return;
       }
     }
@@ -1064,32 +1396,36 @@ function RasterStage() {
     const cam = metaRef.current?.camera ?? null;
     const hit = cam ? pick3d(current, cam, u, v, rect) : null;
     if (hit) {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const store = useAppStore.getState();
+        store.select(togglePartSelection(store.selection, hit.id));
+        return;
+      }
       event.preventDefault();
       try {
         frame.setPointerCapture(event.pointerId);
       } catch {
         // Pointer capture is best-effort.
       }
-      const store = useAppStore.getState();
-      store.select({ kind: "part", id: hit.id });
       const part = current.parts.find((candidate) => candidate.id === hit.id);
       if (!part) {
         return;
       }
+      const pointerWorld = cam
+        ? unprojectToTopPlane(cam, u, v, current.enclosure.h)
+        : null;
       const { center } = partAnchorWorld(part, current.enclosure);
       const centre = partCenterMm(part, current.enclosure);
-      dragRef.current = {
-        id: part.id,
-        kind: part.kind,
-        pointerId: event.pointerId,
-        offX: part.kind === "Jack" ? 0 : hit.x - center[0],
-        offZ: hit.z - center[2],
-        origCx: centre.x,
-        origCz: centre.z,
-      };
-      store.beginGesture();
-      setGuides([]);
-      setDragging(true);
+      startPartPointerDrag(
+        part,
+        event.pointerId,
+        pointerWorld,
+        part.kind === "Jack" ? 0 : hit.x - center[0],
+        hit.z - center[2],
+        centre.x,
+        centre.z,
+      );
       return;
     }
     // Left-drag on the background draws a box selection instead of orbiting.
@@ -1279,6 +1615,65 @@ function RasterStage() {
       });
       return;
     }
+    const groupTransformDrag = groupTransformDragRef.current;
+    if (groupTransformDrag && groupTransformDrag.pointerId === event.pointerId) {
+      const cam = metaRef.current?.camera ?? null;
+      if (!cam) {
+        return;
+      }
+      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      const point = unprojectToTopPlane(cam, u, v, current.enclosure.h);
+      if (!point) {
+        return;
+      }
+      const enc = current.enclosure;
+      let updates: PartUpdate[];
+      if (groupTransformDrag.mode === "rotate") {
+        const angle = Math.atan2(
+          point.z - groupTransformDrag.center.z,
+          point.x - groupTransformDrag.center.x,
+        );
+        let deltaDeg = ((angle - groupTransformDrag.startAngle) * 180) / Math.PI;
+        deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
+        const snap = useAppStore.getState().snapEnabled && !event.altKey;
+        updates = rotatePartsAround(
+          groupTransformDrag.members,
+          groupTransformDrag.center,
+          deltaDeg,
+          snap,
+          enc,
+        );
+      } else {
+        const distance = Math.hypot(
+          point.x - groupTransformDrag.center.x,
+          point.z - groupTransformDrag.center.z,
+        );
+        const factor = distance / groupTransformDrag.startDistance;
+        updates = resizePartsAround(
+          groupTransformDrag.members,
+          groupTransformDrag.center,
+          factor,
+          enc,
+        );
+      }
+      pendingGroupTransformRef.current = updates;
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const pending = pendingGroupTransformRef.current;
+        pendingGroupTransformRef.current = null;
+        if (!pending) {
+          return;
+        }
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updateParts", updates: pending });
+      });
+      return;
+    }
     const marqueeDrag = marqueeDragRef.current;
     if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
       const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
@@ -1361,6 +1756,100 @@ function RasterStage() {
     if (!world) {
       return;
     }
+    if (drag.members && drag.members.length > 1 && drag.startWorld) {
+      const members = drag.members;
+      const primary = members[0];
+      const memberIds = new Set(members.map((member) => member.id));
+      const snapProject = {
+        ...current,
+        parts: current.parts
+          .filter((part) => part.id === primary.id || !memberIds.has(part.id))
+          .map((part) => (part.id === primary.id ? primary.startPart : part)),
+      };
+      const enc = current.enclosure;
+      const deltaX = world.x - drag.startWorld.x;
+      const deltaZ = world.z - drag.startWorld.z;
+      const rawX = primary.kind === "Jack" ? 0 : primary.startX + deltaX;
+      const rawZ = primary.startZ + deltaZ;
+      const clamped = clampPartPosition(primary.startPart, rawX, rawZ, enc);
+      let baseX = clamped.x;
+      let baseZ = clamped.z;
+      let lockAxis: "x" | "z" | null = null;
+      if (event.shiftKey && primary.kind !== "Jack") {
+        const dx = baseX - primary.centerX;
+        const dz = baseZ - primary.centerZ;
+        if (Math.abs(dx) >= Math.abs(dz)) {
+          lockAxis = "z";
+          baseZ = primary.centerZ;
+        } else {
+          lockAxis = "x";
+          baseX = primary.centerX;
+        }
+      }
+      const snapped = snapPartMove(
+        snapProject,
+        primary.id,
+        { x: baseX, z: baseZ },
+        {
+          thresholdMm: 1.5,
+          enabled: useAppStore.getState().snapEnabled && !event.altKey,
+          lockAxis,
+          clampPosition: (px, pz) =>
+            clampPartPosition(primary.startPart, px, pz, enc),
+        },
+      );
+      const finalDx =
+        primary.kind === "Jack" ? deltaX : snapped.x - primary.startX;
+      const finalDz = snapped.z - primary.startZ;
+      const updates: PartUpdate[] = members.map((member) => {
+        const part = member.startPart;
+        if (part.kind === "Jack") {
+          const z = clampPartPosition(
+            part,
+            0,
+            member.startZ + finalDz,
+            enc,
+          ).z;
+          return { id: member.id, patch: { z } };
+        }
+        const pos = clampPartPosition(
+          part,
+          member.startX + finalDx,
+          member.startZ + finalDz,
+          enc,
+        );
+        return { id: member.id, patch: { x: pos.x, z: pos.z } };
+      });
+      pendingMoveRef.current = {
+        x: snapped.x,
+        z: snapped.z,
+        guides: snapped.guides,
+        updates,
+      };
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const move = pendingMoveRef.current;
+        const active = dragRef.current;
+        pendingMoveRef.current = null;
+        if (!move || !active) {
+          return;
+        }
+        setGuides(move.guides);
+        if (move.updates && move.updates.length > 0) {
+          void useAppStore
+            .getState()
+            .gestureAction({ type: "updateParts", updates: move.updates });
+        } else {
+          void useAppStore
+            .getState()
+            .gestureAction({ type: "movePart", id: active.id, x: move.x, z: move.z });
+        }
+      });
+      return;
+    }
     const x = drag.kind === "Jack" ? 0 : world.x - drag.offX;
     const z = world.z - drag.offZ;
     const part = current.parts.find((candidate) => candidate.id === drag.id);
@@ -1423,6 +1912,8 @@ function RasterStage() {
     pendingLightRef.current = null;
     const pendingTransform = pendingTransformRef.current;
     pendingTransformRef.current = null;
+    const pendingGroupTransform = pendingGroupTransformRef.current;
+    pendingGroupTransformRef.current = null;
     const pendingLabelMove = pendingLabelMoveRef.current;
     pendingLabelMoveRef.current = null;
     const pendingLabelTransform = pendingLabelTransformRef.current;
@@ -1514,6 +2005,18 @@ function RasterStage() {
       }
       void useAppStore.getState().endGesture();
     }
+    const groupTransformDrag = groupTransformDragRef.current;
+    if (groupTransformDrag && groupTransformDrag.pointerId === event.pointerId) {
+      groupTransformDragRef.current = null;
+      setDragging(false);
+      setGuides([]);
+      if (pendingGroupTransform) {
+        void useAppStore
+          .getState()
+          .gestureAction({ type: "updateParts", updates: pendingGroupTransform });
+      }
+      void useAppStore.getState().endGesture();
+    }
     const labelTransformDrag = labelTransformDragRef.current;
     if (labelTransformDrag && labelTransformDrag.pointerId === event.pointerId) {
       labelTransformDragRef.current = null;
@@ -1551,6 +2054,37 @@ function RasterStage() {
       dragRef.current = null;
       setDragging(false);
       setGuides([]);
+      if (drag.members && drag.members.length > 1 && drag.startWorld) {
+        const moved = (pending?.updates ?? []).some((update) => {
+          const member = drag.members?.find(
+            (candidate) => candidate.id === update.id,
+          );
+          if (!member) {
+            return false;
+          }
+          if (member.kind === "Jack") {
+            return (
+              Math.abs((update.patch.z ?? member.startZ) - member.startZ) >
+              1e-6
+            );
+          }
+          return (
+            Math.abs((update.patch.x ?? member.startX) - member.startX) >
+              1e-6 ||
+            Math.abs((update.patch.z ?? member.startZ) - member.startZ) >
+              1e-6
+          );
+        });
+        if (moved && pending?.updates) {
+          void useAppStore
+            .getState()
+            .gestureAction({ type: "updateParts", updates: pending.updates });
+        } else if (!moved && drag.collapseToIdOnClick) {
+          useAppStore.getState().select({ kind: "part", id: drag.id });
+        }
+        void useAppStore.getState().endGesture();
+        return;
+      }
       if (pending) {
         void useAppStore
           .getState()
@@ -1583,30 +2117,30 @@ function RasterStage() {
       if (!part || layerFlags.hiddenParts.has(part.id)) {
         continue;
       }
-      const worldCorners: [number, number, number][] =
-        part.kind === "Jack"
-          ? jackSelectionWorldCorners(part, project.enclosure)
-          : partSelectionTopCorners(part, project.enclosure).map(
-              (point) => [point.x, project.enclosure.h, point.z] as [number, number, number],
-            );
-      const projected = worldCorners.map((point) => projectCamera(cam, point));
-      if (projected.every((point) => point !== null)) {
+      const corners = partSelectionScreenCorners(part, project.enclosure, cam);
+      if (corners) {
         selectionBoxes.push({
           id: part.id,
-          corners: projected.map((point) => ({
-            x: point!.u * LOGICAL_WIDTH,
-            y: point!.v * LOGICAL_HEIGHT,
-          })),
+          corners,
+          state: layerFlags.lockedParts.has(part.id)
+            ? undefined
+            : partStateDescriptor(part) ?? undefined,
         });
       }
     }
   }
 
   const labelSelectionBoxes: SelectionBox[] = [];
-  if (selection.kind === "label" && meta?.camera) {
-    const label = project.labels.find((candidate) => candidate.id === selection.id);
-    if (label && !layerFlags.hiddenLabels.has(label.id)) {
-      const cam = meta.camera;
+  if (meta?.camera) {
+    const cam = meta.camera;
+    for (const target of selectionTargets(selection)) {
+      if (target.kind !== "label") {
+        continue;
+      }
+      const label = project.labels.find((candidate) => candidate.id === target.id);
+      if (!label || layerFlags.hiddenLabels.has(label.id)) {
+        continue;
+      }
       const projected = labelSelectionWorldCorners(
         label,
         project.enclosure,
@@ -1711,6 +2245,16 @@ function RasterStage() {
                 onRotatePointerDown={(event, id) =>
                   beginPartTransform(event, id, "rotate")
                 }
+                onGroupCornerPointerDown={(event, corner) =>
+                  beginGroupTransform(event, "resize", corner)
+                }
+                onGroupRotatePointerDown={(event) =>
+                  beginGroupTransform(event, "rotate")
+                }
+                onToggleState={togglePartState}
+                onValueStart={beginValueState}
+                onValueInput={inputValueState}
+                onValueCommit={commitValueState}
               />
               <PartSelectionOverlay
                 boxes={labelSelectionBoxes}

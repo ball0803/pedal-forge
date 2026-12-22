@@ -1,7 +1,7 @@
 import { clamp } from "./format";
 import { clampPartPosition, knobDiameter, ledDiameter, partCenterX, partScale } from "./partGeometry";
 import { sliderHalfExtents } from "./components";
-import type { Enclosure, Part, PartPatch } from "./types";
+import type { Enclosure, Part, PartPatch, PartUpdate } from "./types";
 
 /**
  * Shared geometry and editing rules for the part selection rectangle:
@@ -27,6 +27,28 @@ export interface Vec2 {
 export interface PartSelectionExtents {
   hx: number;
   hz: number;
+}
+
+/** Quick-edit state exposed beside a selected part's outline. */
+export type PartStateDescriptor =
+  | { kind: "toggle"; on: boolean; label: string }
+  | { kind: "value"; value: number; label: string };
+
+/** Returns the editable state for parts that carry one, or null otherwise. */
+export function partStateDescriptor(part: Part): PartStateDescriptor | null {
+  switch (part.kind) {
+    case "Toggle":
+      return { kind: "toggle", on: Boolean(part.on), label: "Tilted" };
+    case "Led":
+      return { kind: "toggle", on: Boolean(part.on), label: "Lit" };
+    case "Footswitch":
+      return { kind: "toggle", on: Boolean(part.on), label: "Pressed" };
+    case "Knob":
+    case "Slider":
+      return { kind: "value", value: clamp(part.value ?? 0, 0, 1), label: "Value" };
+    default:
+      return null;
+  }
 }
 
 /** Wraps an angle in degrees into (-180, 180]. */
@@ -276,6 +298,12 @@ export function partPatchChanges(part: Part, patch: PartPatch): boolean {
   if (patch.rotation !== undefined && Math.abs(patch.rotation - (part.rotation ?? 0)) > 1e-4) {
     return true;
   }
+  if (patch.on !== undefined && patch.on !== part.on) {
+    return true;
+  }
+  if (patch.value !== undefined && Math.abs(patch.value - part.value) > 1e-4) {
+    return true;
+  }
   return false;
 }
 
@@ -295,4 +323,144 @@ export function withClampedPosition(
     out.z = clamped.z;
   }
   return out;
+}
+
+/** A selected part snapshot and its top-view centre at the start of a group drag. */
+export interface PartTransformMember {
+  id: number;
+  part: Part;
+  center: Vec2;
+}
+
+/** Top-view centre in millimetres; side-mounted jacks sit on their wall. */
+export function partTopCenter(part: Part, enclosure: Pick<Enclosure, "w">): Vec2 {
+  return { x: partCenterX(part, enclosure), z: part.z };
+}
+
+/**
+ * Axis-aligned rectangle around stage-space points, ordered top-left,
+ * top-right, bottom-right, bottom-left. Returns null when the list is empty.
+ */
+export function boundingCorners(
+  points: readonly { x: number; y: number }[],
+): { x: number; y: number }[] | null {
+  if (points.length === 0) {
+    return null;
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+    return null;
+  }
+  return [
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    { x: maxX, y: maxY },
+    { x: minX, y: maxY },
+  ];
+}
+
+/** Centre of the top-view bounding rectangle around a group of parts. */
+export function selectionGroupTopCenter(
+  parts: readonly Part[],
+  enclosure: Pick<Enclosure, "w">,
+): Vec2 {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const part of parts) {
+    for (const corner of partSelectionTopCorners(part, enclosure)) {
+      minX = Math.min(minX, corner.x);
+      maxX = Math.max(maxX, corner.x);
+      minZ = Math.min(minZ, corner.z);
+      maxZ = Math.max(maxZ, corner.z);
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minZ)) {
+    return { x: 0, z: 0 };
+  }
+  return { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 };
+}
+
+/**
+ * Uniformly scales every member around `center`, moving each centre away
+ * from/toward the group centre while resizing the part itself.
+ */
+export function resizePartsAround(
+  members: readonly PartTransformMember[],
+  center: Vec2,
+  factor: number,
+  enclosure: Pick<Enclosure, "w" | "d">,
+): PartUpdate[] {
+  const safe = Number.isFinite(factor) ? Math.max(0.05, factor) : 1;
+  return members.map((member) => {
+    const { part } = member;
+    const newCenter = {
+      x: center.x + (member.center.x - center.x) * safe,
+      z: center.z + (member.center.z - center.z) * safe,
+    };
+    const patch: PartPatch = { ...partResizePatch(part, safe) };
+    if (part.kind !== "Jack" && Math.abs(newCenter.x - part.x) > 1e-4) {
+      patch.x = newCenter.x;
+    }
+    if (Math.abs(newCenter.z - part.z) > 1e-4) {
+      patch.z = newCenter.z;
+    }
+    return {
+      id: member.id,
+      patch: withClampedPosition(part, patch, enclosure),
+    };
+  });
+}
+
+/**
+ * Rotates every member by one shared delta around `center`: each part's
+ * rotation advances by the delta and its centre orbits the group centre.
+ * Snapping uses the first member's start rotation as the group reference so
+ * all members keep their relative angles.
+ */
+export function rotatePartsAround(
+  members: readonly PartTransformMember[],
+  center: Vec2,
+  deltaDeg: number,
+  snap: boolean,
+  enclosure: Pick<Enclosure, "w" | "d">,
+): PartUpdate[] {
+  const reference = members[0];
+  const referenceRotation = reference?.part.rotation ?? 0;
+  const appliedDelta = snap
+    ? normalizePartRotation(
+        snapPartRotation(referenceRotation + deltaDeg, true) - referenceRotation,
+      )
+    : normalizePartRotation(deltaDeg);
+  return members.map((member) => {
+    const { part } = member;
+    const rotation = normalizePartRotation((part.rotation ?? 0) + appliedDelta);
+    const offset = rotateTopLocal(
+      member.center.x - center.x,
+      member.center.z - center.z,
+      appliedDelta,
+    );
+    const newCenter = { x: center.x + offset.x, z: center.z + offset.z };
+    const patch: PartPatch = { rotation };
+    if (part.kind !== "Jack" && Math.abs(newCenter.x - part.x) > 1e-4) {
+      patch.x = newCenter.x;
+    }
+    if (Math.abs(newCenter.z - part.z) > 1e-4) {
+      patch.z = newCenter.z;
+    }
+    return {
+      id: member.id,
+      patch: withClampedPosition(part, patch, enclosure),
+    };
+  });
 }

@@ -421,6 +421,12 @@ export interface BackgroundPatch {
   locked?: boolean;
 }
 
+/** One part patch inside a batch `updateParts` action. */
+export interface PartUpdate {
+  id: number;
+  patch: PartPatch;
+}
+
 export type Action =
   | { type: "setProjectName"; name: string }
   | { type: "applyPreset"; preset: string }
@@ -440,6 +446,7 @@ export type Action =
   | { type: "deletePart"; id: number }
   | { type: "movePart"; id: number; x: number; z: number }
   | { type: "updatePart"; id: number; patch: PartPatch }
+  | { type: "updateParts"; updates: PartUpdate[] }
   | { type: "setPartGradient"; id: number; slot: GradientSlot; gradient: Gradient | null }
   | { type: "setComponent"; id: number; component: string }
   | { type: "resetPartSize"; id: number }

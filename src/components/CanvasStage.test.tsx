@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import type { Part, PreviewFrame, Project } from "@/lib/types";
+import {
+  LOGICAL_HEIGHT,
+  LOGICAL_WIDTH,
+  type Part,
+  type PreviewFrame,
+  type Project,
+} from "@/lib/types";
 import { DEFAULT_BACKGROUND } from "@/lib/background";
 
 vi.mock("@/lib/ipc", () => ({
@@ -139,6 +145,36 @@ beforeEach(() => {
   useAppStore.setState(createInitialData());
   useAppStore.setState({ project: makeProject(), viewMode: "3d" });
   mocked.renderPreview.mockReset().mockReturnValue(new Promise(() => undefined));
+  mocked.applyAction
+    .mockReset()
+    .mockImplementation(async (project, action) => {
+      if (action.type === "movePart") {
+        return {
+          ...project,
+          parts: project.parts.map((part) =>
+            part.id === action.id ? { ...part, x: action.x, z: action.z } : part,
+          ),
+        };
+      }
+      if (action.type === "updatePart") {
+        return {
+          ...project,
+          parts: project.parts.map((part) =>
+            part.id === action.id ? { ...part, ...action.patch } : part,
+          ),
+        };
+      }
+      if (action.type === "updateParts") {
+        return {
+          ...project,
+          parts: project.parts.map((part) => {
+            const update = action.updates.find((entry) => entry.id === part.id);
+            return update ? { ...part, ...update.patch } : part;
+          }),
+        };
+      }
+      return project;
+    });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
   vi.stubGlobal("ImageData", ImageDataStub);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
@@ -239,5 +275,228 @@ describe("CanvasStage 3D preview pointer controls", () => {
     ).toBe("10 6");
     expect(view.container.querySelectorAll("[data-resize-handle]")).toHaveLength(4);
     expect(view.container.querySelectorAll("[data-rotate-handle]")).toHaveLength(1);
+    expect(view.container.querySelectorAll('[data-state-control="value"]')).toHaveLength(1);
+  });
+
+  it("ctrl-clicks labels and assets in the 3D preview into a mixed selection", async () => {
+    const project = makeProject();
+    project.parts = [
+      makeKnob(1),
+      makeKnob(3, {
+        kind: "Asset",
+        name: "Logo",
+        x: 18,
+        z: 0,
+        size: 10,
+        asset_data: "data:image/png;base64,AAAA",
+        asset_aspect: 1,
+      }),
+    ];
+    project.labels = [
+      {
+        id: 1,
+        text: "GAIN",
+        x: 0,
+        z: 0,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "part", id: 1 } });
+    const frameData = makeFrame();
+    frameData.meta.labels = [
+      {
+        id: 1,
+        text: "GAIN",
+        u: 0.5,
+        v: 0.5,
+        font_rel: 0.04,
+        rotation: 0,
+        font: 0,
+        color: [0.95, 0.95, 0.9],
+        visible: true,
+      },
+    ];
+    frameData.meta.assets = [
+      {
+        id: 3,
+        u: 0.5,
+        v: 0.5,
+        w_rel: 0.1,
+        h_rel: 0.1,
+        rotation: 0,
+        data_url: "data:image/png;base64,AAAA",
+        visible: true,
+      },
+    ];
+    mocked.renderPreview.mockResolvedValue(frameData);
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-asset")).not.toBeNull());
+
+    const labelSpan = view.container.querySelector(
+      '[data-label-id="1"]',
+    ) as HTMLElement;
+    expect(labelSpan).not.toBeNull();
+    fireEvent.pointerDown(labelSpan, {
+      pointerId: 1,
+      button: 0,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(useAppStore.getState().selection).toEqual({
+      kind: "layers",
+      refs: [
+        { kind: "part", id: 1 },
+        { kind: "label", id: 1 },
+      ],
+    });
+
+    const assetImg = view.container.querySelector(
+      '[data-asset-id="3"]',
+    ) as HTMLElement;
+    fireEvent.pointerDown(assetImg, {
+      pointerId: 2,
+      button: 0,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(useAppStore.getState().selection).toEqual({
+      kind: "layers",
+      refs: [
+        { kind: "part", id: 1 },
+        { kind: "label", id: 1 },
+        { kind: "part", id: 3 },
+      ],
+    });
+  });
+
+  it("ctrl-clicks parts in the 3D preview to toggle a multi-selection", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    useAppStore.setState({ selection: { kind: "part", id: 1 } });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+
+    // Top orthographic camera: knob at world (0, 0) → logical (512, 375) → client (400, 300);
+    // footswitch at world (0, 30) → logical (512, 405) → client (400, 324).
+    fireEvent.pointerDown(frame, {
+      pointerId: 1,
+      button: 0,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 324,
+    });
+    expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-group-selection="true"]')
+          ?.getAttribute("data-group-parts"),
+      ).toBe("1,2"),
+    );
+
+    fireEvent.pointerDown(frame, {
+      pointerId: 2,
+      button: 0,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 2 });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-part-selection-id="2"]')).not.toBeNull(),
+    );
+  });
+
+  it("moves every selected part together from the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+
+    // Orthographic 1 logical px/mm camera: world (0, 0) → client (400, 300).
+    fireEvent.pointerDown(frame, {
+      pointerId: 1,
+      button: 0,
+      clientX: 400,
+      clientY: 300,
+    });
+    const moveX = 400 + (10 / LOGICAL_WIDTH) * rect.width;
+    const moveY = 300 + (5 / LOGICAL_HEIGHT) * rect.height;
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: moveX, clientY: moveY });
+    fireEvent.pointerUp(frame, { pointerId: 1, clientX: moveX, clientY: moveY });
+
+    await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+    const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    expect(action).toMatchObject({ type: "updateParts" });
+    if (action?.type === "updateParts") {
+      const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
+      expect(updates.get(1)?.x).toBeCloseTo(10, 1);
+      expect(updates.get(1)?.z).toBeCloseTo(5, 1);
+      expect(updates.get(2)?.x).toBeCloseTo(10, 1);
+      expect(updates.get(2)?.z).toBeCloseTo(35, 1);
+    }
+  });
+
+  it("rotates every selected part around the group centre in the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+    const handle = view.container.querySelector(
+      '[data-rotate-group="true"]',
+    ) as SVGGElement;
+    expect(handle).not.toBeNull();
+    const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
+      handle.getAttribute("transform") ?? "",
+    );
+    expect(match).not.toBeNull();
+    const logicalX = Number(match?.[1]);
+    const logicalY = Number(match?.[2]);
+    // Group centre at world (0, 17.5), logical (512, 392.5): quarter turn.
+    const centerX = 512;
+    const centerY = 392.5;
+    const dx = logicalX - centerX;
+    const dy = logicalY - centerY;
+    const targetX = centerX - dy;
+    const targetY = centerY + dx;
+    fireEvent.pointerDown(handle, {
+      pointerId: 1,
+      button: 0,
+      clientX: (logicalX / LOGICAL_WIDTH) * rect.width,
+      clientY: (logicalY / LOGICAL_HEIGHT) * rect.height,
+    });
+    fireEvent.pointerMove(frame, {
+      pointerId: 1,
+      clientX: (targetX / LOGICAL_WIDTH) * rect.width,
+      clientY: (targetY / LOGICAL_HEIGHT) * rect.height,
+    });
+    fireEvent.pointerUp(frame, {
+      pointerId: 1,
+      clientX: (targetX / LOGICAL_WIDTH) * rect.width,
+      clientY: (targetY / LOGICAL_HEIGHT) * rect.height,
+    });
+
+    await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+    const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    expect(action).toMatchObject({ type: "updateParts" });
+    if (action?.type === "updateParts") {
+      const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
+      expect(updates.get(1)?.rotation).toBe(90);
+      expect(updates.get(1)?.x).toBeCloseTo(17.5, 1);
+      expect(updates.get(1)?.z).toBeCloseTo(17.5, 1);
+      expect(updates.get(2)?.rotation).toBe(90);
+      expect(updates.get(2)?.x).toBeCloseTo(-12.5, 1);
+      expect(updates.get(2)?.z).toBeCloseTo(17.5, 1);
+    }
   });
 });

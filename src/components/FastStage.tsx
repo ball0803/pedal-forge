@@ -33,10 +33,14 @@ import {
 import {
   applyPartPatch,
   partPatchChanges,
-  partResizePatch,
   partSelectionTopCorners,
+  partStateDescriptor,
+  partTopCenter,
+  resizePartsAround,
+  rotatePartsAround,
+  selectionGroupTopCenter,
   snapPartRotation,
-  withClampedPosition,
+  type PartTransformMember,
 } from "@/lib/partTransform";
 import {
   assetOverlayTransform,
@@ -54,6 +58,9 @@ import {
   effectiveLayerFlags,
   labelsInDrawOrder,
   selectionPartIds,
+  selectionTargets,
+  toggleLayerTargetSelection,
+  togglePartSelection,
 } from "@/lib/layers";
 import {
   CANVAS_FAST_LABEL,
@@ -78,6 +85,7 @@ import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   PREVIEW_ASPECT,
+  type Action,
   type Finish,
   type Gradient,
   type Label,
@@ -87,6 +95,7 @@ import {
   type Part,
   type PartKind,
   type PartPatch,
+  type PartUpdate,
   type PreviewFrame,
   type Project,
   type Rgb,
@@ -450,17 +459,27 @@ function renderKnobIndicator(
   );
 }
 
+interface FastDragMember {
+  id: number;
+  kind: PartKind;
+  startPart: Part;
+  startX: number;
+  startZ: number;
+  /** Centre at drag start, used by the Shift axis lock. */
+  centerX: number;
+  centerZ: number;
+}
+
 interface FastDragInfo {
   id: number;
   kind: PartKind;
   pointerId: number;
-  offX: number;
-  offZ: number;
-  origX: number;
-  origZ: number;
-  /** Centre at drag start, used by the Shift axis lock. */
-  origCx: number;
-  origCz: number;
+  /** Selected parts moving together; the grabbed part is always first. */
+  members: FastDragMember[];
+  /** Pointer position in top-view millimetres when the drag began. */
+  startWorld: { x: number; z: number };
+  /** A click without movement collapses a multi-selection to the grabbed part. */
+  collapseToIdOnClick: boolean;
 }
 
 interface DragPosition {
@@ -470,8 +489,7 @@ interface DragPosition {
 }
 
 interface PendingMove {
-  x: number;
-  z: number;
+  positions: DragPosition[];
   guides: SnapGuide[];
 }
 
@@ -499,12 +517,11 @@ interface FastLightDragInfo {
 }
 
 interface FastTransformDragInfo {
-  id: number;
   mode: "resize" | "rotate";
   pointerId: number;
   corner: number;
-  startPart: Part;
-  startCenter: { x: number; z: number };
+  members: PartTransformMember[];
+  center: { x: number; z: number };
   startDistance: number;
   startAngle: number;
 }
@@ -552,7 +569,7 @@ export function FastStage() {
   const lightDragRef = useRef<FastLightDragInfo | null>(null);
   const marqueeDragRef = useRef<FastMarqueeDragInfo | null>(null);
   const transformDragRef = useRef<FastTransformDragInfo | null>(null);
-  const latestTransformPatchRef = useRef<{ id: number; patch: PartPatch } | null>(null);
+  const latestTransformPatchesRef = useRef<PartUpdate[] | null>(null);
   const latestLabelPosRef = useRef<DragPosition | null>(null);
   const latestLabelTransformPatchRef = useRef<{
     id: number;
@@ -567,14 +584,17 @@ export function FastStage() {
 
   const [fitW, setFitW] = useState(0);
   const [dragging, setDragging] = useState(false);
-  const [dragPos, setDragPos] = useState<DragPosition | null>(null);
-  const [transformOverride, setTransformOverride] = useState<{
+  const [dragPos, setDragPos] = useState<DragPosition[] | null>(null);
+  const [transformOverrides, setTransformOverrides] = useState<PartUpdate[] | null>(
+    null,
+  );
+  const [stateOverride, setStateOverride] = useState<{
     id: number;
     patch: PartPatch;
   } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
-  const [pendingCommit, setPendingCommit] = useState<DragPosition | null>(null);
+  const [pendingCommit, setPendingCommit] = useState<DragPosition[] | null>(null);
   const [labelDragPos, setLabelDragPos] = useState<DragPosition | null>(null);
   const [pendingLabelCommit, setPendingLabelCommit] = useState<DragPosition | null>(
     null,
@@ -828,11 +848,12 @@ export function FastStage() {
       });
   };
 
-  const beginPartTransform = (
+  const startTransformDrag = (
     event: ReactPointerEvent<Element>,
-    id: number,
     mode: "resize" | "rotate",
-    corner = 0,
+    corner: number,
+    members: PartTransformMember[],
+    center: { x: number; z: number },
   ): void => {
     const frame = frameRef.current;
     const current = useAppStore.getState().project;
@@ -841,14 +862,6 @@ export function FastStage() {
     }
     const rect = frame.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-    const part = current.parts.find((candidate) => candidate.id === id);
-    if (!part) {
-      return;
-    }
-    const flags = effectiveLayerFlags(current);
-    if (flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
       return;
     }
     try {
@@ -861,25 +874,132 @@ export function FastStage() {
     const ppm = topPpm(current.enclosure);
     const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
     const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-    const cx = part.kind === "Jack" ? partCenterX(part, current.enclosure) : part.x;
-    const cz = part.z;
-    const dx = worldX - cx;
-    const dz = worldZ - cz;
-    useAppStore.getState().select({ kind: "part", id });
+    const dx = worldX - center.x;
+    const dz = worldZ - center.z;
     transformDragRef.current = {
-      id,
       mode,
       pointerId: event.pointerId,
       corner,
-      startPart: part,
-      startCenter: { x: cx, z: cz },
+      members,
+      center,
       startDistance: Math.max(Math.hypot(dx, dz), 1e-3),
       startAngle: Math.atan2(dz, dx),
     };
-    latestTransformPatchRef.current = null;
-    setTransformOverride(null);
+    latestTransformPatchesRef.current = null;
+    setTransformOverrides(null);
     setGuides([]);
     setDragging(true);
+  };
+
+  const beginPartTransform = (
+    event: ReactPointerEvent<Element>,
+    id: number,
+    mode: "resize" | "rotate",
+    corner = 0,
+  ): void => {
+    const current = useAppStore.getState().project;
+    if (!current) {
+      return;
+    }
+    const part = current.parts.find((candidate) => candidate.id === id);
+    if (!part) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    if (flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
+      return;
+    }
+    useAppStore.getState().select({ kind: "part", id });
+    const center = partTopCenter(part, current.enclosure);
+    startTransformDrag(
+      event,
+      mode,
+      corner,
+      [{ id: part.id, part, center }],
+      center,
+    );
+  };
+
+  const beginGroupTransform = (
+    event: ReactPointerEvent<Element>,
+    mode: "resize" | "rotate",
+    corner = 0,
+  ): void => {
+    const store = useAppStore.getState();
+    const current = store.project;
+    if (!current) {
+      return;
+    }
+    const flags = effectiveLayerFlags(current);
+    const parts: Part[] = [];
+    for (const id of selectionPartIds(store.selection)) {
+      const part = current.parts.find((candidate) => candidate.id === id);
+      if (!part || flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
+        continue;
+      }
+      parts.push(part);
+    }
+    if (parts.length < 2) {
+      return;
+    }
+    const enc = current.enclosure;
+    const members: PartTransformMember[] = parts.map((part) => ({
+      id: part.id,
+      part,
+      center: partTopCenter(part, enc),
+    }));
+    const center = selectionGroupTopCenter(parts, enc);
+    startTransformDrag(event, mode, corner, members, center);
+  };
+
+  /** Commits a quick state patch with instant optimistic feedback. */
+  const commitPartStatePatch = (id: number, patch: PartPatch): void => {
+    const projectNow = useAppStore.getState().project;
+    const current = projectNow?.parts.find((candidate) => candidate.id === id);
+    if (!projectNow || !current) {
+      return;
+    }
+    const flags = effectiveLayerFlags(projectNow);
+    if (flags.lockedParts.has(id)) {
+      return;
+    }
+    if (!partPatchChanges(current, patch)) {
+      setStateOverride((override) =>
+        override && override.id === id ? null : override,
+      );
+      return;
+    }
+    const stablePatch = patch;
+    setStateOverride({ id, patch: stablePatch });
+    void useAppStore
+      .getState()
+      .dispatch({ type: "updatePart", id, patch: stablePatch })
+      .finally(() => {
+        if (mountedRef.current) {
+          setStateOverride((override) =>
+            override &&
+            override.id === id &&
+            override.patch === stablePatch
+              ? null
+              : override,
+          );
+        }
+      });
+  };
+
+  const togglePartState = (id: number): void => {
+    const current = useAppStore
+      .getState()
+      .project?.parts.find((candidate) => candidate.id === id);
+    if (!current) {
+      return;
+    }
+    commitPartStatePatch(id, { on: !current.on });
+  };
+
+  const inputPartValue = (id: number, value: number): void => {
+    const clamped = clamp(value, 0, 1);
+    setStateOverride({ id, patch: { value: clamped } });
   };
 
   const beginLabelTransform = (
@@ -967,12 +1087,21 @@ export function FastStage() {
         !flags.lockedLabels.has(label.id)
       ) {
         event.preventDefault();
+        const store = useAppStore.getState();
+        if (event.ctrlKey || event.metaKey) {
+          store.select(
+            toggleLayerTargetSelection(store.selection, {
+              kind: "label",
+              id: label.id,
+            }),
+          );
+          return;
+        }
         try {
           frame.setPointerCapture(event.pointerId);
         } catch {
           // Pointer capture is best-effort.
         }
-        const store = useAppStore.getState();
         store.select({ kind: "label", id: label.id });
         const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
         const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
@@ -1037,6 +1166,12 @@ export function FastStage() {
     }
     const hitId = pickFast(current, u, v);
     if (hitId !== null) {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const store = useAppStore.getState();
+        store.select(togglePartSelection(store.selection, hitId));
+        return;
+      }
       event.preventDefault();
       try {
         frame.setPointerCapture(event.pointerId);
@@ -1044,25 +1179,56 @@ export function FastStage() {
         // Pointer capture is best-effort.
       }
       const store = useAppStore.getState();
-      store.select({ kind: "part", id: hitId });
-      const part = current.parts.find((candidate) => candidate.id === hitId);
-      if (!part) {
+      const hitPart = current.parts.find((candidate) => candidate.id === hitId);
+      if (!hitPart) {
         return;
+      }
+      const selectedIds = selectionPartIds(store.selection);
+      const inMulti = selectedIds.length > 1 && selectedIds.includes(hitId);
+      let dragParts: Part[] = [hitPart];
+      if (inMulti) {
+        const others: Part[] = [];
+        for (const id of selectedIds) {
+          if (id === hitId) {
+            continue;
+          }
+          const candidate = current.parts.find((part) => part.id === id);
+          if (
+            !candidate ||
+            flags.hiddenParts.has(id) ||
+            flags.lockedParts.has(id)
+          ) {
+            continue;
+          }
+          others.push(candidate);
+        }
+        if (others.length > 0) {
+          dragParts = [hitPart, ...others];
+        }
+      }
+      const isGroup = dragParts.length > 1;
+      if (!isGroup) {
+        store.select({ kind: "part", id: hitId });
       }
       const ppm = topPpm(current.enclosure);
       const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
       const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-      const centreX = partCenterX(part, current.enclosure);
-      dragRef.current = {
+      const members: FastDragMember[] = dragParts.map((part) => ({
         id: part.id,
         kind: part.kind,
+        startPart: part,
+        startX: part.x,
+        startZ: part.z,
+        centerX: partCenterX(part, current.enclosure),
+        centerZ: part.z,
+      }));
+      dragRef.current = {
+        id: hitPart.id,
+        kind: hitPart.kind,
         pointerId: event.pointerId,
-        offX: part.kind === "Jack" ? 0 : worldX - centreX,
-        offZ: worldZ - part.z,
-        origX: part.x,
-        origZ: part.z,
-        origCx: centreX,
-        origCz: part.z,
+        members,
+        startWorld: { x: worldX, z: worldZ },
+        collapseToIdOnClick: isGroup,
       };
       latestPosRef.current = null;
       pendingMoveRef.current = null;
@@ -1180,33 +1346,38 @@ export function FastStage() {
       const ppm = topPpm(current.enclosure);
       const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
       const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-      const part = transformDrag.startPart;
-      let patch: PartPatch;
+      const enc = current.enclosure;
+      let updates: PartUpdate[];
       if (transformDrag.mode === "rotate") {
         const angle = Math.atan2(
-          worldZ - transformDrag.startCenter.z,
-          worldX - transformDrag.startCenter.x,
+          worldZ - transformDrag.center.z,
+          worldX - transformDrag.center.x,
         );
         let deltaDeg = ((angle - transformDrag.startAngle) * 180) / Math.PI;
         deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
         const snap = useAppStore.getState().snapEnabled && !event.altKey;
-        patch = {
-          rotation: snapPartRotation((part.rotation ?? 0) + deltaDeg, snap),
-        };
+        updates = rotatePartsAround(
+          transformDrag.members,
+          transformDrag.center,
+          deltaDeg,
+          snap,
+          enc,
+        );
       } else {
         const distance = Math.hypot(
-          worldX - transformDrag.startCenter.x,
-          worldZ - transformDrag.startCenter.z,
+          worldX - transformDrag.center.x,
+          worldZ - transformDrag.center.z,
         );
         const factor = distance / transformDrag.startDistance;
-        patch = withClampedPosition(
-          part,
-          partResizePatch(part, factor),
-          current.enclosure,
+        updates = resizePartsAround(
+          transformDrag.members,
+          transformDrag.center,
+          factor,
+          enc,
         );
       }
-      latestTransformPatchRef.current = { id: transformDrag.id, patch };
-      setTransformOverride({ id: transformDrag.id, patch });
+      latestTransformPatchesRef.current = updates;
+      setTransformOverrides(updates);
       return;
     }
     const marqueeDrag = marqueeDragRef.current;
@@ -1287,8 +1458,8 @@ export function FastStage() {
     if (!frame || !current) {
       return;
     }
-    const part = current.parts.find((candidate) => candidate.id === drag.id);
-    if (!part) {
+    const primary = drag.members[0];
+    if (!primary) {
       return;
     }
     const rect = frame.getBoundingClientRect();
@@ -1300,35 +1471,75 @@ export function FastStage() {
     const ppm = topPpm(current.enclosure);
     const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
     const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-    const rawX = drag.kind === "Jack" ? 0 : worldX - drag.offX;
-    const rawZ = worldZ - drag.offZ;
-    const clamped = clampPartPosition(part, rawX, rawZ, current.enclosure);
+    const memberIds = new Set(drag.members.map((member) => member.id));
+    const snapProject =
+      drag.members.length > 1
+        ? {
+            ...current,
+            parts: current.parts.filter(
+              (part) => part.id === primary.id || !memberIds.has(part.id),
+            ),
+          }
+        : current;
+    const deltaX = worldX - drag.startWorld.x;
+    const deltaZ = worldZ - drag.startWorld.z;
+    const rawX = primary.kind === "Jack" ? 0 : primary.startX + deltaX;
+    const rawZ = primary.startZ + deltaZ;
+    const clamped = clampPartPosition(
+      primary.startPart,
+      rawX,
+      rawZ,
+      current.enclosure,
+    );
     let baseX = clamped.x;
     let baseZ = clamped.z;
     let lockAxis: "x" | "z" | null = null;
-    if (event.shiftKey && drag.kind !== "Jack") {
-      const dx = baseX - drag.origCx;
-      const dz = baseZ - drag.origCz;
+    if (event.shiftKey && primary.kind !== "Jack") {
+      const dx = baseX - primary.centerX;
+      const dz = baseZ - primary.centerZ;
       if (Math.abs(dx) >= Math.abs(dz)) {
         lockAxis = "z";
-        baseZ = drag.origCz;
+        baseZ = primary.centerZ;
       } else {
         lockAxis = "x";
-        baseX = drag.origCx;
+        baseX = primary.centerX;
       }
     }
     const snapped = snapPartMove(
-      current,
-      part.id,
+      snapProject,
+      primary.id,
       { x: baseX, z: baseZ },
       {
         thresholdMm: snapThresholdMm(rect.width, ppm),
         enabled: useAppStore.getState().snapEnabled && !event.altKey,
         lockAxis,
-        clampPosition: (x, z) => clampPartPosition(part, x, z, current.enclosure),
+        clampPosition: (x, z) =>
+          clampPartPosition(primary.startPart, x, z, current.enclosure),
       },
     );
-    const next: PendingMove = { x: snapped.x, z: snapped.z, guides: snapped.guides };
+    const finalDx =
+      primary.kind === "Jack" ? deltaX : snapped.x - primary.startX;
+    const finalDz = snapped.z - primary.startZ;
+    const positions: DragPosition[] = drag.members.map((member) => {
+      const part = member.startPart;
+      if (part.kind === "Jack") {
+        const nextZ = clampPartPosition(
+          part,
+          0,
+          member.startZ + finalDz,
+          current.enclosure,
+        ).z;
+        return { id: member.id, x: 0, z: nextZ };
+      }
+      const nextPos = clampPartPosition(
+        part,
+        member.startX + finalDx,
+        member.startZ + finalDz,
+        current.enclosure,
+      );
+      return { id: member.id, x: nextPos.x, z: nextPos.z };
+    });
+    const next: PendingMove = { positions, guides: snapped.guides };
     latestPosRef.current = next;
     pendingMoveRef.current = next;
     if (rafRef.current !== null) {
@@ -1342,7 +1553,7 @@ export function FastStage() {
       if (!move || !active) {
         return;
       }
-      setDragPos({ id: active.id, x: move.x, z: move.z });
+      setDragPos(move.positions);
       setGuides(move.guides);
     });
   };
@@ -1391,23 +1602,36 @@ export function FastStage() {
       transformDragRef.current = null;
       releasePointerCapture(frameRef.current, event.pointerId);
       setDragging(false);
-      const pending = latestTransformPatchRef.current;
-      latestTransformPatchRef.current = null;
-      if (pending && partPatchChanges(transformDrag.startPart, pending.patch)) {
-        const { id, patch } = pending;
-        setTransformOverride({ id, patch });
+      const pending = latestTransformPatchesRef.current;
+      latestTransformPatchesRef.current = null;
+      const changed = (pending ?? []).filter((update) => {
+        const member = transformDrag.members.find(
+          (candidate) => candidate.id === update.id,
+        );
+        return member !== undefined && partPatchChanges(member.part, update.patch);
+      });
+      if (changed.length > 0) {
+        setTransformOverrides(changed);
+        const action =
+          changed.length === 1
+            ? {
+                type: "updatePart" as const,
+                id: changed[0].id,
+                patch: changed[0].patch,
+              }
+            : { type: "updateParts" as const, updates: changed };
         void useAppStore
           .getState()
-          .dispatch({ type: "updatePart", id, patch })
+          .dispatch(action)
           .finally(() => {
             if (mountedRef.current) {
-              setTransformOverride((current) =>
-                current && current.id === id ? null : current,
+              setTransformOverrides((current) =>
+                current === changed ? null : current,
               );
             }
           });
       } else {
-        setTransformOverride(null);
+        setTransformOverrides(null);
       }
       return;
     }
@@ -1525,29 +1749,57 @@ export function FastStage() {
     setDragging(false);
     setDragPos(null);
     setGuides([]);
-    if (!latest) {
+    const changedPositions = (latest?.positions ?? []).filter((position) => {
+      const member = drag.members.find((candidate) => candidate.id === position.id);
+      if (!member) {
+        return false;
+      }
+      if (member.kind === "Jack") {
+        return Math.abs(position.z - member.startZ) > 1e-6;
+      }
+      return (
+        Math.abs(position.x - member.startX) > 1e-6 ||
+        Math.abs(position.z - member.startZ) > 1e-6
+      );
+    });
+    if (changedPositions.length === 0) {
+      if (drag.collapseToIdOnClick) {
+        useAppStore.getState().select({ kind: "part", id: drag.id });
+      }
       return;
     }
-    const changed =
-      drag.kind === "Jack"
-        ? Math.abs(latest.z - drag.origZ) > 1e-6
-        : Math.abs(latest.x - drag.origX) > 1e-6 || Math.abs(latest.z - drag.origZ) > 1e-6;
-    if (!changed) {
-      return;
+    setPendingCommit(changedPositions);
+    let action: Action;
+    if (drag.members.length === 1) {
+      const position = changedPositions[0];
+      action = {
+        type: "movePart",
+        id: position.id,
+        x: position.x,
+        z: position.z,
+      };
+    } else {
+      const updates: PartUpdate[] = changedPositions.map((position) => {
+        const member = drag.members.find(
+          (candidate) => candidate.id === position.id,
+        );
+        return {
+          id: position.id,
+          patch:
+            member?.kind === "Jack"
+              ? { z: position.z }
+              : { x: position.x, z: position.z },
+        };
+      });
+      action = { type: "updateParts", updates };
     }
-    setPendingCommit({ id: drag.id, x: latest.x, z: latest.z });
     void useAppStore
       .getState()
-      .dispatch({
-        type: "movePart",
-        id: drag.id,
-        x: latest.x,
-        z: latest.z,
-      })
+      .dispatch(action)
       .finally(() => {
         if (mountedRef.current) {
           setPendingCommit((current) =>
-            current && current.id === drag.id ? null : current,
+            current === changedPositions ? null : current,
           );
         }
       });
@@ -1563,11 +1815,15 @@ export function FastStage() {
   const frameH = frameW / PREVIEW_ASPECT;
 
   const positionOf = (part: Part): { x: number; z: number } => {
-    if (dragPos && dragPos.id === part.id) {
-      return { x: dragPos.x, z: dragPos.z };
+    const dragPosition = dragPos?.find((position) => position.id === part.id);
+    if (dragPosition) {
+      return { x: dragPosition.x, z: dragPosition.z };
     }
-    if (pendingCommit && pendingCommit.id === part.id) {
-      return { x: pendingCommit.x, z: pendingCommit.z };
+    const pendingPosition = pendingCommit?.find(
+      (position) => position.id === part.id,
+    );
+    if (pendingPosition) {
+      return { x: pendingPosition.x, z: pendingPosition.z };
     }
     return { x: part.x, z: part.z };
   };
@@ -1579,8 +1835,12 @@ export function FastStage() {
     if (pos.x !== part.x || pos.z !== part.z) {
       next = { ...next, x: pos.x, z: pos.z };
     }
-    if (transformOverride && transformOverride.id === part.id) {
-      next = applyPartPatch(next, transformOverride.patch);
+    const override = transformOverrides?.find((update) => update.id === part.id);
+    if (override) {
+      next = applyPartPatch(next, override.patch);
+    }
+    if (stateOverride && stateOverride.id === part.id) {
+      next = applyPartPatch(next, stateOverride.patch);
     }
     return next;
   };
@@ -2491,20 +2751,30 @@ export function FastStage() {
       x: FACE_CX + point.x * ppm,
       y: FACE_CY + point.z * ppm,
     }));
-    selectionBoxes.push({ id: rawPart.id, corners });
+    selectionBoxes.push({
+      id: rawPart.id,
+      corners,
+      state: layerFlags.lockedParts.has(rawPart.id)
+        ? undefined
+        : partStateDescriptor(part) ?? undefined,
+    });
   }
 
   const labelSelectionBoxes: SelectionBox[] = [];
-  if (selection.kind === "label") {
-    const rawLabel = project.labels.find((candidate) => candidate.id === selection.id);
-    if (rawLabel && !layerFlags.hiddenLabels.has(rawLabel.id)) {
-      const label = viewLabel(rawLabel);
-      const corners = labelSelectionTopCorners(label, label.x, label.z).map((point) => ({
-        x: FACE_CX + point.x * ppm,
-        y: FACE_CY + point.z * ppm,
-      }));
-      labelSelectionBoxes.push({ id: rawLabel.id, corners });
+  for (const target of selectionTargets(selection)) {
+    if (target.kind !== "label") {
+      continue;
     }
+    const rawLabel = project.labels.find((candidate) => candidate.id === target.id);
+    if (!rawLabel || layerFlags.hiddenLabels.has(rawLabel.id)) {
+      continue;
+    }
+    const label = viewLabel(rawLabel);
+    const corners = labelSelectionTopCorners(label, label.x, label.z).map((point) => ({
+      x: FACE_CX + point.x * ppm,
+      y: FACE_CY + point.z * ppm,
+    }));
+    labelSelectionBoxes.push({ id: rawLabel.id, corners });
   }
 
   const labelsById = new Map(project.labels.map((label) => [label.id, label]));
@@ -2770,6 +3040,15 @@ export function FastStage() {
               onRotatePointerDown={(event, id) =>
                 beginPartTransform(event, id, "rotate")
               }
+              onGroupCornerPointerDown={(event, corner) =>
+                beginGroupTransform(event, "resize", corner)
+              }
+              onGroupRotatePointerDown={(event) =>
+                beginGroupTransform(event, "rotate")
+              }
+              onToggleState={togglePartState}
+              onValueInput={inputPartValue}
+              onValueCommit={(id, value) => commitPartStatePatch(id, { value })}
             />
             <PartSelectionOverlay
               boxes={labelSelectionBoxes}

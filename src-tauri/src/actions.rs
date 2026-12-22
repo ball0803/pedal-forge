@@ -54,6 +54,8 @@ pub enum Action {
     DeletePart { id: u64 },
     MovePart { id: u64, x: f32, z: f32 },
     UpdatePart { id: u64, patch: PartPatch },
+    /// Apply several part patches atomically (group move/resize/rotate).
+    UpdateParts { updates: Vec<PartUpdate> },
     /// Set or clear one of a part's gradient paints (None = solid colour).
     SetPartGradient { id: u64, slot: GradientSlot, gradient: Option<Gradient> },
     /// Swap the part between the built-in procedural hardware and a standard component model.
@@ -207,6 +209,12 @@ pub struct PartPatch {
     pub indicator_minmax: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indicator_steps: Option<f32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PartUpdate {
+    pub id: u64,
+    pub patch: PartPatch,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -1501,6 +1509,11 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         Action::UpdatePart { id, patch } => {
             update_part(&mut next, *id, patch)?;
         }
+        Action::UpdateParts { updates } => {
+            for update in updates {
+                update_part(&mut next, update.id, &update.patch)?;
+            }
+        }
         Action::SetPartGradient { id, slot, gradient } => {
             ensure_part_editable(&next, *id)?;
             let part = next
@@ -2076,6 +2089,54 @@ mod tests {
         assert_eq!(next.enclosure.preset, p.enclosure.preset);
         assert_eq!(next.enclosure.material, EnclosureMaterial::Brushed);
         assert!(!next.enclosure.screws);
+    }
+
+    #[test]
+    fn update_parts_applies_every_patch_atomically() {
+        let p = default_project();
+        let next = apply_ok(
+            &p,
+            Action::UpdateParts {
+                updates: vec![
+                    PartUpdate {
+                        id: 1,
+                        patch: PartPatch { name: Some("Gain".into()), ..Default::default() },
+                    },
+                    PartUpdate {
+                        id: 2,
+                        patch: PartPatch { rotation: Some(15.0), ..Default::default() },
+                    },
+                ],
+            },
+        );
+        assert_eq!(next.parts.iter().find(|x| x.id == 1).unwrap().name, "Gain");
+        assert_eq!(next.parts.iter().find(|x| x.id == 2).unwrap().rotation, 15.0);
+
+        // A failing entry aborts the whole batch.
+        let err = apply(
+            &p,
+            &Action::UpdateParts {
+                updates: vec![
+                    PartUpdate {
+                        id: 1,
+                        patch: PartPatch { name: Some("Changed".into()), ..Default::default() },
+                    },
+                    PartUpdate { id: 999, patch: PartPatch::default() },
+                ],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "Part not found");
+
+        let json = json!({
+            "type": "updateParts",
+            "updates": [
+                {"id": 1, "patch": {"name": "Gain"}},
+                {"id": 2, "patch": {"rotation": 45.0}}
+            ]
+        });
+        let parsed: Action = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
     }
 
     #[test]
