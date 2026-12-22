@@ -838,14 +838,18 @@ def build_led(p, top):
 def build_jack(p, enc):
     """Flush 1/4" panel jack: washer + hex nut + low chamfered collar with a recessed dark bore."""
     w, d, h = enc["w"], enc["d"], enc["h"]
-    side = 1 if p.get("side", 1) >= 0 else -1
-    x = side * w * 0.5
-    y = -p["z"]
+    wall = p.get("wall") or ("left" if p.get("side", -1) < 0 else "right")
+    if wall == "left":
+        x, y = -w * 0.5, -p["z"]
+    elif wall == "right":
+        x, y = w * 0.5, -p["z"]
+    elif wall == "top":
+        x, y = p["x"], d * 0.5
+    else:
+        x, y = p["x"], -d * 0.5
     hw = MATS.hardware(p["finish"])
     black = MATS.simple("jack_bore", (0.008, 0.008, 0.009), metallic=0.0, roughness=0.7)
     root = empty("jack_" + p["name"], x, y, h * 0.55)
-    if side < 0:
-        root.rotation_euler = (0.0, 0.0, math.pi)  # mirror so local +X points outward (-X world)
     objs = []
 
     def tube_x(name, outer, r_in, x0, x1, mat, segs=64, smooth=True):
@@ -1523,9 +1527,14 @@ def build_scene(spec, fonts_dir, comps_dir=""):
     def apply_part_root(root, p, kind, scale_root=False):
         rot = math.radians(p.get("rotation", 0.0))
         if kind == "Jack":
-            side = 1 if p.get("side", 1) >= 0 else -1
-            mirror = 0.0 if side > 0 else math.pi
-            root.rotation_euler = (rot, 0.0, mirror)
+            wall = p.get("wall") or ("left" if p.get("side", -1) < 0 else "right")
+            yaw = {
+                "right": 0.0,
+                "left": math.pi,
+                "top": math.pi * 0.5,
+                "bottom": -math.pi * 0.5,
+            }.get(wall, 0.0)
+            root.rotation_euler = (rot, 0.0, yaw)
         else:
             root.rotation_euler = (0.0, 0.0, -rot)
         if scale_root:

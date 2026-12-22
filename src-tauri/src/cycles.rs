@@ -66,7 +66,14 @@ pub fn part_ids(project: &Project) -> Vec<String> {
             PartKind::Slider => "slider",
         };
         let mut base = if p.kind == PartKind::Jack {
-            if p.side < 0 { "jack-in".to_string() } else { "jack-out".to_string() }
+            let lower = p.name.to_lowercase();
+            if lower.contains("input") {
+                "jack-in".to_string()
+            } else if lower.contains("output") {
+                "jack-out".to_string()
+            } else {
+                slug(&p.name)
+            }
         } else {
             slug(&p.name)
         };
@@ -361,6 +368,12 @@ pub fn spec_json_with_options(
                 obj["sprite_y"] = serde_json::json!(cy);
                 obj["frame_logical"] = serde_json::json!(frame);
                 obj["sprite_w"] = serde_json::json!(bw);
+            }
+            if p.kind == PartKind::Jack {
+                let (jx, jz, wall) = crate::model::jack_placement(p, &project.enclosure);
+                obj["x"] = serde_json::json!(jx);
+                obj["z"] = serde_json::json!(jz);
+                obj["wall"] = serde_json::json!(wall.as_str());
             }
             obj
         })
@@ -856,11 +869,11 @@ pub fn bake_cycles_with(
                 }));
             }
             PartKind::Jack => {
-                let x = if part.side >= 0 { project.enclosure.w * 0.5 } else { -project.enclosure.w * 0.5 };
+                let (jx, jz, wall) = crate::model::jack_placement(part, &project.enclosure);
                 json_parts.push(serde_json::json!({
                     "id": id, "type": "jack", "name": part.name,
-                    "x": (x * ppm + 512.0), "y": (part.z * ppm + 375.0),
-                    "side": if part.side >= 0 { "right" } else { "left" },
+                    "x": (jx * ppm + 512.0), "y": (jz * ppm + 375.0),
+                    "side": wall.as_str(), "wall": wall.as_str(),
                 }));
             }
             PartKind::Asset => {

@@ -1,4 +1,5 @@
 import { componentDef } from "./components";
+import { jackPlacement } from "./jackPlacement";
 import type { Enclosure, Part, Project, Rgb } from "./types";
 import { LOGICAL_HEIGHT, LOGICAL_WIDTH } from "./types";
 
@@ -221,13 +222,14 @@ export interface PartCenter {
   z: number;
 }
 
-/** Centre of a part in top-view millimetres; jacks sit on the enclosure sides. */
+/** Centre of a part in top-view millimetres; jacks sit on the enclosure perimeter. */
 export function partCenterMm(
   part: Pick<Part, "kind" | "x" | "z" | "side">,
-  enclosure: Pick<Enclosure, "w">,
+  enclosure: Pick<Enclosure, "w" | "d">,
 ): PartCenter {
   if (part.kind === "Jack") {
-    return { x: part.side < 0 ? -enclosure.w / 2 : enclosure.w / 2, z: part.z };
+    const { x, z } = jackPlacement(part, enclosure);
+    return { x, z };
   }
   return { x: part.x, z: part.z };
 }
@@ -235,7 +237,7 @@ export function partCenterMm(
 /**
  * Read-only overlay geometry for the selection ring. Mirrors the core's top
  * view: Knob centre (x, z) with radius size × 0.55; Footswitch 15 mm; Toggle
- * 9 mm; LED max(size, 8) × 0.6 mm; Jack on the side (x = ±w/2) with radius 9 mm.
+ * 9 mm; LED max(size, 8) × 0.6 mm; Jack on the enclosure perimeter with radius 9 mm.
  */
 export function partOverlay(
   part: Pick<Part, "kind" | "x" | "z" | "size" | "side"> &

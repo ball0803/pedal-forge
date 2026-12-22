@@ -198,6 +198,7 @@ export const COMPONENT_EMBED_UNIT = "mm";
 export const JACK_SIDE_OPTIONS: readonly NumberOption[] = [
   { value: -1, label: "Left · Input" },
   { value: 1, label: "Right · Output" },
+  { value: 0, label: "Any" },
 ];
 
 export const FONT_OPTIONS: readonly NumberOption[] = [

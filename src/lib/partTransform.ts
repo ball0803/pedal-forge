@@ -1,5 +1,6 @@
 import { clamp } from "./format";
-import { clampPartPosition, knobDiameter, ledDiameter, partCenterX, partScale } from "./partGeometry";
+import { jackPlacement } from "./jackPlacement";
+import { clampPartPosition, knobDiameter, ledDiameter, partCenter, partScale } from "./partGeometry";
 import { sliderHalfExtents } from "./components";
 import type { Enclosure, Part, PartPatch, PartUpdate } from "./types";
 
@@ -147,12 +148,12 @@ export function rotateTopLocal(lx: number, lz: number, deg: number): Vec2 {
  */
 export function partSelectionTopCorners(
   part: Part,
-  enclosure: Pick<Enclosure, "w">,
+  _enclosure: Pick<Enclosure, "w">,
   x = part.x,
   z = part.z,
 ): Vec2[] {
   const { hx, hz } = partSelectionHalfExtents(part);
-  const cx = part.kind === "Jack" ? partCenterX(part, enclosure) : x;
+  const cx = x;
   const rotation = part.rotation ?? 0;
   const local: [number, number][] = [
     [-hx, -hz],
@@ -176,8 +177,7 @@ export function jackSelectionWorldCorners(
   enclosure: Enclosure,
 ): [number, number, number][] {
   const { hx } = partSelectionHalfExtents(part);
-  const side = part.side < 0 ? -1 : 1;
-  const sideX = side * enclosure.w * 0.5;
+  const placement = jackPlacement(part, enclosure);
   const centerY = enclosure.h * 0.55;
   const rotation = part.rotation ?? 0;
   const radians = (rotation * Math.PI) / 180;
@@ -189,11 +189,15 @@ export function jackSelectionWorldCorners(
     [hx, -hx],
     [-hx, -hx],
   ];
+  const vertical = placement.wall === "top" || placement.wall === "bottom";
   return local.map(([u, v]) => {
-    // u lies along the wall (world z), v points up (world y).
+    // u lies along the wall, v points up (world y).
     const ru = u * cos - v * sin;
     const rv = u * sin + v * cos;
-    return [sideX, centerY + rv, part.z + ru];
+    if (vertical) {
+      return [placement.x + ru, centerY + rv, placement.z];
+    }
+    return [placement.x, centerY + rv, placement.z + ru];
   });
 }
 
@@ -335,7 +339,7 @@ export function withClampedPosition(
   const next = applyPartPatch(part, patch);
   const clamped = clampPartPosition(next, next.x, next.z, enclosure);
   const out: PartPatch = { ...patch };
-  if (next.kind !== "Jack" && Math.abs(clamped.x - next.x) > 1e-4) {
+  if (Math.abs(clamped.x - next.x) > 1e-4) {
     out.x = clamped.x;
   }
   if (Math.abs(clamped.z - next.z) > 1e-4) {
@@ -352,8 +356,8 @@ export interface PartTransformMember {
 }
 
 /** Top-view centre in millimetres; side-mounted jacks sit on their wall. */
-export function partTopCenter(part: Part, enclosure: Pick<Enclosure, "w">): Vec2 {
-  return { x: partCenterX(part, enclosure), z: part.z };
+export function partTopCenter(part: Part, enclosure: Pick<Enclosure, "w" | "d">): Vec2 {
+  return partCenter(part, enclosure);
 }
 
 /**
@@ -428,7 +432,7 @@ export function resizePartsAround(
       z: center.z + (member.center.z - center.z) * safe,
     };
     const patch: PartPatch = { ...partResizePatch(part, safe) };
-    if (part.kind !== "Jack" && Math.abs(newCenter.x - part.x) > 1e-4) {
+    if (Math.abs(newCenter.x - part.x) > 1e-4) {
       patch.x = newCenter.x;
     }
     if (Math.abs(newCenter.z - part.z) > 1e-4) {
@@ -471,7 +475,7 @@ export function rotatePartsAround(
     );
     const newCenter = { x: center.x + offset.x, z: center.z + offset.z };
     const patch: PartPatch = { rotation };
-    if (part.kind !== "Jack" && Math.abs(newCenter.x - part.x) > 1e-4) {
+    if (Math.abs(newCenter.x - part.x) > 1e-4) {
       patch.x = newCenter.x;
     }
     if (Math.abs(newCenter.z - part.z) > 1e-4) {

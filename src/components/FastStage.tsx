@@ -20,10 +20,14 @@ import {
 import {
   clampPartPosition,
   knobDiameter,
-  partCenterX,
+  partCenter,
   partHalfExtents,
   partScale,
 } from "@/lib/partGeometry";
+import {
+  jackPlacement,
+  jackWallRotationDeg,
+} from "@/lib/jackPlacement";
 import {
   gradientLineForFrame,
   gradientTextStyle,
@@ -201,10 +205,10 @@ function pickFast(
     if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
       continue;
     }
-    const px = partCenterX(part, enc);
+    const center = partCenter(part, enc);
     const s = partScale(part);
-    const dx = wx - px;
-    const dz = wz - part.z;
+    const dx = wx - center.x;
+    const dz = wz - center.z;
     const rotationRad = ((part.rotation ?? 0) * Math.PI) / 180;
     const cosR = Math.cos(rotationRad);
     const sinR = Math.sin(rotationRad);
@@ -278,9 +282,9 @@ function fastMarqueeTargets(project: Project, box: MarqueeBox): LayerRef[] {
     if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
       continue;
     }
-    const xMm = part.kind === "Jack" ? partCenterX(part, enc) : part.x;
-    const px = FACE_CX + xMm * ppm;
-    const py = FACE_CY + part.z * ppm;
+    const center = partCenter(part, enc);
+    const px = FACE_CX + center.x * ppm;
+    const py = FACE_CY + center.z * ppm;
     if (inside(px, py)) {
       targets.push({ kind: "part", id: part.id });
     }
@@ -1333,15 +1337,18 @@ export function FastStage() {
         store.select({ kind: "label", id: primary.label.id });
       }
     }
-    const members: FastDragMember[] = parts.map((part) => ({
-      id: part.id,
-      kind: part.kind,
-      startPart: part,
-      startX: part.x,
-      startZ: part.z,
-      centerX: partCenterX(part, current.enclosure),
-      centerZ: part.z,
-    }));
+    const members: FastDragMember[] = parts.map((part) => {
+      const center = partCenter(part, current.enclosure);
+      return {
+        id: part.id,
+        kind: part.kind,
+        startPart: part,
+        startX: center.x,
+        startZ: center.z,
+        centerX: center.x,
+        centerZ: center.z,
+      };
+    });
     const labelMembers: FastLabelDragMember[] = labels.map((label) => ({
       id: label.id,
       startLabel: label,
@@ -1785,7 +1792,7 @@ export function FastStage() {
               ),
             }
           : current;
-      const rawX = primary.kind === "Jack" ? 0 : primary.startX + deltaX;
+      const rawX = primary.startX + deltaX;
       const rawZ = primary.startZ + deltaZ;
       const clamped = clampPartPosition(
         primary.startPart,
@@ -1819,21 +1826,12 @@ export function FastStage() {
             clampPartPosition(primary.startPart, x, z, current.enclosure),
         },
       );
-      finalDx = primary.kind === "Jack" ? deltaX : snapped.x - primary.startX;
+      finalDx = snapped.x - primary.startX;
       finalDz = snapped.z - primary.startZ;
       guides = snapped.guides;
     }
     const positions: DragPosition[] = drag.members.map((member) => {
       const part = member.startPart;
-      if (part.kind === "Jack") {
-        const nextZ = clampPartPosition(
-          part,
-          0,
-          member.startZ + finalDz,
-          current.enclosure,
-        ).z;
-        return { id: member.id, x: 0, z: nextZ };
-      }
       const nextPos = clampPartPosition(
         part,
         member.startX + finalDx,
@@ -2073,9 +2071,6 @@ export function FastStage() {
       if (!member) {
         return false;
       }
-      if (member.kind === "Jack") {
-        return Math.abs(position.z - member.startZ) > 1e-6;
-      }
       return (
         Math.abs(position.x - member.startX) > 1e-6 ||
         Math.abs(position.z - member.startZ) > 1e-6
@@ -2130,18 +2125,10 @@ export function FastStage() {
           z: position.z,
         };
       } else {
-        const updates: PartUpdate[] = changedPositions.map((position) => {
-          const member = drag.members.find(
-            (candidate) => candidate.id === position.id,
-          );
-          return {
-            id: position.id,
-            patch:
-              member?.kind === "Jack"
-                ? { z: position.z }
-                : { x: position.x, z: position.z },
-          };
-        });
+        const updates: PartUpdate[] = changedPositions.map((position) => ({
+          id: position.id,
+          patch: { x: position.x, z: position.z },
+        }));
         action = { type: "updateParts", updates };
       }
       tasks.push(store.dispatch(action));
@@ -2330,10 +2317,9 @@ export function FastStage() {
     .filter((part) => !layerFlags.hiddenParts.has(part.id))
     .map((rawPart) => {
     const part = viewPart(rawPart);
-    const xMm = part.kind === "Jack" ? partCenterX(part, enc) : part.x;
-    const zMm = part.z;
-    const px = FACE_CX + xMm * ppm;
-    const py = FACE_CY + zMm * ppm;
+    const centerMm = partCenter(part, enc);
+    const px = FACE_CX + centerMm.x * ppm;
+    const py = FACE_CY + centerMm.z * ppm;
     const footswitchFootprint = part.component
       ? FOOTSWITCH_FOOTPRINTS[part.component]
       : undefined;
@@ -3680,17 +3666,17 @@ export function FastStage() {
         );
       }
       case "Jack": {
-        const side = part.side < 0 ? -1 : 1;
         const s = partScale(part);
-        const wallX = FACE_CX + (side * faceW) / 2;
+        const spx = s * ppm;
+        const wall = jackPlacement(part, enc).wall;
+        const angle = jackWallRotationDeg(wall);
         const layers = [
           { lxStart: 0, lxEnd: 0.75, halfHeight: 6.2 },
           { lxStart: 0.55, lxEnd: 2.05, halfHeight: 5.7 },
           { lxStart: 1.65, lxEnd: 3.38, halfHeight: 4.6 },
         ];
-        const strokeWidth = Math.max(0.75, ppm * 0.12 * s);
-        const shadowEndX = wallX + side * 3.38 * s * ppm;
-        const shadowHeight = 2 * 6.2 * s * ppm;
+        const strokeWidth = Math.max(0.75, spx * 0.12);
+        const shadowHeight = 2 * 6.2 * spx;
         return (
           <g
             key={part.id}
@@ -3698,39 +3684,41 @@ export function FastStage() {
             data-part-kind={part.kind}
             data-component-model={part.component || undefined}
           >
-            <rect
-              x={Math.min(wallX, shadowEndX)}
-              y={py - 6.2 * s * ppm + 0.5 * ppm}
-              width={Math.abs(shadowEndX - wallX)}
-              height={shadowHeight}
-              rx={Math.min(shadowHeight / 2, 1.6 * s * ppm)}
-              fill="rgba(0,0,0,0.32)"
-            />
-            {layers.map((layer) => {
-              const x1 = wallX + side * layer.lxStart * s * ppm;
-              const x2 = wallX + side * layer.lxEnd * s * ppm;
-              const height = 2 * layer.halfHeight * s * ppm;
-              return (
-                <rect
-                  key={layer.lxStart}
-                  x={Math.min(x1, x2)}
-                  y={py - layer.halfHeight * s * ppm}
-                  width={Math.abs(x2 - x1)}
-                  height={height}
-                  rx={Math.min(height / 2, 1.6 * s * ppm)}
-                  fill={finish}
-                  stroke="rgba(0,0,0,0.5)"
-                  strokeWidth={strokeWidth}
-                />
-              );
-            })}
-            <ellipse
-              cx={wallX + side * 2.35 * s * ppm}
-              cy={py - 2.1 * s * ppm}
-              rx={0.82 * s * ppm}
-              ry={0.42 * s * ppm}
-              fill="rgba(255,255,255,0.22)"
-            />
+            <g transform={`translate(${px} ${py}) rotate(${angle})`}>
+              <rect
+                x={0}
+                y={-6.2 * spx + 0.5 * ppm}
+                width={3.38 * spx}
+                height={shadowHeight}
+                rx={Math.min(shadowHeight / 2, 1.6 * spx)}
+                fill="rgba(0,0,0,0.32)"
+              />
+              {layers.map((layer) => {
+                const x1 = layer.lxStart * spx;
+                const x2 = layer.lxEnd * spx;
+                const height = 2 * layer.halfHeight * spx;
+                return (
+                  <rect
+                    key={layer.lxStart}
+                    x={x1}
+                    y={-layer.halfHeight * spx}
+                    width={x2 - x1}
+                    height={height}
+                    rx={Math.min(height / 2, 1.6 * spx)}
+                    fill={finish}
+                    stroke="rgba(0,0,0,0.5)"
+                    strokeWidth={strokeWidth}
+                  />
+                );
+              })}
+              <ellipse
+                cx={2.35 * spx}
+                cy={-2.1 * spx}
+                rx={0.82 * spx}
+                ry={0.42 * spx}
+                fill="rgba(255,255,255,0.22)"
+              />
+            </g>
           </g>
         );
       }

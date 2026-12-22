@@ -125,6 +125,7 @@ pub struct Part {
     #[serde(default)]
     pub aux_gradient: Option<Gradient>,
     pub on: bool,
+    /// Jack placement mode: -1 left/input half, 0 any wall, 1 right/output half.
     pub side: i8,
     pub value: f32,
     /// Standard component model id (`""` = built-in procedural style).
@@ -245,6 +246,164 @@ pub struct Enclosure {
     pub screws: bool,
     #[serde(default)]
     pub art: Option<EnclosureArt>,
+}
+
+/// Clearance kept between a side-mounted jack centre and the enclosure corners.
+pub const JACK_WALL_MARGIN: f32 = 20.0;
+
+/// Which wall of the enclosure a jack is mounted on.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JackWall {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl JackWall {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JackWall::Left => "left",
+            JackWall::Right => "right",
+            JackWall::Top => "top",
+            JackWall::Bottom => "bottom",
+        }
+    }
+
+    /// Outward wall normal in scene coordinates (x right, y up, z toward the viewer).
+    pub fn normal(self) -> [f32; 3] {
+        match self {
+            JackWall::Left => [-1.0, 0.0, 0.0],
+            JackWall::Right => [1.0, 0.0, 0.0],
+            JackWall::Top => [0.0, 0.0, -1.0],
+            JackWall::Bottom => [0.0, 0.0, 1.0],
+        }
+    }
+
+    /// Unit vector along the wall (horizontal).
+    pub fn tangent(self) -> [f32; 3] {
+        match self {
+            JackWall::Left | JackWall::Right => [0.0, 0.0, 1.0],
+            JackWall::Top | JackWall::Bottom => [1.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// Jack placement mode: -1 left/input half, 0 any wall, 1 right/output half.
+pub fn jack_mode(side: i8) -> i8 {
+    if side < 0 {
+        -1
+    } else if side > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn jack_segment_range(lo: f32, hi: f32) -> (f32, f32) {
+    if lo > hi {
+        (0.0, 0.0)
+    } else {
+        (lo, hi)
+    }
+}
+
+/// Projects a top-view point onto the allowed enclosure perimeter for a jack.
+/// Left/input is limited to the left half of the perimeter (left wall plus the
+/// left halves of the top and bottom walls); right/output mirrors that. Any
+/// mode (0) accepts all four walls. Returns the projected centre and wall.
+pub fn project_jack_position(mode: i8, px: f32, pz: f32, w: f32, d: f32) -> (f32, f32, JackWall) {
+    let hw = w * 0.5;
+    let hd = d * 0.5;
+    let m = JACK_WALL_MARGIN;
+    let (zlo, zhi) = jack_segment_range(-hd + m, hd - m);
+    let (xlo, xhi) = jack_segment_range(-hw + m, hw - m);
+    let (side_lo, side_hi) = match mode {
+        m if m < 0 => jack_segment_range(xlo, xhi.min(0.0)),
+        m if m > 0 => jack_segment_range(xlo.max(0.0), xhi),
+        _ => (xlo, xhi),
+    };
+    let mut best: Option<(f32, f32, f32, JackWall)> = None;
+    let mut consider = |wall: JackWall, qx: f32, qz: f32| {
+        let dx = px - qx;
+        let dz = pz - qz;
+        let dist2 = dx * dx + dz * dz;
+        let better = match best {
+            None => true,
+            Some((best_dist, _, _, _)) => dist2 < best_dist - 1e-6,
+        };
+        if better {
+            best = Some((dist2, qx, qz, wall));
+        }
+    };
+    if mode <= 0 {
+        let qz = pz.clamp(zlo, zhi);
+        consider(JackWall::Left, -hw, qz);
+    }
+    if mode >= 0 {
+        let qz = pz.clamp(zlo, zhi);
+        consider(JackWall::Right, hw, qz);
+    }
+    let q_top_x = px.clamp(side_lo, side_hi);
+    consider(JackWall::Top, q_top_x, -hd);
+    consider(JackWall::Bottom, q_top_x, hd);
+    match best {
+        Some((_, x, z, wall)) => (x, z, wall),
+        None => (px, pz, JackWall::Right),
+    }
+}
+
+/// Effective centre and wall of a jack, with a fallback for legacy projects
+/// that stored `x = 0` and only a side sign. A clamped jack always has one
+/// coordinate on its wall, so a non-boundary `x = 0` is unambiguous.
+pub fn jack_placement(part: &Part, enc: &Enclosure) -> (f32, f32, JackWall) {
+    let hw = enc.w * 0.5;
+    let hd = enc.d * 0.5;
+    let tol = 1e-3;
+    let on_x = (part.x.abs() - hw).abs() <= tol;
+    let on_z = (part.z.abs() - hd).abs() <= tol;
+    if on_x && !on_z {
+        return (
+            part.x,
+            part.z,
+            if part.x < 0.0 { JackWall::Left } else { JackWall::Right },
+        );
+    }
+    if on_z && !on_x {
+        return (
+            part.x,
+            part.z,
+            if part.z < 0.0 { JackWall::Top } else { JackWall::Bottom },
+        );
+    }
+    if on_x && on_z {
+        return (
+            part.x,
+            part.z,
+            if part.x < 0.0 { JackWall::Left } else { JackWall::Right },
+        );
+    }
+    let mode = jack_mode(part.side);
+    if mode != 0 {
+        let (zlo, zhi) = jack_segment_range(-hd + JACK_WALL_MARGIN, hd - JACK_WALL_MARGIN);
+        let z = if zlo > zhi { 0.0 } else { part.z.clamp(zlo, zhi) };
+        return if mode < 0 {
+            (-hw, z, JackWall::Left)
+        } else {
+            (hw, z, JackWall::Right)
+        };
+    }
+    project_jack_position(0, part.x, part.z, enc.w, enc.d)
+}
+
+pub fn jack_center(part: &Part, enc: &Enclosure) -> (f32, f32) {
+    let (x, z, _) = jack_placement(part, enc);
+    (x, z)
+}
+
+pub fn jack_wall_of(part: &Part, enc: &Enclosure) -> JackWall {
+    let (_, _, wall) = jack_placement(part, enc);
+    wall
 }
 
 /// Number of built-in label fonts (indexes 0..=FONT_COUNT - 1).
@@ -802,7 +961,7 @@ pub fn default_project() -> Project {
         id: alloc_id(),
         kind: PartKind::Jack,
         name: "Input jack".into(),
-        x: 0.0,
+        x: -30.25,
         z: 12.0,
         size: 0.0,
         style: 0,
@@ -838,7 +997,7 @@ pub fn default_project() -> Project {
         id: alloc_id(),
         kind: PartKind::Jack,
         name: "Output jack".into(),
-        x: 0.0,
+        x: 30.25,
         z: 12.0,
         size: 0.0,
         style: 0,

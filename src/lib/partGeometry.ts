@@ -1,5 +1,6 @@
 import { componentDef, sliderHalfExtents } from "./components";
 import { clamp } from "./format";
+import { jackMode, jackPlacement, projectJackPosition } from "./jackPlacement";
 import type { Enclosure, Part } from "./types";
 
 /**
@@ -37,15 +38,24 @@ export function ledDiameter(
   return part.size;
 }
 
-/** Horizontal centre in millimetres: jacks sit on the enclosure side walls. */
-export function partCenterX(
-  part: Pick<Part, "kind" | "x" | "side">,
-  enclosure: Pick<Enclosure, "w">,
-): number {
+/** Top-view centre in millimetres; jacks resolve to their wall position. */
+export function partCenter(
+  part: Pick<Part, "kind" | "x" | "z" | "side">,
+  enclosure: Pick<Enclosure, "w" | "d">,
+): { x: number; z: number } {
   if (part.kind === "Jack") {
-    return part.side < 0 ? -enclosure.w / 2 : enclosure.w / 2;
+    const { x, z } = jackPlacement(part, enclosure);
+    return { x, z };
   }
-  return part.x;
+  return { x: part.x, z: part.z };
+}
+
+/** Horizontal centre in millimetres: jacks sit on the enclosure perimeter. */
+export function partCenterX(
+  part: Pick<Part, "kind" | "x" | "z" | "side">,
+  enclosure: Pick<Enclosure, "w" | "d">,
+): number {
+  return partCenter(part, enclosure).x;
 }
 
 function segmentClamp(value: number, lo: number, hi: number): number {
@@ -90,8 +100,17 @@ export function clampPartPosition(
         z: segmentClamp(z, -ed * 0.5 + 24 * s, ed * 0.5 - 16 * s),
       };
     }
-    case "Jack":
-      return { x: 0, z: segmentClamp(z, -ed * 0.5 + 20, ed * 0.5 - 20) };
+    case "Jack": {
+      const mode = jackMode(part.side);
+      let rawX = x;
+      let rawZ = z;
+      // Legacy projects stored jacks as x = 0 with only a side sign.
+      if (mode !== 0 && Math.abs(rawX) < 1e-4 && Math.abs(rawZ) < ed * 0.5 - 1e-4) {
+        rawX = mode < 0 ? -ew * 0.5 : ew * 0.5;
+      }
+      const projected = projectJackPosition(mode, rawX, rawZ, ew, ed);
+      return { x: projected.x, z: projected.z };
+    }
     case "Asset": {
       const m = Math.max(part.size * (part.asset_aspect ?? 1), part.size) * 0.5 + 1;
       return {
@@ -159,20 +178,19 @@ export function partHalfExtents(part: Part): { hx: number; hz: number } {
   }
 }
 
-/** Bounds of a part placed at `(x, z)`; jacks keep their side-wall centre. */
+/** Bounds of a part placed at `(x, z)`. */
 export function partBoundsAt(
   part: Part,
-  enclosure: Pick<Enclosure, "w" | "d">,
+  _enclosure: Pick<Enclosure, "w" | "d">,
   x: number,
   z: number,
 ): PartBounds {
-  const cx = part.kind === "Jack" ? partCenterX(part, enclosure) : x;
   const { hx, hz } = partHalfExtents(part);
   return {
-    cx,
+    cx: x,
     cz: z,
-    minX: cx - hx,
-    maxX: cx + hx,
+    minX: x - hx,
+    maxX: x + hx,
     minZ: z - hz,
     maxZ: z + hz,
   };

@@ -275,8 +275,7 @@ export function snapPartMove(
   }
   const isJack = part.kind === "Jack";
   const clampPosition = options.clampPosition ?? ((x: number, z: number) => ({ x, z }));
-  const clampedRaw = clampPosition(isJack ? 0 : raw.x, raw.z);
-  const base = isJack ? { x: 0, z: clampedRaw.z } : clampedRaw;
+  const base = clampPosition(raw.x, raw.z);
   const moving = partBoundsAt(part, project.enclosure, base.x, base.z);
   return snapBoundsMove(
     project,
@@ -355,7 +354,7 @@ function snapBoundsMove(
   const alignmentLines: Record<Axis, AlignmentLine[]> = { x: [], z: [] };
 
   for (const axis of ["x", "z"] as const) {
-    if ((axis === "x" && isJack) || axis === lockAxis) {
+    if (axis === lockAxis) {
       continue;
     }
     const rawAlong = axis === "x" ? base.x : base.z;
@@ -841,15 +840,12 @@ function snapBoundsMove(
   const snappedZ = axisZ !== null;
   const x = axisX ? axisX.center : base.x;
   const z = axisZ ? axisZ.center : base.z;
-  const final = clampPosition(isJack ? 0 : x, z);
-  if (
-    Math.abs(final.x - (isJack ? 0 : x)) > EPS ||
-    Math.abs(final.z - z) > EPS
-  ) {
+  const final = clampPosition(x, z);
+  if (Math.abs(final.x - x) > EPS || Math.abs(final.z - z) > EPS) {
     return unsnapped;
   }
   return {
-    x: isJack ? 0 : final.x,
+    x: final.x,
     z: final.z,
     guides: [
       ...(axisX ? axisX.guides : []),

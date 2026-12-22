@@ -555,33 +555,18 @@ impl Scene {
         self.cyl_basis(base, u, v, w, radius, len, segs, mat, smooth);
     }
 
-    /// Cylinder along ±X: `dir = +1` extends towards +X, `dir = -1` towards -X.
-    fn cyl_x(
+    /// Disc facing along `w` at the plane offset `off`.
+    fn disc_basis(
         &mut self,
         base: [f32; 3],
-        dir: f32,
+        u: [f32; 3],
+        v: [f32; 3],
+        w: [f32; 3],
+        off: f32,
         radius: f32,
-        len: f32,
         segs: usize,
         mat: u16,
-        smooth: bool,
     ) {
-        self.cyl_basis(
-            base,
-            [0.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-            [dir, 0.0, 0.0],
-            radius,
-            len,
-            segs,
-            mat,
-            smooth,
-        );
-    }
-
-    /// Disc facing along +axis at the plane offset `off`.
-    fn disc(&mut self, base: [f32; 3], axis: u8, off: f32, radius: f32, segs: usize, mat: u16) {
-        let (u, v, w) = axis_basis(axis);
         let c = add(base, scale(w, off));
         for i in 0..segs {
             let a0 = std::f32::consts::TAU * i as f32 / segs as f32;
@@ -1580,10 +1565,15 @@ fn build_led(scene: &mut Scene, p: &Part, top: f32) {
 
 fn build_jack(scene: &mut Scene, p: &Part, project: &Project) {
     let enc = &project.enclosure;
-    let side = if p.side >= 0 { 1.0 } else { -1.0 };
-    let x = side * enc.w * 0.5;
-    let y = enc.h * 0.55;
-    let z = p.z;
+    let (cx, cz, wall) = crate::model::jack_placement(p, enc);
+    let center = [cx, enc.h * 0.55, cz];
+    let normal = wall.normal();
+    let (u, v) = match wall {
+        crate::model::JackWall::Left | crate::model::JackWall::Right => {
+            ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0])
+        }
+        _ => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    };
     let hw = hardware_mat(scene, p.finish);
     let bore = scene.mat(Mat {
         base: srgb_to_linear([0.015, 0.015, 0.018]),
@@ -1592,14 +1582,20 @@ fn build_jack(scene: &mut Scene, p: &Part, project: &Project) {
         emissive: None,
         gradient: None,
     });
-    // lx = distance outward from the enclosure wall; both sides mirror along X
-    let at = |lx: f32| -> [f32; 3] { [x + side * lx, y, z] };
+    // lx = distance outward from the enclosure wall along the wall normal
+    let at = |lx: f32| -> [f32; 3] {
+        [
+            center[0] + normal[0] * lx,
+            center[1] + normal[1] * lx,
+            center[2] + normal[2] * lx,
+        ]
+    };
     // flush panel jack: washer + hex nut + short chamfered collar with a dark recessed bore
-    scene.cyl_x(at(0.0), side, 6.2, 0.7, 36, hw, true);
-    scene.cyl_x(at(0.55), side, 5.7, 1.5, 6, hw, false);
-    scene.cyl_x(at(1.65), side, 4.6, 1.7, 40, hw, true);
+    scene.cyl_basis(at(0.0), u, v, normal, 6.2, 0.7, 36, hw, true);
+    scene.cyl_basis(at(0.55), u, v, normal, 5.7, 1.5, 6, hw, false);
+    scene.cyl_basis(at(1.65), u, v, normal, 4.6, 1.7, 40, hw, true);
     // dark bore opening on the outer collar face (proud of the end cap by 0.04 mm)
-    scene.disc(at(3.39), 0, 0.0, 3.25, 36, bore);
+    scene.disc_basis(at(3.39), u, v, normal, 0.0, 3.25, 36, bore);
 }
 
 fn aux_mat(scene: &mut Scene, p: &Part) -> u16 {
@@ -1885,22 +1881,28 @@ fn rotate_tris_y(tris: &mut [Tri], cx: f32, cz: f32, theta: f32) {
     }
 }
 
-/// Rotates a range of triangles around the X axis through (cy, cz) in the
-/// Y/Z side-wall plane (used by side-mounted jacks).
-fn rotate_tris_x(tris: &mut [Tri], cy: f32, cz: f32, theta: f32) {
+/// Rotates a vector around a unit axis by `theta` (Rodrigues' formula).
+fn rotate_vec_axis(v: [f32; 3], axis: [f32; 3], theta: f32) -> [f32; 3] {
     let (s, c) = theta.sin_cos();
+    let k = cross(axis, v);
+    let kd = dot(axis, v) * (1.0 - c);
+    [
+        v[0] * c + k[0] * s + axis[0] * kd,
+        v[1] * c + k[1] * s + axis[1] * kd,
+        v[2] * c + k[2] * s + axis[2] * kd,
+    ]
+}
+
+/// Rotates a range of triangles around `axis` through `pivot` (used by jacks
+/// mounted on any enclosure wall).
+fn rotate_tris_axis(tris: &mut [Tri], pivot: [f32; 3], axis: [f32; 3], theta: f32) {
     for tri in tris {
         for point in tri.p.iter_mut() {
-            let dy = point[1] - cy;
-            let dz = point[2] - cz;
-            point[1] = cy + dz * s + dy * c;
-            point[2] = cz + dz * c - dy * s;
+            let rel = sub(*point, pivot);
+            *point = add(pivot, rotate_vec_axis(rel, axis, theta));
         }
         for normal in tri.n.iter_mut() {
-            let dy = normal[1];
-            let dz = normal[2];
-            normal[1] = dz * s + dy * c;
-            normal[2] = dz * c - dy * s;
+            *normal = rotate_vec_axis(*normal, axis, theta);
         }
     }
 }
@@ -1977,8 +1979,8 @@ pub fn build_scene(project: &Project) -> Scene {
             let s = components::part_scale(p);
             if (s - 1.0).abs() > 1e-6 && matches!(p.kind, PartKind::Toggle | PartKind::Jack) {
                 let pivot = if p.kind == PartKind::Jack {
-                    let side = if p.side < 0 { -1.0 } else { 1.0 };
-                    [side * project.enclosure.w * 0.5, project.enclosure.h * 0.55, p.z]
+                    let (cx, cz, _) = crate::model::jack_placement(p, &project.enclosure);
+                    [cx, project.enclosure.h * 0.55, cz]
                 } else {
                     [p.x, top, p.z]
                 };
@@ -1988,8 +1990,9 @@ pub fn build_scene(project: &Project) -> Scene {
         let rotation = p.rotation.to_radians();
         if rotation.abs() > 1e-6 {
             if p.kind == PartKind::Jack {
-                let cy = project.enclosure.h * 0.55;
-                rotate_tris_x(&mut scene.tris[start..], cy, p.z, rotation);
+                let (cx, cz, wall) = crate::model::jack_placement(p, &project.enclosure);
+                let pivot = [cx, project.enclosure.h * 0.55, cz];
+                rotate_tris_axis(&mut scene.tris[start..], pivot, wall.normal(), -rotation);
             } else {
                 rotate_tris_y(&mut scene.tris[start..], p.x, p.z, rotation);
             }

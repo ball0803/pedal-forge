@@ -8,6 +8,7 @@ import {
   type SnapOptions,
 } from "./snapping";
 import { labelSelectionBox } from "./labelTransform";
+import { clampPartPosition } from "./partGeometry";
 import type { Enclosure, Label, Part, Project } from "./types";
 import { DEFAULT_BACKGROUND } from "./background";
 
@@ -247,14 +248,25 @@ describe("snapPartMove — alignment", () => {
     expect(result.guides).toHaveLength(0);
   });
 
-  it("only moves side-mounted jacks vertically", () => {
-    const project = makeProject([
-      makePart(1, { x: -15, z: 10 }),
-      makePart(2, { kind: "Jack", side: -1, x: 0, z: 10.5, size: 0 }),
-    ]);
-    const result = snapPartMove(project, 2, { x: 0, z: 10.5 }, opts());
+  it("snaps a side-mounted jack only along its wall", () => {
+    const jack = makePart(2, {
+      kind: "Jack",
+      side: -1,
+      x: -ENCLOSURE.w / 2,
+      z: 10.5,
+      size: 0,
+    });
+    const project = makeProject([makePart(1, { x: -15, z: 10 }), jack]);
+    const result = snapPartMove(
+      project,
+      2,
+      { x: -ENCLOSURE.w / 2 + 0.2, z: 10.5 },
+      opts({
+        clampPosition: (x, z) => clampPartPosition(jack, x, z, ENCLOSURE),
+      }),
+    );
 
-    expect(result.x).toBe(0);
+    expect(result.x).toBeCloseTo(-ENCLOSURE.w / 2, 6);
     expect(result.z).toBeCloseTo(10, 6);
     expect(guideKinds(result.guides)).toEqual(["align-z"]);
   });

@@ -63,9 +63,9 @@ export interface Part {
   id: number;
   kind: PartKind;
   name: string;
-  /** Position across the top face, millimetres; jacks ignore it. */
+  /** Position across the top face, millimetres (jacks: along the top/bottom wall). */
   x: number;
-  /** Position down the top face, millimetres. */
+  /** Position down the top face, millimetres (jacks: along the left/right wall). */
   z: number;
   /** Knob diameter, LED size, or 0 where the part has a fixed size. */
   size: number;
@@ -80,7 +80,7 @@ export interface Part {
   aux_gradient?: Gradient | null;
   /** Toggle right, LED lit, footswitch pressed. */
   on: boolean;
-  /** Jack side: -1 left (input), 1 right (output), 0 for top-face parts. */
+  /** Jack placement mode: -1 left/input half, 1 right/output half, 0 any wall; non-jacks 0. */
   side: number;
   /** Knob rotation, 0..1. */
   value: number;

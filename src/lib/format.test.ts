@@ -276,15 +276,21 @@ describe("top-view geometry", () => {
     expect(output.u).toBeCloseTo(0.5 + (enclosure.w / 2) * ppm / 1024, 9);
     expect(output.v).toBeCloseTo(0.5 + (-20 * ppm) / 750, 9);
 
-    expect(partCenterMm({ kind: "Jack", x: 0, z: 5, side: -1 }, { w: 60 })).toEqual({
+    expect(partCenterMm({ kind: "Jack", x: 0, z: 5, side: -1 }, { w: 60, d: 112 })).toEqual({
       x: -30,
       z: 5,
     });
-    expect(partCenterMm({ kind: "Jack", x: 0, z: 5, side: 1 }, { w: 60 })).toEqual({
+    expect(partCenterMm({ kind: "Jack", x: 0, z: 5, side: 1 }, { w: 60, d: 112 })).toEqual({
       x: 30,
       z: 5,
     });
-    expect(partCenterMm({ kind: "Knob", x: 7, z: -3, side: 1 }, { w: 60 })).toEqual({
+    expect(
+      partCenterMm({ kind: "Jack", x: -10, z: -56, side: -1 }, { w: 60, d: 112 }),
+    ).toEqual({ x: -10, z: -56 });
+    expect(
+      partCenterMm({ kind: "Jack", x: 10, z: 56, side: 1 }, { w: 60, d: 112 }),
+    ).toEqual({ x: 10, z: 56 });
+    expect(partCenterMm({ kind: "Knob", x: 7, z: -3, side: 1 }, { w: 60, d: 112 })).toEqual({
       x: 7,
       z: -3,
     });

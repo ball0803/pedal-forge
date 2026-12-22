@@ -32,6 +32,7 @@ import {
 } from "@/lib/labelStyle";
 import { AXIS_VIEWS, type AxisDir } from "@/lib/viewAxes";
 import { clampPartPosition } from "@/lib/partGeometry";
+import { jackPlacement, jackWall } from "@/lib/jackPlacement";
 import {
   SLIDER_VALUE_COARSE_STEP,
   SLIDER_VALUE_STEP,
@@ -399,12 +400,53 @@ function unprojectToSidePlane(
   return { y: origin[1] + dir[1] * t, z: origin[2] + dir[2] * t };
 }
 
+/** Intersects the pointer ray with a vertical plane (z = planeZ). */
+function unprojectToDepthPlane(
+  cam: CameraMeta,
+  u: number,
+  v: number,
+  planeZ: number,
+): { x: number; y: number } | null {
+  const ray = pointerRay(cam, u, v);
+  if (!ray) {
+    return null;
+  }
+  const { origin, dir } = ray;
+  if (Math.abs(dir[2]) < 1e-6) {
+    return null;
+  }
+  const t = (planeZ - origin[2]) / dir[2];
+  if (t <= 0) {
+    return null;
+  }
+  return { x: origin[0] + dir[0] * t, y: origin[1] + dir[1] * t };
+}
+
+/** Intersects a jack's wall plane; returns the along-wall coordinate and height. */
+function unprojectToWallPlane(
+  cam: CameraMeta,
+  u: number,
+  v: number,
+  wall: "left" | "right" | "top" | "bottom",
+  enc: Enclosure,
+): { along: number; y: number } | null {
+  if (wall === "left" || wall === "right") {
+    const planeX = (wall === "left" ? -1 : 1) * enc.w * 0.5;
+    const hit = unprojectToSidePlane(cam, u, v, planeX);
+    return hit ? { along: hit.z, y: hit.y } : null;
+  }
+  const planeZ = (wall === "top" ? -1 : 1) * enc.d * 0.5;
+  const hit = unprojectToDepthPlane(cam, u, v, planeZ);
+  return hit ? { along: hit.x, y: hit.y } : null;
+}
+
 /** World-space anchor and pick radius of a part, matching the core's hit testing. */
 function partAnchorWorld(part: Part, enc: Enclosure): { center: Vec3; radius: number } {
   const scale = clamp(part.scale ?? 1, 0.5, 2);
   if (part.kind === "Jack") {
+    const { x, z } = jackPlacement(part, enc);
     return {
-      center: [part.side < 0 ? -enc.w / 2 : enc.w / 2, enc.h * 0.55, part.z],
+      center: [x, enc.h * 0.55, z],
       radius: 11,
     };
   }
@@ -969,12 +1011,15 @@ function RasterStage() {
     let center: { a: number; b: number };
     let point: { a: number; b: number } | null;
     if (part.kind === "Jack") {
-      const side = part.side < 0 ? -1 : 1;
-      const sideX = side * current.enclosure.w * 0.5;
+      const wall = jackWall(part, current.enclosure);
+      const placement = jackPlacement(part, current.enclosure);
       const centerY = current.enclosure.h * 0.55;
-      const hit = unprojectToSidePlane(cam, u, v, sideX);
-      center = { a: part.z, b: centerY };
-      point = hit ? { a: hit.z, b: hit.y } : null;
+      const hit = unprojectToWallPlane(cam, u, v, wall, current.enclosure);
+      center = {
+        a: wall === "left" || wall === "right" ? placement.z : placement.x,
+        b: centerY,
+      };
+      point = hit ? { a: hit.along, b: hit.y } : null;
       plane = "side";
     } else {
       const hit = unprojectToTopPlane(cam, u, v, current.enclosure.h);
@@ -1367,15 +1412,18 @@ function RasterStage() {
         store.select({ kind: "label", id: primary.label.id });
       }
     }
-    const members: DragMember[] = parts.map((part) => ({
-      id: part.id,
-      kind: part.kind,
-      startPart: part,
-      startX: part.x,
-      startZ: part.z,
-      centerX: partCenterMm(part, current.enclosure).x,
-      centerZ: part.z,
-    }));
+    const members: DragMember[] = parts.map((part) => {
+      const center = partCenterMm(part, current.enclosure);
+      return {
+        id: part.id,
+        kind: part.kind,
+        startPart: part,
+        startX: center.x,
+        startZ: center.z,
+        centerX: center.x,
+        centerZ: center.z,
+      };
+    });
     const labelMembers: DragLabelMember[] = labels.map((label) => ({
       id: label.id,
       startLabel: label,
@@ -1614,7 +1662,7 @@ function RasterStage() {
         {
           kind: "part",
           part,
-          offX: part.kind === "Jack" ? 0 : hit.x - center[0],
+          offX: hit.x - center[0],
           offZ: hit.z - center[2],
           origCx: centre.x,
           origCz: centre.z,
@@ -1715,10 +1763,9 @@ function RasterStage() {
       const part = transformDrag.startPart;
       let point: { a: number; b: number } | null;
       if (transformDrag.plane === "side") {
-        const side = part.side < 0 ? -1 : 1;
-        const sideX = side * current.enclosure.w * 0.5;
-        const hit = unprojectToSidePlane(cam, u, v, sideX);
-        point = hit ? { a: hit.z, b: hit.y } : null;
+        const wall = jackWall(part, current.enclosure);
+        const hit = unprojectToWallPlane(cam, u, v, wall, current.enclosure);
+        point = hit ? { a: hit.along, b: hit.y } : null;
       } else {
         const hit = unprojectToTopPlane(cam, u, v, current.enclosure.h);
         point = hit ? { a: hit.x, b: hit.z } : null;
@@ -2013,7 +2060,7 @@ function RasterStage() {
               .map((part) => (part.id === primary.id ? primary.startPart : part)),
             labels: current.labels.filter((label) => !labelMemberIds.has(label.id)),
           };
-          const rawX = primary.kind === "Jack" ? 0 : primary.startX + deltaX;
+          const rawX = primary.startX + deltaX;
           const rawZ = primary.startZ + deltaZ;
           const clamped = clampPartPosition(primary.startPart, rawX, rawZ, enc);
           let baseX = clamped.x;
@@ -2042,22 +2089,13 @@ function RasterStage() {
                 clampPartPosition(primary.startPart, px, pz, enc),
             },
           );
-          finalDx = primary.kind === "Jack" ? deltaX : snapped.x - primary.startX;
+          finalDx = snapped.x - primary.startX;
           finalDz = snapped.z - primary.startZ;
           guides = snapped.guides;
         }
       }
       const updates: PartUpdate[] = drag.members.map((member) => {
         const part = member.startPart;
-        if (part.kind === "Jack") {
-          const z = clampPartPosition(
-            part,
-            0,
-            member.startZ + finalDz,
-            enc,
-          ).z;
-          return { id: member.id, patch: { z } };
-        }
         const pos = clampPartPosition(
           part,
           member.startX + finalDx,
@@ -2107,7 +2145,7 @@ function RasterStage() {
     if (drag.kind === "Label") {
       return;
     }
-    const x = drag.kind === "Jack" ? 0 : world.x - drag.offX;
+    const x = world.x - drag.offX;
     const z = world.z - drag.offZ;
     const part = current.parts.find((candidate) => candidate.id === drag.id);
     if (!part) {
@@ -2316,12 +2354,6 @@ function RasterStage() {
           );
           if (!member) {
             return false;
-          }
-          if (member.kind === "Jack") {
-            return (
-              Math.abs((update.patch.z ?? member.startZ) - member.startZ) >
-              1e-6
-            );
           }
           return (
             Math.abs((update.patch.x ?? member.startX) - member.startX) >

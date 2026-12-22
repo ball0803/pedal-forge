@@ -428,8 +428,16 @@ pub fn clamp_part(enc: &Enclosure, part: &mut Part) {
             part.z = segment_clamp(part.z, -ed * 0.5 + 24.0 * s, ed * 0.5 - 16.0 * s);
         }
         PartKind::Jack => {
-            part.x = 0.0;
-            part.z = segment_clamp(part.z, -ed * 0.5 + 20.0, ed * 0.5 - 20.0);
+            let mode = crate::model::jack_mode(part.side);
+            // Legacy projects stored jacks as x = 0 with only a side sign.
+            if mode != 0 && part.x.abs() < 1e-4 && part.z.abs() < ed * 0.5 - 1e-4 {
+                part.x = if mode < 0 { -ew * 0.5 } else { ew * 0.5 };
+            }
+            let (x, z, _) =
+                crate::model::project_jack_position(mode, part.x, part.z, ew, ed);
+            part.x = x;
+            part.z = z;
+            part.side = mode;
         }
         PartKind::Asset => {
             let w = part.size * part.asset_aspect.max(0.05);
@@ -636,16 +644,32 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             color_tag: 0,
         },
         PartKind::Jack => {
+            let jack_count = project.parts.iter().filter(|p| p.kind == PartKind::Jack).count();
             let has_left = project
                 .parts
                 .iter()
                 .any(|p| p.kind == PartKind::Jack && p.side < 0);
-            let side = if has_left { 1 } else { -1 };
+            let has_right = project
+                .parts
+                .iter()
+                .any(|p| p.kind == PartKind::Jack && p.side > 0);
+            let (side, name) = if !has_left {
+                (-1, "Input jack".to_string())
+            } else if !has_right {
+                (1, "Output jack".to_string())
+            } else {
+                (0, format!("Jack {}", jack_count + 1))
+            };
+            let wall_x = if side < 0 {
+                -project.enclosure.w * 0.5
+            } else {
+                project.enclosure.w * 0.5
+            };
             Part {
                 id: 0,
                 kind,
-                name: if side < 0 { "Input jack".into() } else { "Output jack".into() },
-                x: 0.0,
+                name,
+                x: wall_x,
                 z: 12.0,
                 size: 0.0,
                 style: 0,
@@ -926,7 +950,46 @@ fn update_part(project: &mut Project, id: u64, patch: &PartPatch) -> Result<(), 
     if let Some(side) = patch.side {
         let side = finite(side, "side")?;
         if part.kind == PartKind::Jack {
-            part.side = if side < 0.0 { -1 } else { 1 };
+            let next_mode = if side < 0.0 {
+                -1
+            } else if side > 0.0 {
+                1
+            } else {
+                0
+            };
+            let old_mode = crate::model::jack_mode(part.side);
+            if next_mode != old_mode {
+                let (ew, ed) = (enc.w, enc.d);
+                let hd = ed * 0.5;
+                let z = segment_clamp(
+                    part.z,
+                    -hd + crate::model::JACK_WALL_MARGIN,
+                    hd - crate::model::JACK_WALL_MARGIN,
+                );
+                match next_mode {
+                    -1 => {
+                        part.side = -1;
+                        part.x = -ew * 0.5;
+                        part.z = z;
+                    }
+                    1 => {
+                        part.side = 1;
+                        part.x = ew * 0.5;
+                        part.z = z;
+                    }
+                    _ => {
+                        if old_mode != 0
+                            && part.x.abs() < 1e-4
+                            && part.z.abs() < ed * 0.5 - 1e-4
+                        {
+                            part.x = if old_mode < 0 { -ew * 0.5 } else { ew * 0.5 };
+                        }
+                        part.side = 0;
+                    }
+                }
+            } else {
+                part.side = next_mode;
+            }
         }
     }
     if let Some(value) = patch.value {
@@ -1749,12 +1812,8 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 .iter_mut()
                 .find(|p| p.id == *id)
                 .ok_or_else(|| "Part not found".to_string())?;
-            if part.kind == PartKind::Jack {
-                part.z = z;
-            } else {
-                part.x = x;
-                part.z = z;
-            }
+            part.x = x;
+            part.z = z;
             clamp_part(&enc, part);
         }
         Action::UpdatePart { id, patch } => {
@@ -2019,18 +2078,12 @@ pub fn pick(project: &Project, u: f32, v: f32) -> Option<Selection> {
         if flags.hidden_parts.contains(&part.id) || flags.locked_parts.contains(&part.id) {
             continue;
         }
-        let px = match part.kind {
-            PartKind::Jack => {
-                if part.side < 0 {
-                    -enc.w * 0.5
-                } else {
-                    enc.w * 0.5
-                }
-            }
-            _ => part.x,
+        let (px, pz) = match part.kind {
+            PartKind::Jack => crate::model::jack_center(part, enc),
+            _ => (part.x, part.z),
         };
         let dx = wx - px;
-        let dz = wz - part.z;
+        let dz = wz - pz;
         let score = match part.kind {
             PartKind::Slider => {
                 let (hw, hl) = components::slider_footprint(part).unwrap_or((8.0, 36.0));
@@ -2153,12 +2206,14 @@ mod tests {
         assert_eq!(fs.name, "Footswitch");
         assert_eq!(fs.size, 28.0);
 
-        // Default project already has a left (input) jack, so a new one is an output jack.
+        // Default project already has input and output jacks, so an extra jack
+        // uses Any mode.
         let next = apply_ok(&p, Action::AddPart { kind: PartKind::Jack, x: None, z: None });
         let jack = next.parts.last().unwrap();
-        assert_eq!(jack.name, "Output jack");
-        assert_eq!(jack.side, 1);
-        assert_eq!(jack.x, 0.0);
+        assert_eq!(jack.name, "Jack 3");
+        assert_eq!(jack.side, 0);
+        assert_eq!(jack.x, 60.5 * 0.5);
+        assert_eq!(jack.z, 12.0);
         assert_eq!(jack.color, brass_color());
 
         // Without any existing jack the first jack is the input jack.
@@ -2168,6 +2223,7 @@ mod tests {
         let jack = next.parts.last().unwrap();
         assert_eq!(jack.name, "Input jack");
         assert_eq!(jack.side, -1);
+        assert_eq!(jack.x, -60.5 * 0.5);
     }
 
     #[test]
@@ -2250,21 +2306,66 @@ mod tests {
     }
 
     #[test]
-    fn move_jack_ignores_x_and_keeps_zero() {
+    fn jack_placement_locks_input_to_left_half_and_output_to_right_half() {
         let p = default_project();
+        // Input jack cannot cross to the right half; it projects to the left wall.
         let next = apply_ok(&p, Action::MovePart { id: 7, x: 25.0, z: 0.0 });
         let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
         assert_eq!(jack.kind, PartKind::Jack);
-        assert_eq!(jack.x, 0.0);
+        assert_eq!(jack.side, -1);
+        assert_eq!(jack.x, -60.5 * 0.5);
         assert_eq!(jack.z, 0.0);
 
-        // z clamps to the jack envelope: -d/2+20 .. d/2-20
-        let next = apply_ok(&p, Action::MovePart { id: 7, x: 0.0, z: 500.0 });
+        // Input can sit on the left half of the top/bottom walls.
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: -5.0, z: -500.0 });
         let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.x, -5.0);
+        assert_eq!(jack.z, -112.0 * 0.5);
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: -5.0, z: 500.0 });
+        let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.x, -5.0);
+        assert_eq!(jack.z, 112.0 * 0.5);
+        // The half boundary prevents an input jack from crossing to the right.
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: 5.0, z: -500.0 });
+        let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.x, 0.0);
+        assert_eq!(jack.z, -112.0 * 0.5);
+
+        // Along the left wall z clamps to -d/2+20 .. d/2-20.
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: -500.0, z: 500.0 });
+        let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.x, -60.5 * 0.5);
         assert_eq!(jack.z, 112.0 * 0.5 - 20.0);
-        let next = apply_ok(&p, Action::MovePart { id: 7, x: 0.0, z: -500.0 });
+        let next = apply_ok(&p, Action::MovePart { id: 7, x: -500.0, z: -500.0 });
         let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
         assert_eq!(jack.z, -112.0 * 0.5 + 20.0);
+
+        // Output mirrors the input: right wall plus right halves of top/bottom.
+        let next = apply_ok(&p, Action::MovePart { id: 8, x: 5.0, z: 500.0 });
+        let jack = next.parts.iter().find(|x| x.id == 8).unwrap();
+        assert_eq!(jack.x, 5.0);
+        assert_eq!(jack.z, 112.0 * 0.5);
+        let next = apply_ok(&p, Action::MovePart { id: 8, x: -25.0, z: 0.0 });
+        let jack = next.parts.iter().find(|x| x.id == 8).unwrap();
+        assert_eq!(jack.x, 60.5 * 0.5);
+        assert_eq!(jack.z, 0.0);
+
+        // Any mode can cross to any wall, including the opposite side.
+        let any = apply_ok(
+            &p,
+            Action::UpdatePart {
+                id: 7,
+                patch: PartPatch {
+                    side: Some(0.0),
+                    ..Default::default()
+                },
+            },
+        );
+        let next = apply_ok(&any, Action::MovePart { id: 7, x: 500.0, z: 10.0 });
+        let jack = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(jack.side, 0);
+        assert_eq!(jack.x, 60.5 * 0.5);
+        assert_eq!(jack.z, 10.0);
     }
 
     #[test]
@@ -2472,11 +2573,17 @@ mod tests {
         assert_eq!(toggle.style, 1);
         assert_eq!(toggle.size, 12.0);
 
-        // Jack side clamps to a sign.
+        // Jack side clamps to -1 (left/input), 0 (any) or 1 (right/output).
         let next = apply_ok(&p, Action::UpdatePart { id: 7, patch: PartPatch { side: Some(-3.0), ..Default::default() } });
         assert_eq!(next.parts.iter().find(|x| x.id == 7).unwrap().side, -1);
         let next = apply_ok(&p, Action::UpdatePart { id: 7, patch: PartPatch { side: Some(0.0), ..Default::default() } });
-        assert_eq!(next.parts.iter().find(|x| x.id == 7).unwrap().side, 1);
+        let any = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(any.side, 0);
+        assert_eq!(any.x, -60.5 * 0.5);
+        let next = apply_ok(&p, Action::UpdatePart { id: 7, patch: PartPatch { side: Some(3.0), ..Default::default() } });
+        let right = next.parts.iter().find(|x| x.id == 7).unwrap();
+        assert_eq!(right.side, 1);
+        assert_eq!(right.x, 60.5 * 0.5);
 
         // Long names are capped at 80 chars.
         let long = "x".repeat(200);

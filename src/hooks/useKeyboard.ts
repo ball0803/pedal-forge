@@ -123,13 +123,8 @@ function nudge(event: KeyboardEvent, key: string, coarse: boolean): void {
     if (parts.length === 0) {
       return;
     }
-    // Jacks live on the enclosure sides, so only the vertical arrows move them.
-    const movable = dx !== 0 ? parts.filter((part) => part.kind !== "Jack") : parts;
-    if (movable.length === 0) {
-      return;
-    }
     event.preventDefault();
-    for (const part of movable) {
+    for (const part of parts) {
       const id = part.id;
       // Offsets are applied to the latest project once earlier keys have landed,
       // so fast repeated presses never overwrite one another.
@@ -139,10 +134,10 @@ function nudge(event: KeyboardEvent, key: string, coarse: boolean): void {
           if (!target) {
             return null;
           }
-          const patch =
-            target.kind === "Jack"
-              ? { z: roundMm(target.z + dz) }
-              : { x: roundMm(target.x + dx), z: roundMm(target.z + dz) };
+          const patch = {
+            x: roundMm(target.x + dx),
+            z: roundMm(target.z + dz),
+          };
           return { type: "updatePart", id: target.id, patch };
         },
         { coalesce: `nudge:${id}` },

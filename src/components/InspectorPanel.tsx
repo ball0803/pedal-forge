@@ -6,6 +6,7 @@ import { componentDef } from "@/lib/components";
 import { ipc } from "@/lib/ipc";
 import { toErrorMessage } from "@/lib/format";
 import { gradientFromPaint, gradientPaintFromGradient } from "@/lib/gradient";
+import { jackWall } from "@/lib/jackPlacement";
 import {
   LAYER_COLOR_LABELS,
   LAYER_COLOR_SWATCHES,
@@ -356,6 +357,13 @@ function MaterialControls({
 
 function PartInspector({ part }: { part: Part }) {
   const id = part.id;
+  const enclosure = useAppStore((s) => s.project?.enclosure);
+  const jackAlongAxis: "x" | "z" =
+    part.kind === "Jack" &&
+    enclosure &&
+    (jackWall(part, enclosure) === "top" || jackWall(part, enclosure) === "bottom")
+      ? "x"
+      : "z";
   const comp = part.component ? componentDef(part.component) : undefined;
   const hasComponent = comp !== undefined;
   const componentSelectable =
@@ -444,12 +452,14 @@ function PartInspector({ part }: { part: Part }) {
         {part.kind === "Jack" ? (
           <LabeledNumber
             label="Position along side"
-            value={part.z}
-            onCommit={(value) => update({ z: value }, `part:${id}:z`)}
+            value={jackAlongAxis === "x" ? part.x : part.z}
+            onCommit={(value) =>
+              update({ [jackAlongAxis]: value }, `part:${id}:${jackAlongAxis}`)
+            }
             step={0.5}
             decimals={2}
             suffix="mm"
-            ariaLabel="Position along side (Z)"
+            ariaLabel={`Position along side (${jackAlongAxis.toUpperCase()})`}
           />
         ) : (
           <div className="field-grid-2">
