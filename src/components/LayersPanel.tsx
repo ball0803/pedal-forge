@@ -62,7 +62,6 @@ import {
   layerRefKey,
   layerRefsEqual,
   layerTargetsEqual,
-  layerUnitRef,
   selectionFromTargets,
   selectionLayerRefs,
   selectionTargets,
@@ -448,29 +447,25 @@ export function LayersPanel({ project }: { project: Project }) {
     event: ReactMouseEvent,
     target: LayerTarget,
   ): void => {
-    const resolvedTarget: LayerTarget =
-      target.kind === "enclosure" || target.kind === "background"
-        ? target
-        : layerUnitRef(project.layers, target);
     const isSelected = (candidate: LayerTarget): boolean =>
       selTargets.some((selected) => layerTargetsEqual(selected, candidate));
     const multi = event.ctrlKey || event.metaKey;
     if (event.shiftKey) {
       const order = visibleTargetsRef.current;
       const targetIndex = order.findIndex((candidate) =>
-        layerTargetsEqual(candidate, resolvedTarget),
+        layerTargetsEqual(candidate, target),
       );
       if (targetIndex < 0) {
         return;
       }
       const currentTargets = selectionTargets(useAppStore.getState().selection);
-      const anchor = anchorRef.current ?? currentTargets[0] ?? resolvedTarget;
+      const anchor = anchorRef.current ?? currentTargets[0] ?? target;
       const anchorIndex = order.findIndex((candidate) =>
         layerTargetsEqual(candidate, anchor),
       );
       if (anchorIndex < 0) {
-        anchorRef.current = resolvedTarget;
-        selectTargets([resolvedTarget]);
+        anchorRef.current = target;
+        selectTargets([target]);
         return;
       }
       const lo = Math.min(anchorIndex, targetIndex);
@@ -488,15 +483,15 @@ export function LayersPanel({ project }: { project: Project }) {
     }
     if (multi) {
       const currentTargets = selectionTargets(useAppStore.getState().selection);
-      const next = isSelected(resolvedTarget)
-        ? currentTargets.filter((candidate) => !layerTargetsEqual(candidate, resolvedTarget))
-        : [...currentTargets, resolvedTarget];
-      anchorRef.current = resolvedTarget;
+      const next = isSelected(target)
+        ? currentTargets.filter((candidate) => !layerTargetsEqual(candidate, target))
+        : [...currentTargets, target];
+      anchorRef.current = target;
       selectTargets(next);
       return;
     }
-    anchorRef.current = resolvedTarget;
-    selectTarget(resolvedTarget);
+    anchorRef.current = target;
+    selectTarget(target);
   };
 
   const toggleBackgroundVisible = (): void => {

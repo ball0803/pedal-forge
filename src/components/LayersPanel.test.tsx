@@ -302,7 +302,7 @@ describe("LayersPanel", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "deleteLayerGroup", id: 10 });
   });
 
-  it("selects a whole part group when clicking one of its child layers", () => {
+  it("keeps children of a part group individually selectable in the Layers panel", () => {
     const project = makeProject();
     project.layers = [
       {
@@ -330,6 +330,10 @@ describe("LayersPanel", () => {
 
     const child = container.querySelector('[data-layer-key="part:1"]') as HTMLElement;
     fireEvent.click(child);
+    expect(select).toHaveBeenCalledWith({ kind: "part", id: 1 });
+
+    select.mockClear();
+    fireEvent.click(group);
     expect(select).toHaveBeenCalledWith({ kind: "group", id: 10 });
   });
 
