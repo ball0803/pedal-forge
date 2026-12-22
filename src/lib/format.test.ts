@@ -4,6 +4,7 @@ import {
   formatAccelerator,
   formatBytes,
   formatElapsed,
+  formatEstimate,
   formatEnclosureDims,
   formatLabelSummary,
   formatNumber,
@@ -136,6 +137,16 @@ describe("accelerators and durations", () => {
     expect(formatElapsed(3600)).toBe("60:00");
     expect(formatElapsed(-5)).toBe("00:00");
     expect(formatElapsed(Number.NaN)).toBe("00:00");
+  });
+
+  it("formats approximate export durations", () => {
+    expect(formatEstimate(0)).toBe("~5 s");
+    expect(formatEstimate(37)).toBe("~35 s");
+    expect(formatEstimate(59)).toBe("~1 min");
+    expect(formatEstimate(274)).toBe("~4 min 30 s");
+    expect(formatEstimate(3600)).toBe("~1 h");
+    expect(formatEstimate(4380)).toBe("~1 h 13 min");
+    expect(formatEstimate(Number.NaN)).toBe("~5 s");
   });
 });
 

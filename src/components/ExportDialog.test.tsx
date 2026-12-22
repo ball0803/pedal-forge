@@ -286,6 +286,25 @@ describe("ExportDialog", () => {
     expect(view.queryByText("Cancel export")).toBeNull();
   });
 
+  it("shows an export time estimate before starting and updates it with the options", async () => {
+    mocked.saveSettings.mockImplementation(async (settings) => ({
+      ...bootstrapPayload(),
+      settings,
+    }));
+    const view = render(<ExportDialog />);
+    await waitFor(() => expect(view.getByText("Blender ready")).toBeTruthy());
+
+    expect(view.getByText(/Estimated time:/)).toBeTruthy();
+    const estimate = () =>
+      view.baseElement.querySelector(".export-estimate-value")?.textContent ?? "";
+    const initial = estimate();
+    expect(initial).toMatch(/^~\d+ s$/);
+
+    fireEvent.click(view.getByText("High"));
+    await waitFor(() => expect(estimate()).not.toBe(initial));
+    expect(estimate()).toMatch(/^~\d+ min \d+ s$/);
+  });
+
   it("disables Start export and offers Preferences when Blender is missing", async () => {
     mocked.preflight.mockResolvedValueOnce({
       ok: false,

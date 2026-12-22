@@ -498,6 +498,9 @@ export const EXPORT_CANCELLED_TITLE = "Export cancelled.";
 export const EXPORT_EMPTY_LOG = "The export failed without an error message.";
 export const EXPORT_NO_FILES = "No files were reported.";
 export const EXPORT_ELAPSED_LABEL = "Elapsed";
+export const EXPORT_ESTIMATE_LABEL = "Estimated time";
+export const EXPORT_ESTIMATE_HINT =
+  "Rough estimate from the render size, quality and visible parts. Actual time depends on your GPU and CPU.";
 export const EXPORT_OPEN_PREFERENCES = "Open Preferences";
 export const EXPORT_BLENDER_HINT =
   "Install Blender 4.5 or later and set its path in Preferences.";

@@ -2854,6 +2854,20 @@
   white-space: nowrap;
 }
 
+.export-estimate {
+  margin-right: auto;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.export-estimate-value {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .export-elapsed {
   flex: none;
   padding: 3px 8px;

@@ -9,10 +9,12 @@ import {
   ORBIT_PITCH_MIN,
   formatBytes,
   formatElapsed,
+  formatEstimate,
   joinPath,
   splitFilePath,
   toErrorMessage,
 } from "@/lib/format";
+import { estimateExportSeconds } from "@/lib/exportEstimate";
 import {
   EXPORT_BLENDER_HINT,
   EXPORT_CANCEL,
@@ -24,6 +26,8 @@ import {
   EXPORT_COPIED,
   EXPORT_COPY_LOG,
   EXPORT_ELAPSED_LABEL,
+  EXPORT_ESTIMATE_HINT,
+  EXPORT_ESTIMATE_LABEL,
   EXPORT_EMPTY_LOG,
   EXPORT_FAILED_TITLE,
   EXPORT_FILES_SUMMARY,
@@ -445,6 +449,7 @@ export function ExportDialog() {
 
   const root = exportRoot || preflight?.export_root || "";
   const destination = root ? joinPath(root, slugify(project.name)) : "Resolving export folder…";
+  const estimatedSeconds = estimateExportSeconds(project, settings);
   const chooseFolder = (): void => {
     if (bake.running) {
       return;
@@ -632,6 +637,12 @@ export function ExportDialog() {
     stateBody = errorBanner ? <div className="export-idle">{errorBanner}</div> : null;
     footer = (
       <>
+        <span className="export-estimate" title={EXPORT_ESTIMATE_HINT}>
+          {EXPORT_ESTIMATE_LABEL}:{" "}
+          <strong className="export-estimate-value">
+            {formatEstimate(estimatedSeconds)}
+          </strong>
+        </span>
         <Button variant="ghost" onClick={closeDialog}>
           {EXPORT_CLOSE}
         </Button>

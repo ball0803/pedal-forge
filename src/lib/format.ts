@@ -154,6 +154,29 @@ export function formatElapsed(totalSeconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+/** Formats an approximate export duration, e.g. "~4 min 30 s". */
+export function formatEstimate(totalSeconds: number): string {
+  const safe = Number.isFinite(totalSeconds) ? Math.max(0, totalSeconds) : 0;
+  if (safe < 60) {
+    const rounded = Math.max(5, Math.round(safe / 5) * 5);
+    if (rounded < 60) {
+      return `~${rounded} s`;
+    }
+  }
+  if (safe < 3600) {
+    const total = Math.max(60, Math.round(safe / 10) * 10);
+    if (total < 3600) {
+      const minutes = Math.floor(total / 60);
+      const seconds = total % 60;
+      return seconds === 0 ? `~${minutes} min` : `~${minutes} min ${seconds} s`;
+    }
+  }
+  const totalMinutes = Math.round(safe / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes === 0 ? `~${hours} h` : `~${hours} h ${minutes} min`;
+}
+
 /** Joins a directory and a child name without doubling separators. */
 export function joinPath(dir: string, name: string): string {
   if (!dir) {
