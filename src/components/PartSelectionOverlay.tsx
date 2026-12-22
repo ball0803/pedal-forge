@@ -54,6 +54,8 @@ const STATE_GAP = 30;
 const STATE_HEIGHT = 38;
 const TOGGLE_WIDTH = 146;
 const VALUE_WIDTH = 244;
+const KEYCAP_HEIGHT = 26;
+const KEYCAP_GAP = 6;
 const VALUE_STEP = 0.1;
 const VALUE_TRACK_X = 38;
 const VALUE_TRACK_WIDTH = 112;
@@ -113,8 +115,39 @@ function PartStateControl({
   onValueCommit,
 }: StateControlProps) {
   const draggingRef = useRef<number | null>(null);
-  const width = state.kind === "toggle" ? TOGGLE_WIDTH : VALUE_WIDTH;
+  const pillWidth = state.kind === "toggle" ? TOGGLE_WIDTH : VALUE_WIDTH;
+  const hintWidth = state.hint ? (state.kind === "toggle" ? 52 : 90) : 0;
+  const width = pillWidth + (hintWidth > 0 ? KEYCAP_GAP + hintWidth : 0);
   const origin = stateControlOrigin(corners, width);
+  const hintX = pillWidth + KEYCAP_GAP;
+  const hintY = (STATE_HEIGHT - KEYCAP_HEIGHT) * 0.5;
+  const hint = state.hint ? (
+    <g className="part-state-hint" data-state-hint={state.hint}>
+      <rect
+        x={hintX}
+        y={hintY}
+        width={hintWidth}
+        height={KEYCAP_HEIGHT}
+        rx={6}
+        fill="#141b25"
+        fillOpacity={0.92}
+        stroke="#647082"
+        strokeWidth={1.2}
+      />
+      <text
+        x={hintX + hintWidth * 0.5}
+        y={STATE_HEIGHT * 0.5 + 0.5}
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fill="#c9d2de"
+        fontFamily={STATE_FONT}
+        fontSize={state.kind === "toggle" ? 11.5 : 12}
+        fontWeight={600}
+      >
+        {state.hint}
+      </text>
+    </g>
+  ) : null;
 
   if (state.kind === "toggle") {
     return (
@@ -131,9 +164,9 @@ function PartStateControl({
         }}
         onPointerUp={(event) => event.stopPropagation()}
       >
-        <title>{`Toggle ${state.label.toLowerCase()} state`}</title>
+        <title>{`Toggle ${state.label.toLowerCase()} state (Space)`}</title>
         <rect
-          width={width}
+          width={pillWidth}
           height={STATE_HEIGHT}
           rx={10}
           fill={STATE_BG}
@@ -162,7 +195,7 @@ function PartStateControl({
           {state.label}
         </text>
         <text
-          x={width - 13}
+          x={pillWidth - 13}
           y={STATE_HEIGHT * 0.5 + 0.5}
           textAnchor="end"
           dominantBaseline="middle"
@@ -173,6 +206,7 @@ function PartStateControl({
         >
           {state.on ? "ON" : "OFF"}
         </text>
+        {hint}
       </g>
     );
   }
@@ -236,9 +270,9 @@ function PartStateControl({
       transform={`translate(${origin.x.toFixed(1)} ${origin.y.toFixed(1)})`}
       onPointerUp={(event) => event.stopPropagation()}
     >
-      <title>{`${state.label}: ${Math.round(value * 100)}%`}</title>
+      <title>{`${state.label}: ${Math.round(value * 100)}%${state.hint ? ` (${state.hint})` : ""}`}</title>
       <rect
-        width={width}
+        width={pillWidth}
         height={STATE_HEIGHT}
         rx={10}
         fill={STATE_BG}
@@ -325,9 +359,9 @@ function PartStateControl({
         onPointerDown={(event) => stepBy(event, VALUE_STEP)}
       >
         <title>Increase value</title>
-        <rect x={VALUE_PLUS_X} y={0} width={width - VALUE_PLUS_X} height={STATE_HEIGHT} fill="transparent" />
+        <rect x={VALUE_PLUS_X} y={0} width={pillWidth - VALUE_PLUS_X} height={STATE_HEIGHT} fill="transparent" />
         <text
-          x={VALUE_PLUS_X + (width - VALUE_PLUS_X) * 0.5}
+          x={VALUE_PLUS_X + (pillWidth - VALUE_PLUS_X) * 0.5}
           y={STATE_HEIGHT * 0.5 + 0.5}
           textAnchor="middle"
           dominantBaseline="middle"
@@ -339,6 +373,7 @@ function PartStateControl({
           +
         </text>
       </g>
+      {hint}
     </g>
   );
 }

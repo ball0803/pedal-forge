@@ -821,6 +821,50 @@ describe("FastStage", () => {
       expect(
         view.container.querySelector('[data-state-part="4"][data-state-control="value"]'),
       ).not.toBeNull();
+      expect(view.container.querySelectorAll('[data-state-hint="Space"]')).toHaveLength(3);
+      expect(
+        view.container.querySelectorAll('[data-state-hint="Scroll / ← →"]'),
+      ).toHaveLength(2);
+    });
+
+    it("adjusts a selected slider value with the mouse wheel", async () => {
+      const project = makeProject();
+      project.labels = [];
+      project.parts = [
+        makeKnob(1, {
+          kind: "Slider",
+          name: "Fader",
+          component: "slidepot-60mm-alps",
+          value: 0.5,
+        }),
+      ];
+      useAppStore.setState({ project, selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const viewport = view.container.querySelector(".stage-viewport") as HTMLElement;
+
+      fireEvent.wheel(viewport, { deltaY: -100 });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updatePart", id: 1 });
+      if (action?.type === "updatePart") {
+        expect(action.patch.value).toBeCloseTo(0.55, 3);
+      }
+    });
+
+    it("adjusts a selected knob value with the mouse wheel", async () => {
+      useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      const view = render(<FastStage />);
+      const viewport = view.container.querySelector(".stage-viewport") as HTMLElement;
+
+      fireEvent.wheel(viewport, { deltaY: -100 });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updatePart", id: 1 });
+      if (action?.type === "updatePart") {
+        expect(action.patch.value).toBeCloseTo(0.55, 3);
+      }
     });
 
     it("toggles a stateful part from its selection outline control", async () => {

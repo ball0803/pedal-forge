@@ -1,7 +1,17 @@
 import { useEffect } from "react";
 import { useAppStore } from "@/state/store";
 import { deleteSelection, runCommand, ZOOM_STEP } from "@/lib/commands";
-import { isSelectionLocked, selectionPartIds, selectionTargets } from "@/lib/layers";
+import {
+  effectiveLayerFlags,
+  isSelectionLocked,
+  selectionPartIds,
+  selectionTargets,
+} from "@/lib/layers";
+import {
+  SLIDER_VALUE_COARSE_STEP,
+  SLIDER_VALUE_STEP,
+  stepPartValuePatch,
+} from "@/lib/partTransform";
 
 const NUDGE_STEP = 0.5;
 const NUDGE_COARSE_STEP = 2;
@@ -40,6 +50,24 @@ function isTextEntry(target: EventTarget | null): boolean {
 
 function isRangeInput(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement && target.type === "range";
+}
+
+function isInteractiveControl(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest("input, textarea, select, button, [contenteditable='true']") !== null
+  );
+}
+
+function selectedValuePartId(
+  selection: ReturnType<typeof useAppStore.getState>["selection"],
+  project: NonNullable<ReturnType<typeof useAppStore.getState>["project"]>,
+): number | null {
+  if (selection.kind !== "part") {
+    return null;
+  }
+  const part = project.parts.find((candidate) => candidate.id === selection.id);
+  return part && (part.kind === "Slider" || part.kind === "Knob") ? part.id : null;
 }
 
 function roundMm(value: number): number {
@@ -279,6 +307,60 @@ export function useKeyboard(): void {
         return;
       }
 
+      if ((key === " " || event.code === "Space") && !isInteractiveControl(event.target)) {
+        const project = store.project;
+        if (!project) {
+          return;
+        }
+        const flags = effectiveLayerFlags(project);
+        const toggleIds: number[] = [];
+        for (const id of selectionPartIds(store.selection)) {
+          const part = project.parts.find((candidate) => candidate.id === id);
+          if (
+            !part ||
+            flags.hiddenParts.has(id) ||
+            flags.lockedParts.has(id)
+          ) {
+            continue;
+          }
+          if (
+            part.kind === "Toggle" ||
+            part.kind === "Led" ||
+            part.kind === "Footswitch"
+          ) {
+            toggleIds.push(id);
+          }
+        }
+        if (toggleIds.length > 0) {
+          event.preventDefault();
+          if (event.repeat) {
+            return;
+          }
+          void store.applyLatest((latest) => {
+            const latestFlags = effectiveLayerFlags(latest);
+            const updates: { id: number; patch: { on: boolean } }[] = [];
+            for (const id of toggleIds) {
+              const part = latest.parts.find((candidate) => candidate.id === id);
+              if (
+                !part ||
+                latestFlags.hiddenParts.has(id) ||
+                latestFlags.lockedParts.has(id) ||
+                (part.kind !== "Toggle" &&
+                  part.kind !== "Led" &&
+                  part.kind !== "Footswitch")
+              ) {
+                continue;
+              }
+              updates.push({ id, patch: { on: !part.on } });
+            }
+            return updates.length > 0
+              ? { type: "updateParts" as const, updates }
+              : null;
+          });
+          return;
+        }
+      }
+
       if (key === "Delete" || key === "Backspace") {
         const deletable = selectionTargets(store.selection).some(
           (target) =>
@@ -308,6 +390,28 @@ export function useKeyboard(): void {
       if (key.startsWith("Arrow")) {
         // A focused slider owns its arrow keys for native stepping.
         if (isRangeInput(event.target)) {
+          return;
+        }
+        const valuePartId = selectedValuePartId(store.selection, store.project);
+        if (
+          valuePartId !== null &&
+          (key === "ArrowLeft" || key === "ArrowRight")
+        ) {
+          event.preventDefault();
+          const delta =
+            (key === "ArrowRight" ? 1 : -1) *
+            (event.shiftKey ? SLIDER_VALUE_COARSE_STEP : SLIDER_VALUE_STEP);
+          void store.applyLatest(
+            (latest) => {
+              const part = latest.parts.find((candidate) => candidate.id === valuePartId);
+              if (!part || (part.kind !== "Slider" && part.kind !== "Knob")) {
+                return null;
+              }
+              const patch = stepPartValuePatch(part, delta);
+              return patch ? { type: "updatePart", id: valuePartId, patch } : null;
+            },
+            { coalesce: `value-part:${valuePartId}` },
+          );
           return;
         }
         nudge(event, key, event.shiftKey);

@@ -239,7 +239,7 @@ export function copySelection(): void {
     return;
   }
   const parts: Part[] = [];
-  for (const id of selectionPartIds(state.selection, project)) {
+  for (const id of selectionPartIds(state.selection)) {
     const part = project.parts.find((candidate) => candidate.id === id);
     if (part) {
       parts.push(structuredClone(part));

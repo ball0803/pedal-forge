@@ -38,11 +38,14 @@ import {
   partResizePatch,
   partSelectionTopCorners,
   partStateDescriptor,
+  SLIDER_VALUE_COARSE_STEP,
+  SLIDER_VALUE_STEP,
   partTopCenter,
   resizePartsAround,
   rotatePartsAround,
   selectionGroupTopCenter,
   snapPartRotation,
+  stepPartValuePatch,
   withClampedPosition,
   type PartTransformMember,
 } from "@/lib/partTransform";
@@ -643,13 +646,43 @@ function RasterStage() {
       return;
     }
     const onWheel = (event: WheelEvent): void => {
-      if (!(event.ctrlKey || event.metaKey)) {
+      const store = useAppStore.getState();
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const direction = event.deltaY < 0 ? 1 : -1;
+        store.setZoom(store.zoom + direction * WHEEL_ZOOM_STEP);
+        return;
+      }
+      const project = store.project;
+      const selection = store.selection;
+      if (!project || selection.kind !== "part") {
+        return;
+      }
+      const part = project.parts.find(
+        (candidate) => candidate.id === selection.id,
+      );
+      if (!part || (part.kind !== "Slider" && part.kind !== "Knob")) {
+        return;
+      }
+      const raw = event.deltaY !== 0 ? event.deltaY : event.deltaX;
+      if (raw === 0) {
         return;
       }
       event.preventDefault();
-      const store = useAppStore.getState();
-      const direction = event.deltaY < 0 ? 1 : -1;
-      store.setZoom(store.zoom + direction * WHEEL_ZOOM_STEP);
+      const step = event.shiftKey ? SLIDER_VALUE_COARSE_STEP : SLIDER_VALUE_STEP;
+      const delta = raw < 0 ? step : -step;
+      const id = part.id;
+      void store.applyLatest(
+        (latest) => {
+          const target = latest.parts.find((candidate) => candidate.id === id);
+          if (!target || (target.kind !== "Slider" && target.kind !== "Knob")) {
+            return null;
+          }
+          const patch = stepPartValuePatch(target, delta);
+          return patch ? { type: "updatePart", id, patch } : null;
+        },
+        { coalesce: `value-part:${id}` },
+      );
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);

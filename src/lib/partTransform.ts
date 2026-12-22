@@ -31,24 +31,43 @@ export interface PartSelectionExtents {
 
 /** Quick-edit state exposed beside a selected part's outline. */
 export type PartStateDescriptor =
-  | { kind: "toggle"; on: boolean; label: string }
-  | { kind: "value"; value: number; label: string };
+  | { kind: "toggle"; on: boolean; label: string; hint?: string }
+  | { kind: "value"; value: number; label: string; hint?: string };
+
+/** Step applied to a slider value by wheel or arrow-key input. */
+export const SLIDER_VALUE_STEP = 0.05;
+/** Coarse slider step (Shift + wheel / arrow keys). */
+export const SLIDER_VALUE_COARSE_STEP = 0.2;
 
 /** Returns the editable state for parts that carry one, or null otherwise. */
 export function partStateDescriptor(part: Part): PartStateDescriptor | null {
   switch (part.kind) {
     case "Toggle":
-      return { kind: "toggle", on: Boolean(part.on), label: "Tilted" };
+      return { kind: "toggle", on: Boolean(part.on), label: "Tilted", hint: "Space" };
     case "Led":
-      return { kind: "toggle", on: Boolean(part.on), label: "Lit" };
+      return { kind: "toggle", on: Boolean(part.on), label: "Lit", hint: "Space" };
     case "Footswitch":
-      return { kind: "toggle", on: Boolean(part.on), label: "Pressed" };
+      return { kind: "toggle", on: Boolean(part.on), label: "Pressed", hint: "Space" };
     case "Knob":
     case "Slider":
-      return { kind: "value", value: clamp(part.value ?? 0, 0, 1), label: "Value" };
+      return {
+        kind: "value",
+        value: clamp(part.value ?? 0, 0, 1),
+        label: "Value",
+        hint: "Scroll / ← →",
+      };
     default:
       return null;
   }
+}
+
+/** Increments a knob or slider value with rounding and 0..1 clamping. */
+export function stepPartValuePatch(part: Part, delta: number): PartPatch | null {
+  if (part.kind !== "Slider" && part.kind !== "Knob") {
+    return null;
+  }
+  const next = clamp(Math.round((part.value + delta) * 100) / 100, 0, 1);
+  return { value: next };
 }
 
 /** Wraps an angle in degrees into (-180, 180]. */

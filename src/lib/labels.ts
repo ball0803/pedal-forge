@@ -415,16 +415,16 @@ export const BACKGROUND_FIT_OPTIONS: readonly { value: ArtFit; label: string }[]
 /* Canvas hints ----------------------------------------------------------- */
 
 export const CANVAS_HINT_3D =
-  "Drag a part · corners resize · top handle rotates (15° snap) · right-drag to orbit · click axes to snap";
+  "Drag · resize · rotate · Space toggle · Ctrl-click multi";
 export const STAGE_RESET_VIEW = "Reset view";
 export const STAGE_RESET_VIEW_HINT = "Return the 3D preview to the default angled view";
 export const STAGE_ORTHO = "Ortho";
 export const STAGE_ORTHO_HINT = "Toggle orthographic projection in the 3D preview";
 export const CANVAS_RENDERING = "Rendering preview…";
 export const CANVAS_HINT_FAST_IDLE =
-  "Drag a part to move · drag background to box-select · instant, no prerender";
+  "Drag to move · drag empty to box-select";
 export const CANVAS_HINT_FAST_SELECTED =
-  "Drag to move · corners resize · top handle rotates (15° snap) · Arrows nudge · Del remove · Esc deselect";
+  "Drag · resize · rotate · Space toggle · Ctrl-click multi";
 export const CANVAS_FAST_LABEL = "Pedal fast layout — drag parts to move";
 export const STAGE_FAST_LIVE = "Live";
 export const STAGE_FAST_LIVE_HINT = "Fast SVG layout — no rasterizer prerender";
@@ -579,6 +579,9 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: "Editing",
     entries: [
       { keys: ["Arrows"], label: "Nudge selection 0.5 mm (Shift: 2 mm)" },
+      { keys: ["←", "→"], label: "Adjust selected knob or slider (Shift: coarse)" },
+      { keys: ["Wheel"], label: "Adjust selected knob or slider" },
+      { keys: ["Space"], label: "Toggle selected switch, LED or footswitch" },
       { keys: ["Del"], label: "Remove selected part or label" },
       { keys: ["Esc"], label: "Deselect (return to enclosure)" },
       { keys: ["Ctrl", "C"], label: "Copy selected part" },
