@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Background, BackgroundGradient, EnclosureArt, Project } from "@/lib/types";
 import { DEFAULT_BACKGROUND } from "@/lib/background";
+import { MATERIAL_PRESETS } from "@/lib/materials";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -647,6 +648,28 @@ describe("InspectorPanel hardware finish grid", () => {
     fireEvent.click(within(group).getByRole("radio", { name: "Nickel (chrome)" }));
     expect(dispatch).toHaveBeenLastCalledWith(
       { type: "updatePart", id: 1, patch: { finish: "Nickel" } },
+      undefined,
+    );
+  });
+
+  it("shows the colour preset grid and dispatches the picked surface", () => {
+    render(<InspectorPanel />);
+    expect(screen.queryByRole("combobox", { name: "Lever colour preset" })).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "Lever colour preset" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(within(group).getAllByRole("radio")).toHaveLength(MATERIAL_PRESETS.length);
+    fireEvent.click(within(group).getByRole("radio", { name: "Chrome" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      {
+        type: "updatePart",
+        id: 1,
+        patch: {
+          color: [0.95, 0.96, 0.97],
+          color_metallic: 1,
+          color_roughness: 0.05,
+        },
+      },
       undefined,
     );
   });

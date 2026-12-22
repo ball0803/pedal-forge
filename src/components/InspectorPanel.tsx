@@ -21,12 +21,7 @@ import {
   paintToBackgroundGradient,
   resolveBackground,
 } from "@/lib/background";
-import {
-  MATERIAL_CUSTOM,
-  MATERIAL_PRESETS,
-  matchMaterialPreset,
-  materialPreset,
-} from "@/lib/materials";
+import { matchMaterialPreset, materialPreset } from "@/lib/materials";
 import {
   BACKGROUND_COLOR_HINT,
   BACKGROUND_COLOR_LABEL,
@@ -128,6 +123,7 @@ import {
 } from "./ui";
 import { HardwareFinishGrid } from "./HardwareFinishGrid";
 import { HardwareModelGrid } from "./HardwareModelGrid";
+import { MaterialPresetGrid } from "./MaterialPresetGrid";
 import {
   IconBox,
   IconCopy,
@@ -263,14 +259,7 @@ function MaterialControls({
   update: (patch: PartPatch, coalesce?: string) => void;
 }) {
   const presetId = matchMaterialPreset(color, metallic, roughness);
-  const presetOptions = [
-    { value: MATERIAL_CUSTOM, label: "Custom" },
-    ...MATERIAL_PRESETS.map((p) => ({ value: p.id, label: p.label })),
-  ];
   const applyPreset = (id: string): void => {
-    if (id === MATERIAL_CUSTOM) {
-      return;
-    }
     const preset = materialPreset(id);
     if (!preset) {
       return;
@@ -294,13 +283,7 @@ function MaterialControls({
   };
   return (
     <>
-      <SelectField<string>
-        label={`${label} preset`}
-        value={presetId}
-        options={presetOptions}
-        onChange={applyPreset}
-        title="Apply a common metal or plastic surface preset"
-      />
+      <MaterialPresetGrid label={label} value={presetId} onChange={applyPreset} />
       <ColorField
         label={label}
         value={color}
@@ -810,10 +793,25 @@ function PartInspector({ part }: { part: Part }) {
         )}
 
         {part.kind === "Toggle" && (
-          <HardwareFinishGrid
-            value={part.finish}
-            onChange={(finish) => update({ finish })}
-          />
+          <>
+            {!hasComponent && (
+              <MaterialControls
+                label="Lever colour"
+                partId={id}
+                field="color"
+                color={part.color}
+                gradient={part.color_gradient}
+                onGradientChange={(gradient) => setGradient("color", gradient)}
+                metallic={part.color_metallic}
+                roughness={part.color_roughness}
+                update={update}
+              />
+            )}
+            <HardwareFinishGrid
+              value={part.finish}
+              onChange={(finish) => update({ finish })}
+            />
+          </>
         )}
 
         {part.kind === "Led" && (

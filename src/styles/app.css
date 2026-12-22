@@ -1683,13 +1683,15 @@
 
 /* Hardware finish picker --------------------------------------------------- */
 
-.finish-grid {
+.finish-grid,
+.preset-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
 }
 
-.finish-card {
+.finish-card,
+.preset-card {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1704,28 +1706,33 @@
     box-shadow var(--motion-fast);
 }
 
-.finish-card:hover {
+.finish-card:hover,
+.preset-card:hover {
   border-color: var(--border-strong);
 }
 
-.finish-card.is-active {
+.finish-card.is-active,
+.preset-card.is-active {
   border-color: var(--accent-border);
   box-shadow:
     0 0 0 1px var(--accent-border),
     0 4px 14px rgba(0, 0, 0, 0.28);
 }
 
-.finish-card:focus-within {
+.finish-card:focus-within,
+.preset-card:focus-within {
   box-shadow: var(--focus-ring);
 }
 
-.finish-card.is-active:focus-within {
+.finish-card.is-active:focus-within,
+.preset-card.is-active:focus-within {
   box-shadow:
     var(--focus-ring),
     0 0 0 1px var(--accent-border);
 }
 
-.finish-card-input {
+.finish-card-input,
+.preset-card-input {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1733,7 +1740,8 @@
   pointer-events: none;
 }
 
-.finish-card-art {
+.finish-card-art,
+.preset-card-art {
   display: block;
   width: 100%;
   aspect-ratio: 4 / 3;
@@ -1741,19 +1749,20 @@
   background: #0c0f14;
 }
 
-.finish-swatch {
+.material-swatch {
   display: block;
   width: 100%;
   height: 100%;
 }
 
-.finish-swatch-svg {
+.material-swatch-svg {
   display: block;
   width: 100%;
   height: 100%;
 }
 
-.finish-card-text {
+.finish-card-text,
+.preset-card-text {
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -1761,7 +1770,8 @@
   padding: 5px 6px 6px;
 }
 
-.finish-card-name {
+.finish-card-name,
+.preset-card-name {
   font-size: 10px;
   font-weight: 600;
   line-height: 1.25;
@@ -1769,6 +1779,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.preset-card-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.preset-more {
+  width: 100%;
+  border-color: var(--border-hairline);
+  color: var(--text-secondary);
 }
 
 .finish-card-detail {
