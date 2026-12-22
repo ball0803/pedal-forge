@@ -212,9 +212,11 @@ pub const COMPONENTS: &[ComponentDef] = &[
         indicator_top_z: 0.0,
         indicator_top_radius: 0.0,
         meshes: &[
+            // fixed assembly: threaded bushing, hex nut and the inner guide ring
             mesh("footswitch_led_body.pfb", CompRole::Metal, 0.0, false, false),
             mesh("footswitch_led_ring.pfb", CompRole::Accent, 0.0, false, false),
-            // plunger cap body is hardware finish; only the circular top insert takes the cap colour
+            // moving assembly: the cap and plunger stab only (hardware finish; the
+            // circular top insert caps the colour)
             mesh("footswitch_led_cap.pfb", CompRole::Metal, 0.0, false, true),
             mesh("footswitch_led_captip.pfb", CompRole::BodyColor, 0.0, false, true),
         ],
@@ -597,5 +599,26 @@ mod tests {
                 c.id
             );
         }
+    }
+
+    #[test]
+    fn footswitch_led_pressed_mesh_excludes_inner_ring() {
+        // The moving cap mesh may only carry the cap and plunger stab: the inner
+        // guide ring stays with the fixed body, so the cap mesh starts at the
+        // stab's bottom face (z = 7.5 mm) instead of reaching into the body.
+        let def = component_def("3pdt-led-footswitch").unwrap();
+        let cap = def.meshes.iter().find(|m| m.press && m.role == CompRole::Metal).unwrap();
+        let min_z = load_mesh(cap.file)
+            .iter()
+            .flat_map(|t| t.p.iter().map(|p| p[2]))
+            .fold(f32::INFINITY, f32::min);
+        assert!((min_z - 7.5).abs() < 0.05, "cap mesh starts at z={min_z}, expected the stab bottom 7.5");
+
+        let body = def.meshes.iter().find(|m| !m.press && m.file == "footswitch_led_body.pfb").unwrap();
+        let body_max_z = load_mesh(body.file)
+            .iter()
+            .flat_map(|t| t.p.iter().map(|p| p[2]))
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((body_max_z - 7.5).abs() < 0.05, "fixed body should keep the inner ring top at z=7.5");
     }
 }

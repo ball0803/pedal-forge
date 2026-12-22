@@ -205,7 +205,7 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   - `nkk-mrk112-a` — NKK MRK knob (Ø19 × 13 mm knurled knob only, no rotary switch body) — Knob; the knob rotates with the part value.
   - `rotary-switch-knob` — Rotary switch wing knob (Ø27 × 23.5 mm base, pointer wing and top set-screw boss) — Knob; the knob rotates with the part value.
   - `mts-102-a2` — MTS-102-A2 mini toggle switch (bushing, hex nut, washer, lever) — Toggle; the lever (straightened from the CAD pose) tilts ±19.5° for off/on while the hex nut and bushing stay fixed.
-  - `3pdt-led-footswitch` — 3PDT LED footswitch (body, threaded bushing, LED ring, metal plunger cap with an optional coloured top insert) — Footswitch; the cap presses 2 mm and shrinks slightly, and the ring lights when on without changing its base colour.
+  - `3pdt-led-footswitch` — 3PDT LED footswitch (body, threaded bushing, LED ring, fixed inner guide ring, metal plunger cap with an optional coloured top insert) — Footswitch; only the cap and plunger stab move down while the inner guide ring and LED ring stay fixed.
   - `3pdt-footswitch` — 3PDT footswitch (conical collar, threaded bushing, plunger shaft and knurled metal cap with an optional coloured top insert) — Footswitch; the cap presses 2 mm and shrinks slightly.
   - `3pdt-nut-footswitch` — 3PDT footswitch with a hex mounting nut and smooth plunger cap with an optional coloured top insert — Footswitch; the cap presses 2 mm and shrinks slightly.
   - `momentary-footswitch` — Momentary footswitch cover assembly from the supplied pedal model (lower shell, inner cover plate and top cover pressing 2 mm) — Footswitch; Ø77 × 98 × 20.8 mm, selectable as **Momentary footswitch cover**.
