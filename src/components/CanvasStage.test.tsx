@@ -851,6 +851,128 @@ describe("CanvasStage 3D preview pointer controls", () => {
     expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
   });
 
+  it("alt-clicks select the exact nested part inside part groups in the 3D preview", async () => {
+    const frameData = makeFrame();
+    frameData.meta.labels = [
+      {
+        id: 1,
+        text: "GAIN",
+        u: 0.5,
+        v: 0.5,
+        font_rel: 0.04,
+        rotation: 0,
+        font: 0,
+        color: [0.95, 0.95, 0.9],
+        visible: true,
+      },
+    ];
+    mocked.renderPreview.mockResolvedValue(frameData);
+    const project = makeProject();
+    project.labels = [
+      {
+        id: 1,
+        text: "GAIN",
+        x: 0,
+        z: 0,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          group_type: "part",
+          id: 10,
+          name: "Outer unit",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            {
+              kind: "group",
+              group: {
+                group_type: "organize",
+                id: 11,
+                name: "Nested",
+                collapsed: false,
+                visible: true,
+                locked: false,
+                color_tag: 0,
+                children: [
+                  {
+                    kind: "group",
+                    group: {
+                      group_type: "part",
+                      id: 12,
+                      name: "Inner unit",
+                      collapsed: false,
+                      visible: true,
+                      locked: false,
+                      color_tag: 0,
+                      children: [{ kind: "part", id: 1 }],
+                    },
+                  },
+                  { kind: "label", id: 1 },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "enclosure" } });
+    const view = render(<CanvasStage />);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-label-id="1"]')).not.toBeNull(),
+    );
+    const frame = frameOf(view);
+
+    fireEvent.pointerDown(frame, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    fireEvent.pointerUp(frame, { pointerId: 1, clientX: 400, clientY: 300 });
+    expect(useAppStore.getState().selection).toEqual({ kind: "group", id: 10 });
+
+    fireEvent.pointerDown(frame, {
+      pointerId: 2,
+      button: 0,
+      altKey: true,
+      clientX: 400,
+      clientY: 300,
+    });
+    fireEvent.pointerUp(frame, {
+      pointerId: 2,
+      altKey: true,
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
+
+    const labelSpan = view.container.querySelector(
+      '[data-label-id="1"]',
+    ) as HTMLElement;
+    fireEvent.pointerDown(labelSpan, {
+      pointerId: 3,
+      button: 0,
+      altKey: true,
+      clientX: 400,
+      clientY: 300,
+    });
+    fireEvent.pointerUp(frame, {
+      pointerId: 3,
+      altKey: true,
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(useAppStore.getState().selection).toEqual({ kind: "label", id: 1 });
+    expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
+  });
+
   it("moves every selected part together from the 3D preview", async () => {
     mocked.renderPreview.mockResolvedValue(makeFrame());
     useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });

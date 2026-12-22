@@ -333,13 +333,15 @@ export function enclosingPartGroup(
 
 /**
  * Resolves a clicked/selected leaf to the part group that owns it, when that
- * group treats its contents as one composite item.
+ * group treats its contents as one composite item. Pass `exact` (Alt+click) to
+ * bypass every enclosing part group and return the leaf itself.
  */
 export function layerUnitRef(
   layers: readonly LayerNode[],
   target: LayerRef,
+  exact = false,
 ): LayerRef {
-  if (target.kind === "group") {
+  if (exact || target.kind === "group") {
     return target;
   }
   const group = enclosingPartGroup(layers, target);

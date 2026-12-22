@@ -1511,7 +1511,11 @@ function RasterStage() {
       ) {
         event.preventDefault();
         const store = useAppStore.getState();
-        const unitRef = layerUnitRef(current.layers, { kind: "label", id: label.id });
+        const unitRef = layerUnitRef(
+          current.layers,
+          { kind: "label", id: label.id },
+          event.altKey,
+        );
         if (event.ctrlKey || event.metaKey) {
           store.select(toggleLayerTargetSelection(store.selection, unitRef));
           return;
@@ -1521,7 +1525,7 @@ function RasterStage() {
         } catch {
           // Pointer capture is best-effort.
         }
-        if (unitRef.kind === "group") {
+        if (unitRef.kind === "group" || event.altKey) {
           store.select(unitRef);
         }
         const cam = metaRef.current?.camera ?? null;
@@ -1550,7 +1554,11 @@ function RasterStage() {
       ) {
         event.preventDefault();
         const store = useAppStore.getState();
-        const unitRef = layerUnitRef(current.layers, { kind: "part", id: part.id });
+        const unitRef = layerUnitRef(
+          current.layers,
+          { kind: "part", id: part.id },
+          event.altKey,
+        );
         if (event.ctrlKey || event.metaKey) {
           store.select(toggleLayerTargetSelection(store.selection, unitRef));
           return;
@@ -1560,7 +1568,7 @@ function RasterStage() {
         } catch {
           // Pointer capture is best-effort.
         }
-        if (unitRef.kind === "group") {
+        if (unitRef.kind === "group" || event.altKey) {
           store.select(unitRef);
         }
         const cam = metaRef.current?.camera ?? null;
@@ -1643,7 +1651,11 @@ function RasterStage() {
     const cam = metaRef.current?.camera ?? null;
     const hit = cam ? pick3d(current, cam, u, v, rect) : null;
     if (hit) {
-      const unitRef = layerUnitRef(current.layers, { kind: "part", id: hit.id });
+      const unitRef = layerUnitRef(
+        current.layers,
+        { kind: "part", id: hit.id },
+        event.altKey,
+      );
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         const store = useAppStore.getState();
@@ -1660,7 +1672,7 @@ function RasterStage() {
       if (!part) {
         return;
       }
-      if (unitRef.kind === "group") {
+      if (unitRef.kind === "group" || event.altKey) {
         useAppStore.getState().select(unitRef);
       }
       const pointerWorld = cam

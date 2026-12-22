@@ -1467,7 +1467,11 @@ export function FastStage() {
       ) {
         event.preventDefault();
         const store = useAppStore.getState();
-        const unitRef = layerUnitRef(current.layers, { kind: "label", id: label.id });
+        const unitRef = layerUnitRef(
+          current.layers,
+          { kind: "label", id: label.id },
+          event.altKey,
+        );
         if (event.ctrlKey || event.metaKey) {
           store.select(toggleLayerTargetSelection(store.selection, unitRef));
           return;
@@ -1477,7 +1481,7 @@ export function FastStage() {
         } catch {
           // Pointer capture is best-effort.
         }
-        if (unitRef.kind === "group") {
+        if (unitRef.kind === "group" || event.altKey) {
           store.select(unitRef);
         }
         const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
@@ -1532,7 +1536,11 @@ export function FastStage() {
     }
     const hitId = pickFast(current, u, v);
     if (hitId !== null) {
-      const unitRef = layerUnitRef(current.layers, { kind: "part", id: hitId });
+      const unitRef = layerUnitRef(
+        current.layers,
+        { kind: "part", id: hitId },
+        event.altKey,
+      );
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         const store = useAppStore.getState();
@@ -1549,7 +1557,7 @@ export function FastStage() {
       if (!hitPart) {
         return;
       }
-      if (unitRef.kind === "group") {
+      if (unitRef.kind === "group" || event.altKey) {
         useAppStore.getState().select(unitRef);
       }
       const ppm = topPpm(current.enclosure);

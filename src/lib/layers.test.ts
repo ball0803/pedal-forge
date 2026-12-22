@@ -223,6 +223,10 @@ describe("layer tree helpers", () => {
       kind: "group",
       id: 2,
     });
+    expect(layerUnitRef(tree, { kind: "part", id: 3 }, true)).toEqual({
+      kind: "part",
+      id: 3,
+    });
   });
 
   it("derives effective visibility and lock state through groups", () => {
