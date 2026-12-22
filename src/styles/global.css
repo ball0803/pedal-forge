@@ -699,6 +699,26 @@ pre {
   line-height: 1;
   box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
 }
+/* Compact keycap used in the status bar and the preview hint legend. */
+.hint-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  border-bottom-color: var(--border-strong);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+}
 
 /* Fields and inputs -------------------------------------------------------- */
 

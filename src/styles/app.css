@@ -1373,22 +1373,86 @@
 
 .stage-hint {
   position: absolute;
-  left: var(--space-5);
+  left: var(--space-4);
   bottom: var(--space-5);
   z-index: 2;
-  max-width: calc(100% - 230px);
-  padding: 6px 10px;
-  border-radius: 999px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  max-width: calc(100% - 395px);
+  padding: 4px 8px;
+  border-radius: 10px;
   border: 1px solid var(--border-hairline);
-  background: rgba(13, 15, 20, 0.74);
+  background: rgba(13, 15, 20, 0.78);
   backdrop-filter: blur(8px);
   color: var(--text-secondary);
-  font-size: var(--text-sm);
-  line-height: 1.3;
+  font-size: 10px;
+  line-height: 1.2;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   pointer-events: none;
+}
+.stage-hint-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+.stage-hint-item + .stage-hint-item::before {
+  content: "";
+  position: absolute;
+  left: -4.5px;
+  top: 50%;
+  width: 1px;
+  height: 18px;
+  transform: translateY(-50%);
+  background: var(--border);
+}
+.stage-hint-plus {
+  margin: 0 1px;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+.stage-hint-label {
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
+}
+.mouse-glyph {
+  display: block;
+  flex: none;
+  color: var(--text-secondary);
+}
+.mouse-glyph .mouse-body {
+  fill: #0f1218;
+}
+.mouse-glyph .mouse-active {
+  fill: var(--accent);
+}
+.mouse-glyph .mouse-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mouse-glyph .mouse-wheel-fill {
+  fill: #0f1218;
+}
+.mouse-glyph .mouse-wheel-fill.is-active {
+  fill: var(--accent);
+}
+.mouse-glyph .mouse-wheel-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+}
+.mouse-glyph .mouse-arrow {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .stage-zoom {
@@ -2356,8 +2420,7 @@
 /* Status bar --------------------------------------------------------------- */
 
 .statusbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) auto;
+  display: flex;
   align-items: center;
   gap: var(--space-5);
   height: var(--statusbar-height);
@@ -2369,25 +2432,51 @@
 }
 
 .statusbar-left {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
 }
 
 .statusbar-hints {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 100%;
   font-size: 10.5px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   letter-spacing: 0.01em;
+}
+
+.status-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  line-height: 1;
+}
+
+.status-hint-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.status-hint-label {
+  color: var(--text-secondary);
+}
+
+.status-hint:hover .status-hint-label {
+  color: var(--text-primary);
 }
 
 .statusbar-center {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
-  min-width: 0;
+  min-width: 90px;
 }
 
 .statusbar-message,
@@ -2437,10 +2526,10 @@
 
 .statusbar-right {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-5);
-  min-width: 0;
   white-space: nowrap;
 }
 
@@ -2478,6 +2567,17 @@
   background: rgba(227, 166, 64, 0.22);
 }
 
+@media (max-width: 1400px) {
+  .status-hint--optional {
+    display: none;
+  }
+  /* No room beside the zoom controls: sit just above them at full width. */
+  .stage-hint {
+    bottom: calc(var(--space-5) + 40px);
+    max-width: calc(100% - 16px);
+  }
+}
+
 @media (max-width: 1260px) {
   .statusbar-meta:first-child {
     display: none;
@@ -2490,7 +2590,7 @@
   }
 }
 
-@media (max-width: 1140px) {
+@media (max-width: 960px) {
   .statusbar-hints {
     display: none;
   }

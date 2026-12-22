@@ -6,8 +6,8 @@ import {
   OPEN_EXPORT_FOLDER,
   STATUS_BAKE_FALLBACK,
   STATUS_PREVIEW_PREFIX,
-  statusHintsFor,
 } from "@/lib/labels";
+import { statusHintsFor } from "@/lib/hints";
 import { IconFolder, IconSpinner } from "./icons";
 
 export function StatusBar() {
@@ -18,6 +18,17 @@ export function StatusBar() {
   const previewMs = useAppStore((s) => s.previewMs);
   const project = useAppStore((s) => s.project);
   const blender = useAppStore((s) => s.blender);
+  const canUndo = useAppStore((s) => s.canUndo);
+  const canRedo = useAppStore((s) => s.canRedo);
+  const partClipboard = useAppStore((s) => s.partClipboard);
+  const hints = statusHintsFor({
+    selection,
+    viewMode,
+    project,
+    canPaste: (partClipboard?.length ?? 0) > 0,
+    canUndo,
+    canRedo,
+  });
 
   const partCount = project?.parts.length ?? 0;
   const labelCount = project?.labels.length ?? 0;
@@ -34,9 +45,27 @@ export function StatusBar() {
   return (
     <footer className="statusbar">
       <div className="statusbar-left">
-        <span className="statusbar-hints" title="Contextual shortcuts">
-          {statusHintsFor(selection, viewMode)}
-        </span>
+        <div className="statusbar-hints" role="note" aria-label="Contextual shortcuts">
+          {hints.map((hint, index) => (
+            <span
+              className={clsx(
+                "status-hint",
+                hint.optional && "status-hint--optional",
+              )}
+              key={`${hint.label}-${hint.keys.join("+")}-${index}`}
+              title={hint.title ?? `${hint.keys.join("+")} — ${hint.label}`}
+            >
+              <span className="status-hint-keys">
+                {hint.keys.map((key) => (
+                  <kbd className="hint-key" key={key}>
+                    {key}
+                  </kbd>
+                ))}
+              </span>
+              <span className="status-hint-label">{hint.label}</span>
+            </span>
+          ))}
+        </div>
       </div>
 
       <div className="statusbar-center" role="status" aria-live="polite">

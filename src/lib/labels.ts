@@ -4,10 +4,8 @@ import type {
   Finish,
   LightKind,
   PartKind,
-  Selection,
   TextAlign,
   TextTransform,
-  ViewMode,
 } from "./types";
 
 /* Product identity ------------------------------------------------------- */
@@ -414,17 +412,11 @@ export const BACKGROUND_FIT_OPTIONS: readonly { value: ArtFit; label: string }[]
 
 /* Canvas hints ----------------------------------------------------------- */
 
-export const CANVAS_HINT_3D =
-  "Drag · resize · rotate · Space toggle · Ctrl-click multi";
 export const STAGE_RESET_VIEW = "Reset view";
 export const STAGE_RESET_VIEW_HINT = "Return the 3D preview to the default angled view";
 export const STAGE_ORTHO = "Ortho";
 export const STAGE_ORTHO_HINT = "Toggle orthographic projection in the 3D preview";
 export const CANVAS_RENDERING = "Rendering preview…";
-export const CANVAS_HINT_FAST_IDLE =
-  "Drag to move · drag empty to box-select";
-export const CANVAS_HINT_FAST_SELECTED =
-  "Drag · resize · rotate · Space toggle · Ctrl-click multi";
 export const CANVAS_FAST_LABEL = "Pedal fast layout — drag parts to move";
 export const STAGE_FAST_LIVE = "Live";
 export const STAGE_FAST_LIVE_HINT = "Fast SVG layout — no rasterizer prerender";
@@ -439,27 +431,6 @@ export const STAGE_GRID_RULER_HINT =
 export const STAGE_SNAP = "Snap";
 export const STAGE_SNAP_HINT =
   "Smart snapping: align, angle and equal spacing (S) — hold Alt to bypass, Shift to lock an axis";
-
-/** The contextual shortcut hints shown at the left of the status bar. */
-export function statusHintsFor(selection: Selection, viewMode: ViewMode): string {
-  if (
-    selection.kind === "part" ||
-    selection.kind === "parts" ||
-    selection.kind === "label" ||
-    selection.kind === "light"
-  ) {
-    return "(Del) remove | (Arrows) nudge | (Esc) deselect | (Tab) view";
-  }
-  if (selection.kind === "group" || selection.kind === "layers") {
-    return "(Del) remove | (Esc) deselect | (Tab) view";
-  }
-  switch (viewMode) {
-    case "fast":
-      return "(Tab) 3D preview | (Ctrl+A) add part | (Ctrl+E) export";
-    case "3d":
-      return "(Tab) fast edit | (Ctrl+A) add part | (Ctrl+E) export";
-  }
-}
 
 /* Status bar ------------------------------------------------------------- */
 

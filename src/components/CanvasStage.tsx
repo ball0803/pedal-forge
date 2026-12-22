@@ -13,8 +13,8 @@ import { commandHint, runCommand } from "@/lib/commands";
 import { clamp, partCenterMm, rgbCss, toErrorMessage } from "@/lib/format";
 import { registerStagePointResolver } from "@/lib/stagePoint";
 import { gradientTextStyle } from "@/lib/gradient";
+import { stageHintsFor } from "@/lib/hints";
 import {
-  CANVAS_HINT_3D,
   CANVAS_RENDERING,
   PREVIEW_TITLE,
   STAGE_GRID_RULER,
@@ -102,6 +102,7 @@ import { IconMinus, IconPlus, IconSpinner } from "./icons";
 import { AxisGizmo } from "./AxisGizmo";
 import { FastStage } from "./FastStage";
 import { GridRuler } from "./GridRuler";
+import { StageHintBar } from "./StageHint";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
 import {
   PartSelectionOverlay,
@@ -2441,7 +2442,7 @@ function RasterStage() {
   const visibleAssets = meta?.assets
     ? meta.assets.filter((asset) => asset.visible && asset.data_url)
     : [];
-  const hint = CANVAS_HINT_3D;
+  const hints = stageHintsFor({ selection, viewMode: "3d", project });
   const renderMs = meta ? Math.max(0, Math.round(meta.render_ms)) : null;
 
   const enclosure = project.enclosure;
@@ -2699,9 +2700,7 @@ function RasterStage() {
 
         <AxisGizmo yaw={orbitYaw} pitch={orbitPitch} onSnap={snapToAxis} />
 
-        <div className="stage-hint" role="note">
-          {hint}
-        </div>
+        <StageHintBar hints={hints} />
 
         <div className="stage-zoom" role="group" aria-label="Zoom">
           <IconButton

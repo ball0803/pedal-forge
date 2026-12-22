@@ -82,10 +82,9 @@ import {
   selectionLeafRefs,
   toggleLayerTargetSelection,
 } from "@/lib/layers";
+import { stageHintsFor } from "@/lib/hints";
 import {
   CANVAS_FAST_LABEL,
-  CANVAS_HINT_FAST_IDLE,
-  CANVAS_HINT_FAST_SELECTED,
   MATERIAL_USES_COLOR,
   PREVIEW_TITLE,
   STAGE_FAST_LIVE,
@@ -122,6 +121,7 @@ import {
 } from "@/lib/types";
 import { useAppStore } from "@/state/store";
 import { GridRuler } from "./GridRuler";
+import { StageHintBar } from "./StageHint";
 import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
 import {
   PartSelectionOverlay,
@@ -4089,13 +4089,7 @@ export function FastStage() {
     ? previewFrame.meta.assets.filter((asset) => asset.visible && asset.data_url)
     : [];
 
-  const hint =
-    selection.kind === "part" ||
-    selection.kind === "parts" ||
-    selection.kind === "label" ||
-    selection.kind === "light"
-      ? CANVAS_HINT_FAST_SELECTED
-      : CANVAS_HINT_FAST_IDLE;
+  const hints = stageHintsFor({ selection, viewMode: "fast", project });
   const fastLights = (project.lights ?? []).filter(
     (light) => !layerFlags.hiddenLights.has(light.id),
   );
@@ -4519,9 +4513,7 @@ export function FastStage() {
           </svg>
         )}
 
-        <div className="stage-hint" role="note">
-          {hint}
-        </div>
+        <StageHintBar hints={hints} />
 
         <div className="stage-zoom" role="group" aria-label="Zoom">
           <IconButton
