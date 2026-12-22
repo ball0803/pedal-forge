@@ -1889,6 +1889,28 @@
   overflow-wrap: anywhere;
 }
 
+/* Collapsed card grids show one full row plus a faded half row. */
+.grid-clamp {
+  position: relative;
+  min-width: 0;
+}
+
+.grid-clamp.is-collapsed {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 var(--grid-fade-start, 66%),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 var(--grid-fade-start, 66%),
+    transparent 100%
+  );
+}
+
 .preset-more {
   width: 100%;
   border-color: var(--border-hairline);

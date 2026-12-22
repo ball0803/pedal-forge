@@ -11,6 +11,7 @@ describe("MaterialPresetGrid", () => {
 
     const group = screen.getByRole("radiogroup", { name: "Body colour preset" });
     expect(within(group).getAllByRole("radio")).toHaveLength(6);
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(true);
     const brass = within(group).getByRole("radio", { name: "Brass" }) as HTMLInputElement;
     expect(brass.checked).toBe(true);
     expect(within(group).queryByRole("radio", { name: "Anodized red" })).toBeNull();
@@ -18,6 +19,7 @@ describe("MaterialPresetGrid", () => {
     const more = screen.getByRole("button", { name: "Show more" });
     expect(more.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(more);
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(false);
     const radios = within(group).getAllByRole("radio");
     expect(radios).toHaveLength(MATERIAL_PRESETS.length);
     for (const preset of MATERIAL_PRESETS) {

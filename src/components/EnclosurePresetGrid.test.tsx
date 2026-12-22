@@ -18,20 +18,56 @@ function radioChecked(radio: HTMLElement): boolean {
 }
 
 describe("EnclosurePresetGrid", () => {
-  it("offers every enclosure preset as a radio card in the group", () => {
+  it("clamps the grid to two mounted rows and reveals the rest with Show more", () => {
     render(<EnclosurePresetGrid presets={PRESETS} value={PRESETS[0].name} onChange={() => undefined} />);
 
     const group = screen.getByRole("radiogroup", { name: "Preset" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(4);
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(true);
+    expect(within(group).getByRole("radio", { name: PRESETS[0].name })).toBeTruthy();
+    expect(within(group).queryByRole("radio", { name: PRESETS[4].name })).toBeNull();
+
+    const more = screen.getByRole("button", { name: "Show more" });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(more);
+
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(false);
     const radios = within(group).getAllByRole("radio");
     expect(radios).toHaveLength(PRESETS.length);
     for (const preset of PRESETS) {
       const radio = within(group).getByRole("radio", { name: preset.name });
       expect(radioChecked(radio)).toBe(preset.name === PRESETS[0].name);
     }
+    expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(within(group).getAllByRole("radio")).toHaveLength(4);
+  });
+
+  it("keeps an exact two-row grid fully visible without Show more", () => {
+    const twoRows = PRESETS.slice(0, 4);
+    render(<EnclosurePresetGrid presets={twoRows} value={twoRows[0].name} onChange={() => undefined} />);
+
+    const group = screen.getByRole("radiogroup", { name: "Preset" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(twoRows.length);
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("starts expanded when the selected preset is in the hidden rows", () => {
+    render(<EnclosurePresetGrid presets={PRESETS} value={PRESETS[4].name} onChange={() => undefined} />);
+
+    const group = screen.getByRole("radiogroup", { name: "Preset" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(PRESETS.length);
+    expect(radioChecked(within(group).getByRole("radio", { name: PRESETS[4].name }))).toBe(true);
+    expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
   });
 
   it("draws each preset as a blueprint model with its name and dimensions underneath", () => {
     render(<EnclosurePresetGrid presets={PRESETS} value={PRESETS[0].name} onChange={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
 
     const group = screen.getByRole("radiogroup", { name: "Preset" });
     for (const preset of PRESETS) {
@@ -61,6 +97,7 @@ describe("EnclosurePresetGrid", () => {
 
   it("leaves every card unselected for a custom enclosure", () => {
     render(<EnclosurePresetGrid presets={PRESETS} value="Custom" onChange={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
 
     const group = screen.getByRole("radiogroup", { name: "Preset" });
     for (const radio of within(group).getAllByRole("radio")) {

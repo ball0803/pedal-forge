@@ -16,6 +16,8 @@ describe("HardwareFinishGrid", () => {
     const group = screen.getByRole("radiogroup", { name: "Hardware finish" });
     const radios = within(group).getAllByRole("radio");
     expect(radios).toHaveLength(FINISH_ORDER.length);
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     for (const finish of FINISH_ORDER) {
       const radio = within(group).getByRole("radio", { name: FINISH_LABELS[finish] });
       expect(radioChecked(radio)).toBe(finish === "Brass");

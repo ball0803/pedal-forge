@@ -16,6 +16,8 @@ describe("EnclosureMaterialGrid", () => {
     const group = screen.getByRole("radiogroup", { name: "Material" });
     const radios = within(group).getAllByRole("radio");
     expect(radios).toHaveLength(ENCLOSURE_MATERIALS.length);
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     for (const material of ENCLOSURE_MATERIALS) {
       const radio = within(group).getByRole("radio", { name: MATERIAL_LABELS[material] });
       expect(radioChecked(radio)).toBe(material === "Powder");

@@ -26,6 +26,7 @@ describe("HardwareModelGrid", () => {
     for (const option of knobs) {
       expect(within(group).getByRole("radio", { name: option.label })).toBeTruthy();
     }
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("draws each CAD model with its blueprint art and name caption", () => {
@@ -87,11 +88,15 @@ describe("HardwareModelGrid", () => {
         option.id === sliders[0].id,
       );
     }
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
-  it("only lists models belonging to the part kind", () => {
+  it("only lists models belonging to the part kind and collapses grids taller than two rows", () => {
     render(<HardwareModelGrid kind="Footswitch" value="" onChange={() => undefined} />);
     const group = screen.getByRole("radiogroup", { name: COMPONENT_MODEL_LABEL });
+    expect(within(group).getAllByRole("radio")).toHaveLength(4);
+    expect(group.closest(".grid-clamp")?.classList.contains("is-collapsed")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
     const radios = within(group).getAllByRole("radio");
     expect(radios).toHaveLength(componentsFor("Footswitch").length + 1);
     expect(radios[1]).toBe(screen.getByRole("radio", { name: "3PDT LED footswitch" }));
@@ -99,9 +104,11 @@ describe("HardwareModelGrid", () => {
     cleanup();
     render(<HardwareModelGrid kind="Led" value="" onChange={() => undefined} />);
     const ledGroup = screen.getByRole("radiogroup", { name: COMPONENT_MODEL_LABEL });
-    const ledRadios = within(ledGroup).getAllByRole("radio");
     const ledModels = componentsFor("Led");
     expect(ledModels.length).toBeGreaterThanOrEqual(7);
+    expect(within(ledGroup).getAllByRole("radio")).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    const ledRadios = within(ledGroup).getAllByRole("radio");
     expect(ledRadios).toHaveLength(ledModels.length + 1);
     expect(ledRadios[0]).toBe(
       within(ledGroup).getByRole("radio", { name: COMPONENT_BUILTIN_LABEL }),

@@ -8,6 +8,7 @@ import {
   COMPONENT_MODEL_LABEL,
 } from "@/lib/labels";
 import type { PartKind } from "@/lib/types";
+import { CollapsibleGrid } from "./CollapsibleGrid";
 
 interface ModelCard {
   /** Component id, or "" for the built-in procedural hardware. */
@@ -141,16 +142,24 @@ export function HardwareModelGrid({
 }) {
   const groupName = useId();
   const cards = modelCards(kind);
+  const activeIndex = cards.findIndex((card) => card.id === value);
   return (
     <div className="field hardware-field" title={COMPONENT_MODEL_HINT}>
       <span className="field-label">{COMPONENT_MODEL_LABEL}</span>
-      <div className="hardware-grid" role="radiogroup" aria-label={COMPONENT_MODEL_LABEL}>
-        {cards.map((card) => {
+      <CollapsibleGrid
+        gridClassName="hardware-grid"
+        columns={2}
+        items={cards}
+        getKey={(card) => card.id || "builtin"}
+        ariaLabel={COMPONENT_MODEL_LABEL}
+        activeIndex={activeIndex}
+        moreTitle="Show every hardware model"
+        lessTitle="Collapse hardware models"
+        renderItem={(card) => {
           const active = card.id === value;
           const art = card.id ? HARDWARE_ART[card.id] : undefined;
           return (
             <label
-              key={card.id || "builtin"}
               className={clsx("hardware-card", active && "is-active")}
               title={card.label}
               data-model={card.id || "builtin"}
@@ -184,8 +193,8 @@ export function HardwareModelGrid({
               </span>
             </label>
           );
-        })}
-      </div>
+        }}
+      />
     </div>
   );
 }

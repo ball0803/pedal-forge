@@ -4,6 +4,7 @@ import { buildEnclosureArt, ENCLOSURE_ART_VIEWBOX } from "@/lib/enclosureArt";
 import { formatEnclosureDims, shortPresetName } from "@/lib/format";
 import { ENCLOSURE_PRESET_HINT, ENCLOSURE_PRESET_LABEL } from "@/lib/labels";
 import type { PresetInfo } from "@/lib/types";
+import { CollapsibleGrid } from "./CollapsibleGrid";
 
 /**
  * Enclosure size preset picker: a grid of blueprint-style enclosure models,
@@ -22,16 +23,24 @@ export function EnclosurePresetGrid({
 }) {
   const groupName = useId();
   const art = useMemo(() => buildEnclosureArt(presets), [presets]);
+  const activeIndex = presets.findIndex((preset) => preset.name === value);
   return (
     <div className="field hardware-field" title={ENCLOSURE_PRESET_HINT}>
       <span className="field-label">{ENCLOSURE_PRESET_LABEL}</span>
-      <div className="enclosure-grid" role="radiogroup" aria-label={ENCLOSURE_PRESET_LABEL}>
-        {presets.map((preset) => {
+      <CollapsibleGrid
+        gridClassName="enclosure-grid"
+        columns={2}
+        items={presets}
+        getKey={(preset) => preset.name}
+        ariaLabel={ENCLOSURE_PRESET_LABEL}
+        activeIndex={activeIndex}
+        moreTitle="Show every enclosure preset"
+        lessTitle="Collapse enclosure presets"
+        renderItem={(preset) => {
           const active = preset.name === value;
           const drawing = art[preset.name];
           return (
             <label
-              key={preset.name}
               className={clsx("enclosure-card", active && "is-active")}
               title={preset.name}
               data-preset={preset.name}
@@ -61,8 +70,8 @@ export function EnclosurePresetGrid({
               </span>
             </label>
           );
-        })}
-      </div>
+        }}
+      />
     </div>
   );
 }
