@@ -553,10 +553,6 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  transition:
-    background var(--motion-fast),
-    border-color var(--motion-fast),
-    color var(--motion-fast);
 }
 
 .layers-head-btn:hover {
@@ -574,6 +570,7 @@
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-3) var(--space-3) var(--space-2);
+  contain: layout paint;
 }
 
 .layers-tree {
@@ -603,11 +600,6 @@
   text-align: left;
   user-select: none;
   outline: none;
-  transition:
-    background var(--motion-fast),
-    border-color var(--motion-fast),
-    color var(--motion-fast),
-    opacity var(--motion-fast);
 }
 
 .layer-row:hover {
@@ -685,9 +677,6 @@
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition:
-    background var(--motion-fast),
-    color var(--motion-fast);
 }
 
 .layer-chevron:hover {
@@ -701,7 +690,6 @@
   height: 6px;
   border-radius: 50%;
   background: transparent;
-  transition: opacity var(--motion-fast);
 }
 
 .layer-color.is-set {
@@ -716,7 +704,6 @@
   width: 18px;
   height: 20px;
   color: var(--text-muted);
-  transition: color var(--motion-fast);
 }
 
 .layer-row:hover .layer-icon {
@@ -754,7 +741,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: opacity var(--motion-fast);
 }
 
 .layer-title.is-empty {
@@ -799,10 +785,6 @@
   color: var(--text-muted);
   opacity: 0.45;
   cursor: pointer;
-  transition:
-    background var(--motion-fast),
-    color var(--motion-fast),
-    opacity var(--motion-fast);
 }
 
 .layer-row:hover .layer-icon-btn,
@@ -888,10 +870,6 @@
   background: var(--background);
   color: var(--text-muted);
   font-size: var(--text-sm);
-  transition:
-    background var(--motion-fast),
-    border-color var(--motion-fast),
-    color var(--motion-fast);
 }
 
 .layers-root-drop.is-over {
