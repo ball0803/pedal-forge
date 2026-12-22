@@ -24,7 +24,9 @@ export function MaterialSwatch({
   const bgId = `material-bg-${uid}`;
   const sphereId = `material-sphere-${uid}`;
   const specId = `material-spec-${uid}`;
-  const bandId = `material-band-${uid}`;
+  const clipId = `material-clip-${uid}`;
+  const vignetteId = `material-vignette-${uid}`;
+  const rimId = `material-rim-${uid}`;
   const shadowId = `material-shadow-${uid}`;
   const grainId = `material-grain-${uid}`;
 
@@ -64,18 +66,24 @@ export function MaterialSwatch({
             />
             <stop offset="100%" stopColor={render.specular} stopOpacity={0} />
           </radialGradient>
-          <linearGradient id={bandId} x1="0.15" y1="0" x2="0.85" y2="1">
-            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.14" />
-            <stop offset="30%" stopColor="#ffffff" stopOpacity="0" />
-            <stop offset="45%" stopColor="#000000" stopOpacity={render.bandOpacity} />
+          <clipPath id={clipId}>
+            <circle cx="60" cy="43" r="30" />
+          </clipPath>
+          <radialGradient id={vignetteId} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#000000" stopOpacity="0" />
+            <stop offset="68%" stopColor="#000000" stopOpacity="0" />
+            <stop offset="88%" stopColor="#000000" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#000000" stopOpacity="0.55" />
+          </radialGradient>
+          <linearGradient id={rimId} x1="0.1" y1="0" x2="0.9" y2="1">
+            <stop offset="0%" stopColor={render.specular} stopOpacity="0.5" />
+            <stop offset="35%" stopColor={render.specular} stopOpacity="0" />
+            <stop offset="65%" stopColor={render.bounce} stopOpacity="0" />
             <stop
-              offset="57%"
-              stopColor="#000000"
-              stopOpacity={render.bandOpacity * 0.72}
+              offset="100%"
+              stopColor={render.bounce}
+              stopOpacity={Math.min(1, render.bounceOpacity + 0.15)}
             />
-            <stop offset="66%" stopColor="#000000" stopOpacity="0" />
-            <stop offset="82%" stopColor={render.bounce} stopOpacity={render.bounceOpacity} />
-            <stop offset="100%" stopColor={render.bounce} stopOpacity="0" />
           </linearGradient>
           <radialGradient id={shadowId} cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor="#000000" stopOpacity="0.55" />
@@ -101,32 +109,69 @@ export function MaterialSwatch({
           </pattern>
         </defs>
         <rect width="120" height="90" fill={`url(#${bgId})`} />
-        <ellipse cx="60" cy="77" rx="27" ry="4.5" fill={`url(#${shadowId})`} />
+        <ellipse cx="60" cy="76" rx="28" ry="4.5" fill={`url(#${shadowId})`} />
+        <ellipse cx="60" cy="73" rx="19" ry="3" fill="#000000" opacity="0.35" />
         <circle cx="60" cy="43" r="30" fill={`url(#${sphereId})`} />
-        <circle cx="60" cy="43" r="30" fill={`url(#${bandId})`} />
+        <g clipPath={`url(#${clipId})`}>
+          {/* The horizon wraps around the ball as a curved band, not a flat stripe. */}
+          <path
+            d="M 16 38 Q 58 72 106 34"
+            fill="none"
+            stroke="#000000"
+            strokeOpacity={render.bandOpacity * 0.55}
+            strokeWidth="17"
+            strokeLinecap="round"
+          />
+          <path
+            d="M 18 39 Q 58 71 104 35"
+            fill="none"
+            stroke="#000000"
+            strokeOpacity={render.bandOpacity * 0.5}
+            strokeWidth="9"
+            strokeLinecap="round"
+          />
+          {/* Curved floor bounce tucked under the horizon reflection. */}
+          <path
+            d="M 18 61 Q 58 84 104 55"
+            fill="none"
+            stroke={render.bounce}
+            strokeOpacity={render.bounceOpacity}
+            strokeWidth="13"
+            strokeLinecap="round"
+          />
+          <circle
+            cx="60"
+            cy="43"
+            r="30"
+            fill={`url(#${grainId})`}
+            opacity={render.grainOpacity * 0.25}
+          />
+          <circle cx="60" cy="43" r="30" fill={`url(#${vignetteId})`} />
+          <ellipse
+            cx="43"
+            cy="29"
+            rx={render.specularRadius[0]}
+            ry={render.specularRadius[1]}
+            transform="rotate(-28 43 29)"
+            fill={`url(#${specId})`}
+          />
+          <ellipse
+            cx="43"
+            cy="29"
+            rx={render.specularRadius[0] * 0.34}
+            ry={render.specularRadius[1] * 0.38}
+            transform="rotate(-28 43 29)"
+            fill={render.specular}
+            opacity={render.specularOpacity * 0.85}
+          />
+        </g>
         <circle
           cx="60"
           cy="43"
-          r="30"
-          fill={`url(#${grainId})`}
-          opacity={render.grainOpacity * 0.25}
-        />
-        <ellipse
-          cx="43"
-          cy="29"
-          rx={render.specularRadius[0]}
-          ry={render.specularRadius[1]}
-          transform="rotate(-28 43 29)"
-          fill={`url(#${specId})`}
-        />
-        <circle
-          cx="60"
-          cy="43"
-          r="29.5"
+          r="29.4"
           fill="none"
-          stroke={render.bounce}
-          strokeOpacity="0.2"
-          strokeWidth="1"
+          stroke={`url(#${rimId})`}
+          strokeWidth="1.2"
         />
       </svg>
     </span>
