@@ -8,6 +8,7 @@ import {
   layerNodeRef,
   selectionFromTargets,
 } from "@/lib/layers";
+import type { StagePoint } from "@/lib/stagePoint";
 import type {
   Action,
   BakeEvent,
@@ -43,6 +44,14 @@ export interface BakeState {
 export interface DispatchOptions {
   /** Consecutive dispatches with the same key within the window share one undo step. */
   coalesce?: string;
+}
+
+export interface QuickAddState {
+  /** Screen position where Ctrl+A was pressed, in CSS pixels. */
+  x: number;
+  y: number;
+  /** Top-face paint point captured when Ctrl+A was pressed, or null off-stage. */
+  world: StagePoint | null;
 }
 
 export const MIN_ZOOM = 0.5;
@@ -109,6 +118,9 @@ export function createInitialData() {
     canRedo: false,
     isDirty: false,
     dialog: null as DialogName | null,
+    quickAdd: null as QuickAddState | null,
+    /** Where the next asset picked from the dialog should land, set by quick add. */
+    pendingPlacement: null as StagePoint | null,
     bake: idleBake(),
   };
 }
@@ -274,7 +286,7 @@ function selectionAfterAction(
         selection.kind === "layers" &&
         selection.refs.some((target) => target.kind === "group" && target.id === action.id)
       ) {
-        const refs = selection.refs.flatMap((target) =>
+        const refs: LayerTarget[] = selection.refs.flatMap((target) =>
           target.kind === "group" && target.id === action.id ? children : [target],
         );
         next = selectionFromTargets(refs);
@@ -348,6 +360,8 @@ export interface AppState {
 
   /* Dialogs and Blender bake */
   dialog: DialogName | null;
+  quickAdd: QuickAddState | null;
+  pendingPlacement: StagePoint | null;
   bake: BakeState;
 
   /* Actions */
@@ -380,6 +394,9 @@ export interface AppState {
   setStatus(kind: StatusKind, message: string): void;
   openDialog(dialog: DialogName): void;
   closeDialog(): void;
+  openQuickAdd(quickAdd: QuickAddState): void;
+  closeQuickAdd(): void;
+  setPendingPlacement(point: StagePoint | null): void;
   newProject(): void;
   saveProject(): Promise<void>;
   openProject(): Promise<void>;
@@ -430,6 +447,8 @@ export const useAppStore = create<AppState>()((set, get) => {
           lastCoalesceAt: 0,
           savedSnapshot: JSON.stringify(res.project),
           savedPath: null,
+          quickAdd: null,
+          pendingPlacement: null,
         });
       } catch (error) {
         set({ bootError: toErrorMessage(error) });
@@ -639,11 +658,27 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
     openDialog(dialog) {
-      set({ dialog });
+      set({
+        dialog,
+        quickAdd: null,
+        ...(dialog === "assetPicker" ? {} : { pendingPlacement: null }),
+      });
     },
 
     closeDialog() {
-      set({ dialog: null });
+      set({ dialog: null, pendingPlacement: null });
+    },
+
+    openQuickAdd(quickAdd) {
+      set({ quickAdd });
+    },
+
+    closeQuickAdd() {
+      set({ quickAdd: null });
+    },
+
+    setPendingPlacement(point) {
+      set({ pendingPlacement: point });
     },
 
     newProject() {
@@ -663,6 +698,8 @@ export const useAppStore = create<AppState>()((set, get) => {
         lastCoalesceKey: null,
         lastCoalesceAt: 0,
         status: { kind: "info", message: "Started a new default project" },
+        quickAdd: null,
+        pendingPlacement: null,
       });
     },
 
@@ -705,6 +742,8 @@ export const useAppStore = create<AppState>()((set, get) => {
           savedPath: result.path,
           savedSnapshot: JSON.stringify(result.project),
           status: { kind: "success", message: `Opened ${result.path}` },
+          quickAdd: null,
+          pendingPlacement: null,
         });
       } catch (error) {
         set({ status: { kind: "error", message: toErrorMessage(error) } });

@@ -10,6 +10,8 @@ import { LOGICAL_HEIGHT, LOGICAL_WIDTH } from "@/lib/types";
 
 export interface SelectionBox {
   id: number;
+  /** Which kind of canvas item this box belongs to. */
+  kind: "part" | "label";
   /** Projected corners of the part's oriented bounding rectangle. */
   corners: { x: number; y: number }[];
   /** Quick-edit state for parts that carry one (toggle, value, …). */
@@ -24,12 +26,12 @@ interface PartSelectionOverlayProps {
   itemName?: string;
   onCornerPointerDown?: (
     event: ReactPointerEvent<SVGGElement>,
-    id: number,
+    box: SelectionBox,
     cornerIndex: number,
   ) => void;
   onRotatePointerDown?: (
     event: ReactPointerEvent<SVGGElement>,
-    id: number,
+    box: SelectionBox,
   ) => void;
   /** Group-frame corner drag (shown when more than one box is selected). */
   onGroupCornerPointerDown?: (
@@ -412,6 +414,7 @@ export function PartSelectionOverlay({
             className="part-selection part-selection-group"
             data-group-selection="true"
             data-group-parts={boxes.map((box) => box.id).join(",")}
+            data-group-kinds={boxes.map((box) => box.kind).join(",")}
           >
             <polygon
               className="part-selection-halo"
@@ -555,11 +558,13 @@ export function PartSelectionOverlay({
           .map((corner) => `${corner.x.toFixed(1)},${corner.y.toFixed(1)}`)
           .join(" ");
         const rotate = rotateHandleFromCorners(box.corners);
+        const boxName = box.kind === "label" ? "label" : itemName;
         return (
           <g
-            key={box.id}
+            key={`${box.kind}-${box.id}`}
             className="part-selection"
             data-part-selection-id={box.id}
+            data-selection-kind={box.kind}
           >
             <polygon
               className="part-selection-halo"
@@ -610,12 +615,12 @@ export function PartSelectionOverlay({
                       ? (event) => {
                           event.stopPropagation();
                           event.preventDefault();
-                          onRotatePointerDown(event, box.id);
+                          onRotatePointerDown(event, box);
                         }
                       : undefined
                   }
                 >
-                  <title>Rotate {itemName} (snaps to 15° angles)</title>
+                  <title>Rotate {boxName} (snaps to 15° angles)</title>
                   <circle r={HANDLE_HIT_RADIUS} fill="transparent" />
                   <circle
                     r={ROTATE_HANDLE_RADIUS}
@@ -657,12 +662,12 @@ export function PartSelectionOverlay({
                     ? (event) => {
                         event.stopPropagation();
                         event.preventDefault();
-                        onCornerPointerDown(event, box.id, index);
+                        onCornerPointerDown(event, box, index);
                       }
                     : undefined
                 }
               >
-                <title>Drag corner to resize {itemName}</title>
+                <title>Drag corner to resize {boxName}</title>
                 <circle r={HANDLE_HIT_RADIUS} fill="transparent" />
                 <rect
                   x={-HALF_HANDLE}

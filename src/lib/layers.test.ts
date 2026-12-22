@@ -12,6 +12,8 @@ import {
   layerRefKey,
   layerUnitRef,
   lockedAncestorGroupId,
+  selectionLeafRefs,
+  selectionPartIds,
 } from "./layers";
 import type { Label, LayerNode, Part, Project } from "./types";
 import { DEFAULT_BACKGROUND } from "./background";
@@ -245,5 +247,26 @@ describe("layer tree helpers", () => {
     expect(layerColor(1)).toBe("#ef5f63");
     expect(layerColor(8)).toBe("#f07ab5");
     expect(layerColor(9)).toBeNull();
+  });
+
+  it("expands selected groups into their descendant leaves", () => {
+    const project = makeProject();
+    expect(selectionPartIds({ kind: "group", id: 10 }, project)).toEqual([2, 1]);
+    expect(selectionLeafRefs(project, { kind: "group", id: 10 })).toEqual([
+      { kind: "part", id: 2 },
+      { kind: "part", id: 1 },
+    ]);
+    expect(
+      selectionLeafRefs(project, {
+        kind: "layers",
+        refs: [
+          { kind: "group", id: 12 },
+          { kind: "label", id: 3 },
+        ],
+      }),
+    ).toEqual([
+      { kind: "label", id: 4 },
+      { kind: "label", id: 3 },
+    ]);
   });
 });

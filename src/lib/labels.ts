@@ -448,16 +448,16 @@ export function statusHintsFor(selection: Selection, viewMode: ViewMode): string
     selection.kind === "label" ||
     selection.kind === "light"
   ) {
-    return "(Del) remove | (Arrows) nudge | (Esc) deselect | (V) view";
+    return "(Del) remove | (Arrows) nudge | (Esc) deselect | (Tab) view";
   }
   if (selection.kind === "group" || selection.kind === "layers") {
-    return "(Del) remove | (Esc) deselect | (V) view";
+    return "(Del) remove | (Esc) deselect | (Tab) view";
   }
   switch (viewMode) {
     case "fast":
-      return "(2) 3D preview | (V) cycle view | (Ctrl+E) export";
+      return "(Tab) 3D preview | (Ctrl+A) add part | (Ctrl+E) export";
     case "3d":
-      return "(3) fast edit | (V) cycle view | (Ctrl+E) export";
+      return "(Tab) fast edit | (Ctrl+A) add part | (Ctrl+E) export";
   }
 }
 
@@ -591,6 +591,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ["Ctrl", "Z"], label: "Undo" },
       { keys: ["Ctrl", "Shift", "Z"], label: "Redo" },
       { keys: ["Ctrl", "D"], label: "Duplicate selected part" },
+      { keys: ["Ctrl", "A"], label: "Quick-add part at the pointer" },
       { keys: ["Shift", "drag"], label: "Lock drag to horizontal or vertical axis" },
       { keys: ["Alt", "drag"], label: "Temporarily bypass snapping" },
     ],
@@ -600,7 +601,9 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     entries: [
       { keys: ["2"], label: "3D Preview" },
       { keys: ["3"], label: "Fast · Edit" },
-      { keys: ["V"], label: "Cycle view" },
+      { keys: ["Tab"], label: "Switch Fast · Edit / 3D Preview" },
+      { keys: ["V"], label: "Switch view" },
+      { keys: ["Ctrl", "R"], label: "Reset 3D view" },
       { keys: ["G"], label: "Toggle grid ruler" },
       { keys: ["S"], label: "Toggle smart snapping" },
       { keys: ["0"], label: "Fit preview to view" },

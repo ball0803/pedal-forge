@@ -73,6 +73,7 @@ function buildMenu(
         { kind: "item", id: "view.fast", checked: viewMode === "fast" },
         { kind: "item", id: "view.preview3d", checked: viewMode === "3d" },
         { kind: "item", id: "view.projection", checked: projection === "orthographic" },
+        { kind: "item", id: "view.reset" },
         { kind: "separator" },
         { kind: "item", id: "view.zoomIn" },
         { kind: "item", id: "view.zoomOut" },

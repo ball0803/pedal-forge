@@ -12,6 +12,7 @@ import {
   SLIDER_VALUE_STEP,
   stepPartValuePatch,
 } from "@/lib/partTransform";
+import { resolveStagePoint } from "@/lib/stagePoint";
 
 const NUDGE_STEP = 0.5;
 const NUDGE_COARSE_STEP = 2;
@@ -202,6 +203,15 @@ function nudge(event: KeyboardEvent, key: string, coarse: boolean): void {
  */
 export function useKeyboard(): void {
   useEffect(() => {
+    /* Track the pointer so Ctrl+A can anchor both the popup and the new part. */
+    const pointer = {
+      x: Math.round(window.innerWidth / 2),
+      y: Math.round(window.innerHeight / 2),
+    };
+    const onPointerMove = (event: PointerEvent): void => {
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+    };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isTextEntry(event.target)) {
         return;
@@ -257,6 +267,24 @@ export function useKeyboard(): void {
           }
           return;
         }
+        if (lower === "a") {
+          event.preventDefault();
+          if (!event.repeat) {
+            useAppStore.getState().openQuickAdd({
+              x: pointer.x,
+              y: pointer.y,
+              world: resolveStagePoint(pointer.x, pointer.y),
+            });
+          }
+          return;
+        }
+        if (lower === "r") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("view.reset");
+          }
+          return;
+        }
         if (lower === "n") {
           event.preventDefault();
           if (!event.repeat) {
@@ -304,6 +332,11 @@ export function useKeyboard(): void {
           current.setZoom(current.zoom - ZOOM_STEP);
           return;
         }
+        return;
+      }
+
+      if (store.quickAdd) {
+        // The quick-add popup consumes its own Escape and outside presses.
         return;
       }
 
@@ -418,6 +451,14 @@ export function useKeyboard(): void {
         return;
       }
 
+      if (key === "Tab" && !event.shiftKey) {
+        event.preventDefault();
+        if (!event.repeat) {
+          runCommand("view.toggle");
+        }
+        return;
+      }
+
       if (event.repeat) {
         return;
       }
@@ -458,7 +499,13 @@ export function useKeyboard(): void {
       }
     };
 
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerdown", onPointerMove, { passive: true });
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerdown", onPointerMove);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 }

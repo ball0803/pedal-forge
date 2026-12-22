@@ -198,6 +198,8 @@ async function fakeApply(project: Project, action: Action): Promise<Project> {
         kind: action.kind,
         name: `New ${action.kind}`,
         size: action.kind === "Knob" ? 18 : 0,
+        x: action.x ?? 0,
+        z: action.z ?? 0,
       });
       return { ...project, next_id: id + 1, parts: [...project.parts, part] };
     }
@@ -206,7 +208,10 @@ async function fakeApply(project: Project, action: Action): Promise<Project> {
       return {
         ...project,
         next_id: id + 1,
-        labels: [...project.labels, makeLabel(id, { text: "NEW" })],
+        labels: [
+          ...project.labels,
+          makeLabel(id, { text: "NEW", x: action.x ?? 0, z: action.z ?? -20 }),
+        ],
       };
     }
     case "duplicatePart": {
@@ -273,7 +278,13 @@ async function fakeApply(project: Project, action: Action): Promise<Project> {
     case "addAsset":
     case "addSymbol": {
       const id = project.next_id;
-      const part = makeKnob(id, { kind: "Asset", name: "Asset", size: 8 });
+      const part = makeKnob(id, {
+        kind: "Asset",
+        name: "Asset",
+        size: 8,
+        x: action.x ?? 0,
+        z: action.z ?? 0,
+      });
       return { ...project, next_id: id + 1, parts: [...project.parts, part] };
     }
     case "replaceAsset":
@@ -287,7 +298,12 @@ async function fakeApply(project: Project, action: Action): Promise<Project> {
       };
     case "addLight": {
       const id = project.next_id;
-      const light = makeLight(id, { kind: action.kind, name: `New ${action.kind} light` });
+      const light = makeLight(id, {
+        kind: action.kind,
+        name: `New ${action.kind} light`,
+        x: action.x ?? 45,
+        z: action.z ?? 55,
+      });
       return { ...project, next_id: id + 1, lights: [...project.lights, light] };
     }
     case "duplicateLight": {
@@ -460,6 +476,45 @@ describe("view modes", () => {
     const state = useAppStore.getState();
     expect(state.past).toHaveLength(0);
     expect(state.future).toHaveLength(0);
+  });
+});
+
+describe("quick add", () => {
+  it("opens and closes the pointer palette and stores the captured point", () => {
+    const store = useAppStore.getState();
+    store.openQuickAdd({ x: 120, y: 80, world: { x: 12.5, z: -4 } });
+    expect(useAppStore.getState().quickAdd).toEqual({
+      x: 120,
+      y: 80,
+      world: { x: 12.5, z: -4 },
+    });
+    useAppStore.getState().closeQuickAdd();
+    expect(useAppStore.getState().quickAdd).toBeNull();
+  });
+
+  it("places a newly added part at the quick-add point in one undo step", async () => {
+    await useAppStore.getState().dispatch({
+      type: "addPart",
+      kind: "Knob",
+      x: 12.5,
+      z: -8,
+    });
+    const state = useAppStore.getState();
+    const part = state.project?.parts[state.project.parts.length - 1];
+    expect(part).toMatchObject({ kind: "Knob", x: 12.5, z: -8 });
+    expect(state.selection).toEqual({ kind: "part", id: part?.id });
+    expect(state.past).toHaveLength(1);
+    state.undo();
+    expect(useAppStore.getState().project?.parts).toHaveLength(2);
+  });
+
+  it("clears a pending asset placement when the picker closes", () => {
+    const store = useAppStore.getState();
+    store.setPendingPlacement({ x: 3, z: 4 });
+    store.openDialog("assetPicker");
+    expect(useAppStore.getState().pendingPlacement).toEqual({ x: 3, z: 4 });
+    useAppStore.getState().closeDialog();
+    expect(useAppStore.getState().pendingPlacement).toBeNull();
   });
 });
 

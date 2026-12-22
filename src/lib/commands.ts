@@ -38,6 +38,7 @@ export type CommandId =
   | "view.preview3d"
   | "view.toggle"
   | "view.projection"
+  | "view.reset"
   | "view.zoomIn"
   | "view.zoomOut"
   | "view.fit"
@@ -98,8 +99,9 @@ export const COMMANDS: Record<CommandId, CommandDef> = {
 
   "view.fast": { id: "view.fast", label: "Fast · Edit", accelerator: ["3"] },
   "view.preview3d": { id: "view.preview3d", label: "3D Preview", accelerator: ["2"] },
-  "view.toggle": { id: "view.toggle", label: "Cycle view", accelerator: ["V"] },
+  "view.toggle": { id: "view.toggle", label: "Switch view", accelerator: ["Tab"] },
   "view.projection": { id: "view.projection", label: "Orthographic preview" },
+  "view.reset": { id: "view.reset", label: "Reset 3D view", accelerator: ["Ctrl", "R"] },
   "view.zoomIn": { id: "view.zoomIn", label: "Zoom in", accelerator: ["Ctrl", "="] },
   "view.zoomOut": { id: "view.zoomOut", label: "Zoom out", accelerator: ["Ctrl", "-"] },
   "view.fit": { id: "view.fit", label: "Fit to view", accelerator: ["0"] },
@@ -282,7 +284,7 @@ export function copySelection(): void {
     return;
   }
   const parts: Part[] = [];
-  for (const id of selectionPartIds(state.selection)) {
+  for (const id of selectionPartIds(state.selection, project)) {
     const part = project.parts.find((candidate) => candidate.id === id);
     if (part) {
       parts.push(structuredClone(part));
@@ -461,6 +463,9 @@ export function runCommand(id: CommandId): void {
       state.setProjection(
         state.projection === "orthographic" ? "perspective" : "orthographic",
       );
+      break;
+    case "view.reset":
+      state.resetOrbit();
       break;
     case "view.zoomIn":
       state.setZoom(state.zoom + ZOOM_STEP);

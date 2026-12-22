@@ -48,8 +48,19 @@ pub enum Action {
     UpdateBackgroundImage { patch: ArtPatch },
     /// Remove the background image.
     ClearBackgroundImage,
-    AddPart { kind: PartKind },
-    AddLabel,
+    AddPart {
+        kind: PartKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<f32>,
+    },
+    AddLabel {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<f32>,
+    },
     DuplicatePart { id: u64 },
     DeletePart { id: u64 },
     MovePart { id: u64, x: f32, z: f32 },
@@ -65,11 +76,23 @@ pub enum Action {
     /// Reset every part's size/scale/pointer to the default values.
     ResetAllSizes,
     /// Import an SVG or transparent PNG and add it as a new Asset part.
-    AddAsset { path: String },
+    AddAsset {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<f32>,
+    },
     /// Replace the image of an existing Asset part.
     ReplaceAsset { id: u64, path: String },
     /// Add an Asset part from the built-in symbol library.
-    AddSymbol { id: String },
+    AddSymbol {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<f32>,
+    },
     DeleteLabel { id: u64 },
     UpdateLabel { id: u64, patch: LabelPatch },
     /// Set or clear the label ink gradient paint (None = solid colour).
@@ -77,7 +100,13 @@ pub enum Action {
     /// Set or clear the custom font used by a label.
     SetLabelFont { id: u64, file: Option<String>, name: Option<String> },
     /// Add a scene light object (not part of the pedal geometry).
-    AddLight { kind: LightKind },
+    AddLight {
+        kind: LightKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<f32>,
+    },
     DuplicateLight { id: u64 },
     DeleteLight { id: u64 },
     UpdateLight { id: u64, patch: LightPatch },
@@ -328,6 +357,13 @@ fn finite(v: f32, what: &str) -> Result<f32, String> {
         Ok(v)
     } else {
         Err(format!("{what} must be finite"))
+    }
+}
+
+fn optional_finite(v: Option<f32>, what: &str) -> Result<Option<f32>, String> {
+    match v {
+        Some(value) => Ok(Some(finite(value, what)?)),
+        None => Ok(None),
     }
 }
 
@@ -1630,21 +1666,35 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
             ensure_background_editable(&next)?;
             next.background.image = None;
         }
-        Action::AddPart { kind } => {
+        Action::AddPart { kind, x, z } => {
+            let px = optional_finite(*x, "x")?;
+            let pz = optional_finite(*z, "z")?;
             add_part(&mut next, *kind)?;
+            let enc = next.enclosure.clone();
+            if let Some(part) = next.parts.last_mut() {
+                if let Some(value) = px {
+                    part.x = value;
+                }
+                if let Some(value) = pz {
+                    part.z = value;
+                }
+                clamp_part(&enc, part);
+            }
             if let Some(part) = next.parts.last() {
                 let id = part.id;
                 layers::insert_new_item(&mut next, LayerNode::Part { id }, "Parts");
             }
         }
-        Action::AddLabel => {
+        Action::AddLabel { x, z } => {
+            let px = optional_finite(*x, "x")?;
+            let pz = optional_finite(*z, "z")?;
             let n = next.labels.len();
             let id = alloc_id(&mut next);
             next.labels.push(Label {
                 id,
                 text: "LABEL".into(),
-                x: 0.0,
-                z: (n as f32) * 6.0,
+                x: px.unwrap_or(0.0),
+                z: pz.unwrap_or((n as f32) * 6.0),
                 size: 2.2,
                 color: hex(0x0a0806),
                 gradient: None,
@@ -1751,7 +1801,9 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
             }
             clamp_all_parts(&mut next);
         }
-        Action::AddAsset { path } => {
+        Action::AddAsset { path, x, z } => {
+            let px = optional_finite(*x, "x")?;
+            let pz = optional_finite(*z, "z")?;
             let loaded = crate::asset::load_asset_file(std::path::Path::new(path))?;
             let count = next.parts.iter().filter(|p| p.kind == PartKind::Asset).count();
             let id = alloc_id(&mut next);
@@ -1759,8 +1811,8 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 id,
                 kind: PartKind::Asset,
                 name: if loaded.name.trim().is_empty() { format!("Asset {}", count + 1) } else { loaded.name.chars().take(60).collect() },
-                x: 0.0,
-                z: 0.0,
+                x: px.unwrap_or(0.0),
+                z: pz.unwrap_or(0.0),
                 size: 8.0,
                 style: 0,
                 finish: Finish::Brass,
@@ -1811,7 +1863,9 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
             let enc = next.enclosure.clone();
             clamp_part(&enc, part);
         }
-        Action::AddSymbol { id } => {
+        Action::AddSymbol { id, x, z } => {
+            let px = optional_finite(*x, "x")?;
+            let pz = optional_finite(*z, "z")?;
             let def = crate::symbols::symbol_def(id)
                 .ok_or_else(|| format!("Unknown symbol: {id}"))?;
             let svg = crate::symbols::symbol_svg(def);
@@ -1822,8 +1876,8 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 id: new_id,
                 kind: PartKind::Asset,
                 name: def.name.chars().take(60).collect(),
-                x: 0.0,
-                z: 0.0,
+                x: px.unwrap_or(0.0),
+                z: pz.unwrap_or(0.0),
                 size: 8.0,
                 style: 0,
                 finish: Finish::Brass,
@@ -1880,8 +1934,19 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         Action::SetLabelFont { id, file, name } => {
             set_label_font(&mut next, *id, file.as_deref(), name.as_deref())?;
         }
-        Action::AddLight { kind } => {
+        Action::AddLight { kind, x, z } => {
+            let px = optional_finite(*x, "x")?;
+            let pz = optional_finite(*z, "z")?;
             add_light(&mut next, *kind);
+            if let Some(light) = next.lights.last_mut() {
+                if let Some(value) = px {
+                    light.x = value;
+                }
+                if let Some(value) = pz {
+                    light.z = value;
+                }
+                clamp_light(light);
+            }
             if let Some(light) = next.lights.last() {
                 let id = light.id;
                 layers::insert_new_item(&mut next, LayerNode::Light { id }, "Scene lights");
@@ -2052,7 +2117,7 @@ mod tests {
     #[test]
     fn add_part_increments_next_id_and_uses_defaults() {
         let p = default_project();
-        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Knob });
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Knob, x: None, z: None });
         assert_eq!(next.parts.len(), 9);
         assert_eq!(next.next_id, 16);
         let knob = next.parts.last().unwrap();
@@ -2069,13 +2134,13 @@ mod tests {
         assert_eq!(knob.value, 0.5);
         assert_eq!((knob.x, knob.z), (-15.0, -26.0));
 
-        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Toggle });
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Toggle, x: None, z: None });
         let toggle = next.parts.last().unwrap();
         assert_eq!(toggle.name, "Toggle 2");
         assert_eq!(toggle.size, 15.0);
         assert!(toggle.on);
 
-        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Led });
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Led, x: None, z: None });
         let led = next.parts.last().unwrap();
         assert_eq!(led.name, "LED 2");
         assert_eq!(led.size, 6.0);
@@ -2083,13 +2148,13 @@ mod tests {
         assert_eq!(led.aux_color, hex(0x4a0b08));
         assert!(led.on);
 
-        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Footswitch });
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Footswitch, x: None, z: None });
         let fs = next.parts.last().unwrap();
         assert_eq!(fs.name, "Footswitch");
         assert_eq!(fs.size, 28.0);
 
         // Default project already has a left (input) jack, so a new one is an output jack.
-        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Jack });
+        let next = apply_ok(&p, Action::AddPart { kind: PartKind::Jack, x: None, z: None });
         let jack = next.parts.last().unwrap();
         assert_eq!(jack.name, "Output jack");
         assert_eq!(jack.side, 1);
@@ -2099,7 +2164,7 @@ mod tests {
         // Without any existing jack the first jack is the input jack.
         let mut empty = p.clone();
         empty.parts.retain(|x| x.kind != PartKind::Jack);
-        let next = apply_ok(&empty, Action::AddPart { kind: PartKind::Jack });
+        let next = apply_ok(&empty, Action::AddPart { kind: PartKind::Jack, x: None, z: None });
         let jack = next.parts.last().unwrap();
         assert_eq!(jack.name, "Input jack");
         assert_eq!(jack.side, -1);
@@ -2109,7 +2174,7 @@ mod tests {
     fn add_part_clamps_to_small_enclosure() {
         let p = default_project();
         let small = apply_ok(&p, Action::ApplyPreset { preset: "1590A · 38.5 × 92.5 × 31".into() });
-        let next = apply_ok(&small, Action::AddPart { kind: PartKind::Knob });
+        let next = apply_ok(&small, Action::AddPart { kind: PartKind::Knob, x: None, z: None });
         let knob = next.parts.last().unwrap();
         let m = 17.0 * 0.5;
         assert!(knob.x <= 38.5 * 0.5 - m - 1.0 + 1e-4);
@@ -2117,9 +2182,32 @@ mod tests {
     }
 
     #[test]
+    fn add_part_and_label_use_optional_placement() {
+        let p = default_project();
+        let next = apply_ok(
+            &p,
+            Action::AddPart { kind: PartKind::Knob, x: Some(5.0), z: Some(-7.0) },
+        );
+        let knob = next.parts.last().unwrap();
+        assert_eq!((knob.x, knob.z), (5.0, -7.0));
+        let next = apply_ok(
+            &p,
+            Action::AddLabel { x: Some(3.0), z: Some(9.0) },
+        );
+        let label = next.labels.last().unwrap();
+        assert_eq!((label.x, label.z), (3.0, 9.0));
+        let err = apply(
+            &p,
+            &Action::AddPart { kind: PartKind::Knob, x: Some(f32::NAN), z: None },
+        )
+        .unwrap_err();
+        assert!(err.contains("x"));
+    }
+
+    #[test]
     fn add_label_appends_with_defaults() {
         let p = default_project();
-        let next = apply_ok(&p, Action::AddLabel);
+        let next = apply_ok(&p, Action::AddLabel { x: None, z: None });
         assert_eq!(next.labels.len(), 7);
         assert_eq!(next.next_id, 16);
         let l = next.labels.last().unwrap();
@@ -2773,7 +2861,7 @@ mod tests {
 
         // Enum spellings match the TS contract.
         let knob: Action = serde_json::from_value(json!({"type":"addPart","kind":"Led"})).unwrap();
-        assert!(matches!(knob, Action::AddPart { kind: PartKind::Led }));
+        assert!(matches!(knob, Action::AddPart { kind: PartKind::Led, .. }));
         let _: Action = serde_json::from_value(json!({"type":"updatePart","id":1,"patch":{"finish":"BlackOxide"}})).unwrap();
         let _: Action = serde_json::from_value(json!({"type":"setEnclosure","patch":{"material":"DarkSteel"}})).unwrap();
     }
@@ -3249,7 +3337,7 @@ mod tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"##,
         )
         .unwrap();
-        let p2 = apply_ok(&p, Action::AddAsset { path: path.to_string_lossy().into_owned() });
+        let p2 = apply_ok(&p, Action::AddAsset { path: path.to_string_lossy().into_owned(), x: None, z: None });
         let asset = p2.parts.last().unwrap();
         assert_eq!(asset.kind, PartKind::Asset);
         assert!(asset.asset_data.starts_with("data:image/png;base64,"));
@@ -3281,17 +3369,17 @@ mod tests {
         let p4 = apply_ok(&p3, Action::ReplaceAsset { id: asset_id, path: path2.to_string_lossy().into_owned() });
         assert!((p4.parts.last().unwrap().asset_aspect - 0.5).abs() < 0.01);
 
-        assert!(apply(&p, &Action::AddAsset { path: "/definitely/missing.svg".into() }).is_err());
+        assert!(apply(&p, &Action::AddAsset { path: "/definitely/missing.svg".into(), x: None, z: None }).is_err());
         assert!(apply(&p, &Action::ReplaceAsset { id: 1, path: path.to_string_lossy().into_owned() }).is_err());
 
         // Built-in symbol library: adding a symbol creates an Asset part with embedded PNG.
-        let p_sym = apply_ok(&p, Action::AddSymbol { id: "plus".into() });
+        let p_sym = apply_ok(&p, Action::AddSymbol { id: "plus".into(), x: None, z: None });
         let sym = p_sym.parts.last().unwrap();
         assert_eq!(sym.kind, PartKind::Asset);
         assert!(sym.name.contains("Plus"));
         assert!(sym.asset_data.starts_with("data:image/png;base64,"));
         assert!((sym.asset_aspect - 1.0).abs() < 0.01);
-        assert!(apply(&p, &Action::AddSymbol { id: "nope".into() }).is_err());
+        assert!(apply(&p, &Action::AddSymbol { id: "nope".into(), x: None, z: None }).is_err());
 
         // Knob indicator patches, clamping and generated MIN / MAX overlay labels.
         let p5 = apply_ok(
@@ -3348,7 +3436,7 @@ mod tests {
     #[test]
     fn add_light_creates_scene_light_with_defaults() {
         let p = default_project();
-        let next = apply_ok(&p, Action::AddLight { kind: LightKind::Spot });
+        let next = apply_ok(&p, Action::AddLight { kind: LightKind::Spot, x: None, z: None });
         assert_eq!(next.lights.len(), 1);
         let light = &next.lights[0];
         assert_eq!(light.id, 15);
@@ -3381,7 +3469,7 @@ mod tests {
 
     #[test]
     fn update_light_clamps_and_rejects_non_finite() {
-        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Point });
+        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Point, x: None, z: None });
         let id = p.lights[0].id;
         let next = apply_ok(
             &p,
@@ -3425,7 +3513,7 @@ mod tests {
 
     #[test]
     fn duplicate_and_delete_light_work() {
-        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Area });
+        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Area, x: None, z: None });
         let id = p.lights[0].id;
         let dup = apply_ok(&p, Action::DuplicateLight { id });
         assert_eq!(dup.lights.len(), 2);
@@ -3441,7 +3529,7 @@ mod tests {
     #[test]
     fn lights_serialize_pick_and_export_to_spec() {
         let action: Action = serde_json::from_value(json!({"type":"addLight","kind":"Sun"})).unwrap();
-        assert!(matches!(action, Action::AddLight { kind: LightKind::Sun }));
+        assert!(matches!(action, Action::AddLight { kind: LightKind::Sun, .. }));
         let upd: Action =
             serde_json::from_value(json!({"type":"updateLight","id":15,"patch":{"power":20.0,"yaw":15.0}}))
                 .unwrap();
@@ -3451,7 +3539,7 @@ mod tests {
         let back: Selection = serde_json::from_value(sel).unwrap();
         assert_eq!(back, Selection::Light { id: 15 });
 
-        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Point });
+        let p = apply_ok(&default_project(), Action::AddLight { kind: LightKind::Point, x: None, z: None });
         let light = &p.lights[0];
         let ppm = crate::cycles::px_per_mm(p.enclosure.w, p.enclosure.d);
         let u = 0.5 + light.x * ppm / 1024.0;
@@ -3503,17 +3591,17 @@ mod tests {
 
     #[test]
     fn new_items_land_in_matching_default_groups() {
-        let p = apply_ok(&default_project(), Action::AddPart { kind: PartKind::Knob });
+        let p = apply_ok(&default_project(), Action::AddPart { kind: PartKind::Knob, x: None, z: None });
         let part_id = p.parts.last().unwrap().id;
         let parts_group = layers::find_group(&p.layers, 1).unwrap();
         assert_eq!(parts_group.children[0], LayerNode::Part { id: part_id });
 
-        let p = apply_ok(&p, Action::AddLabel);
+        let p = apply_ok(&p, Action::AddLabel { x: None, z: None });
         let label_id = p.labels.last().unwrap().id;
         let labels_group = layers::find_group(&p.layers, 2).unwrap();
         assert_eq!(labels_group.children[0], LayerNode::Label { id: label_id });
 
-        let p = apply_ok(&p, Action::AddLight { kind: LightKind::Spot });
+        let p = apply_ok(&p, Action::AddLight { kind: LightKind::Spot, x: None, z: None });
         let light_id = p.lights.last().unwrap().id;
         let lights_group = layers::find_group(&p.layers, 3).unwrap();
         assert_eq!(lights_group.children[0], LayerNode::Light { id: light_id });
@@ -3931,7 +4019,7 @@ mod tests {
     #[test]
     fn slider_part_sinks_in_groove_and_uses_integral_cap() {
         let p = default_project();
-        let mut next = apply_ok(&p, Action::AddPart { kind: PartKind::Slider });
+        let mut next = apply_ok(&p, Action::AddPart { kind: PartKind::Slider, x: None, z: None });
         next.parts.retain(|x| x.kind == PartKind::Slider);
         assert_eq!(next.parts.len(), 1);
         let part = &next.parts[0];

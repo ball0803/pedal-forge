@@ -1,6 +1,12 @@
 import { clamp } from "./format";
 import { applyLabelTextTransform } from "./labelStyle";
-import { rotateTopLocal } from "./partTransform";
+import {
+  normalizePartRotation,
+  partSelectionTopCorners,
+  rotateTopLocal,
+  snapPartRotation,
+  type Vec2,
+} from "./partTransform";
 import type {
   AssetMeta,
   CameraMeta,
@@ -8,6 +14,7 @@ import type {
   Label,
   LabelMeta,
   LabelPatch,
+  Part,
   TextAlign,
 } from "./types";
 
@@ -186,6 +193,142 @@ export function labelResizePatch(
   return {
     size: clamp(label.size * safe, LABEL_SIZE_MIN, LABEL_SIZE_MAX),
   };
+}
+
+/** A label snapshot and its top-view anchor at the start of a group transform. */
+export interface LabelTransformMember {
+  id: number;
+  label: Label;
+  center: Vec2;
+}
+
+/** One label patch produced by a group transform. */
+export interface LabelTransformPatch {
+  id: number;
+  patch: LabelPatch;
+}
+
+/** Top-view anchor of a label in millimetres. */
+export function labelTopCenter(label: Pick<Label, "x" | "z">): Vec2 {
+  return { x: label.x, z: label.z };
+}
+
+/** Centre of the combined top-view bounds of parts and labels. */
+export function selectionGroupTopCenterWithLabels(
+  parts: readonly Part[],
+  labels: readonly Label[],
+  enclosure: Pick<Enclosure, "w">,
+): Vec2 {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const part of parts) {
+    for (const corner of partSelectionTopCorners(part, enclosure)) {
+      minX = Math.min(minX, corner.x);
+      maxX = Math.max(maxX, corner.x);
+      minZ = Math.min(minZ, corner.z);
+      maxZ = Math.max(maxZ, corner.z);
+    }
+  }
+  for (const label of labels) {
+    for (const corner of labelSelectionTopCorners(label, label.x, label.z)) {
+      minX = Math.min(minX, corner.x);
+      maxX = Math.max(maxX, corner.x);
+      minZ = Math.min(minZ, corner.z);
+      maxZ = Math.max(maxZ, corner.z);
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minZ)) {
+    return { x: 0, z: 0 };
+  }
+  return { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 };
+}
+
+/** Shared rotation delta for a group, snapped from one reference rotation. */
+export function groupRotationDelta(
+  referenceRotation: number,
+  deltaDeg: number,
+  snap: boolean,
+): number {
+  return snap
+    ? normalizePartRotation(
+        snapPartRotation(referenceRotation + deltaDeg, true) - referenceRotation,
+      )
+    : normalizePartRotation(deltaDeg);
+}
+
+/** Uniformly scales every label around the group centre. */
+export function resizeLabelsAround(
+  members: readonly LabelTransformMember[],
+  center: Vec2,
+  factor: number,
+): LabelTransformPatch[] {
+  const safe = Number.isFinite(factor) ? Math.max(0.05, factor) : 1;
+  return members.map((member) => {
+    const newCenter = {
+      x: center.x + (member.center.x - center.x) * safe,
+      z: center.z + (member.center.z - center.z) * safe,
+    };
+    const patch: LabelPatch = { ...labelResizePatch(member.label, safe) };
+    if (Math.abs(newCenter.x - member.label.x) > 1e-4) {
+      patch.x = newCenter.x;
+    }
+    if (Math.abs(newCenter.z - member.label.z) > 1e-4) {
+      patch.z = newCenter.z;
+    }
+    return { id: member.id, patch };
+  });
+}
+
+/** Rotates every label by one shared delta around the group centre. */
+export function rotateLabelsAround(
+  members: readonly LabelTransformMember[],
+  center: Vec2,
+  appliedDelta: number,
+): LabelTransformPatch[] {
+  return members.map((member) => {
+    const rotation = normalizePartRotation(
+      (member.label.rotation ?? 0) + appliedDelta,
+    );
+    const offset = rotateTopLocal(
+      member.center.x - center.x,
+      member.center.z - center.z,
+      appliedDelta,
+    );
+    const newCenter = { x: center.x + offset.x, z: center.z + offset.z };
+    const patch: LabelPatch = { rotation };
+    if (Math.abs(newCenter.x - member.label.x) > 1e-4) {
+      patch.x = newCenter.x;
+    }
+    if (Math.abs(newCenter.z - member.label.z) > 1e-4) {
+      patch.z = newCenter.z;
+    }
+    return { id: member.id, patch };
+  });
+}
+
+/** True when a label patch would actually change the label. */
+export function labelPatchChanges(
+  label: Pick<Label, "x" | "z" | "size" | "rotation">,
+  patch: LabelPatch,
+): boolean {
+  if (patch.x !== undefined && Math.abs(patch.x - label.x) > 1e-4) {
+    return true;
+  }
+  if (patch.z !== undefined && Math.abs(patch.z - label.z) > 1e-4) {
+    return true;
+  }
+  if (patch.size !== undefined && Math.abs(patch.size - label.size) > 1e-4) {
+    return true;
+  }
+  if (
+    patch.rotation !== undefined &&
+    Math.abs(patch.rotation - (label.rotation ?? 0)) > 1e-4
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Intersects the camera ray through a normalized preview point with a horizontal plane. */

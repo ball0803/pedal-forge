@@ -71,7 +71,7 @@ fn demo_project(args: &[String]) -> Project {
             }
             if let Ok(next) = apply(
                 &project,
-                &Action::AddAsset { path: path.to_string_lossy().into_owned() },
+                &Action::AddAsset { path: path.to_string_lossy().into_owned(), x: None, z: None },
             ) {
                 project = next;
                 let new_id = project.parts.iter().filter(|p| p.kind == pedal_forge_lib::model::PartKind::Asset).map(|p| p.id).max().unwrap_or(0);

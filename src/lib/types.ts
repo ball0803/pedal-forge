@@ -505,8 +505,8 @@ export type Action =
   | { type: "setBackgroundImage"; art: EnclosureArt }
   | { type: "updateBackgroundImage"; patch: EnclosureArtPatch }
   | { type: "clearBackgroundImage" }
-  | { type: "addPart"; kind: PartKind }
-  | { type: "addLabel" }
+  | { type: "addPart"; kind: PartKind; x?: number; z?: number }
+  | { type: "addLabel"; x?: number; z?: number }
   | { type: "duplicatePart"; id: number }
   | { type: "deletePart"; id: number }
   | { type: "movePart"; id: number; x: number; z: number }
@@ -516,14 +516,14 @@ export type Action =
   | { type: "setComponent"; id: number; component: string }
   | { type: "resetPartSize"; id: number }
   | { type: "resetAllSizes" }
-  | { type: "addAsset"; path: string }
+  | { type: "addAsset"; path: string; x?: number; z?: number }
   | { type: "replaceAsset"; id: number; path: string }
-  | { type: "addSymbol"; id: string }
+  | { type: "addSymbol"; id: string; x?: number; z?: number }
   | { type: "deleteLabel"; id: number }
   | { type: "updateLabel"; id: number; patch: LabelPatch }
   | { type: "setLabelGradient"; id: number; gradient: Gradient | null }
   | { type: "setLabelFont"; id: number; file: string | null; name: string | null }
-  | { type: "addLight"; kind: LightKind }
+  | { type: "addLight"; kind: LightKind; x?: number; z?: number }
   | { type: "duplicateLight"; id: number }
   | { type: "deleteLight"; id: number }
   | { type: "updateLight"; id: number; patch: LightPatch }

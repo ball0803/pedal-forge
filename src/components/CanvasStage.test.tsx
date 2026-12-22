@@ -173,6 +173,14 @@ beforeEach(() => {
           }),
         };
       }
+      if (action.type === "updateLabel") {
+        return {
+          ...project,
+          labels: project.labels.map((label) =>
+            label.id === action.id ? { ...label, ...action.patch } : label,
+          ),
+        };
+      }
       return project;
     });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
@@ -428,6 +436,233 @@ describe("CanvasStage 3D preview pointer controls", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-part-selection-id="2"]')).not.toBeNull(),
     );
+  });
+
+  it("draws one group rectangle for a mixed part and label selection in the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.labels = [
+      {
+        id: 1,
+        text: "GAIN",
+        x: 0,
+        z: -20,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    useAppStore.setState({
+      project,
+      selection: {
+        kind: "layers",
+        refs: [
+          { kind: "part", id: 1 },
+          { kind: "label", id: 1 },
+        ],
+      },
+    });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+
+    const group = view.container.querySelector('[data-group-selection="true"]');
+    expect(group).not.toBeNull();
+    expect(group?.getAttribute("data-group-parts")).toBe("1,1");
+    expect(group?.getAttribute("data-group-kinds")).toBe("part,label");
+    expect(view.container.querySelectorAll("polygon.part-selection-line")).toHaveLength(1);
+    expect(view.container.querySelectorAll("[data-resize-group]")).toHaveLength(4);
+  });
+
+  it("moves a mixed part and label selection together from the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.labels = [
+      {
+        id: 1,
+        text: "GAIN",
+        x: 0,
+        z: -20,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    useAppStore.setState({
+      project,
+      selection: {
+        kind: "layers",
+        refs: [
+          { kind: "part", id: 1 },
+          { kind: "label", id: 1 },
+        ],
+      },
+    });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+    const startX = 400;
+    const startY = 300;
+    const endX = startX + (10 / LOGICAL_WIDTH) * rect.width;
+    const endY = startY + (5 / LOGICAL_HEIGHT) * rect.height;
+    fireEvent.pointerDown(frame, {
+      pointerId: 1,
+      button: 0,
+      clientX: startX,
+      clientY: startY,
+    });
+    fireEvent.pointerMove(frame, {
+      pointerId: 1,
+      altKey: true,
+      clientX: endX,
+      clientY: endY,
+    });
+    fireEvent.pointerUp(frame, {
+      pointerId: 1,
+      altKey: true,
+      clientX: endX,
+      clientY: endY,
+    });
+
+    await waitFor(() => {
+      const state = useAppStore.getState().project!;
+      expect(state.parts.find((part) => part.id === 1)?.x).toBeCloseTo(10, 1);
+      expect(state.parts.find((part) => part.id === 1)?.z).toBeCloseTo(5, 1);
+      expect(state.labels.find((label) => label.id === 1)?.x).toBeCloseTo(10, 1);
+      expect(state.labels.find((label) => label.id === 1)?.z).toBeCloseTo(-15, 1);
+    });
+    expect(useAppStore.getState().selection).toEqual({
+      kind: "layers",
+      refs: [
+        { kind: "part", id: 1 },
+        { kind: "label", id: 1 },
+      ],
+    });
+  });
+
+  it("resizes a mixed part and label selection together in the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.labels = [
+      {
+        id: 1,
+        text: "GAIN",
+        x: 0,
+        z: -20,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    useAppStore.setState({
+      project,
+      selection: {
+        kind: "layers",
+        refs: [
+          { kind: "part", id: 1 },
+          { kind: "label", id: 1 },
+        ],
+      },
+    });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+    const handleAt = (
+      index: number,
+    ): { element: SVGGElement; x: number; y: number } => {
+      const handle = view.container.querySelector(
+        `[data-resize-group="true"][data-resize-handle="${index}"]`,
+      ) as SVGGElement;
+      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
+        handle.getAttribute("transform") ?? "",
+      );
+      expect(match).not.toBeNull();
+      return {
+        element: handle,
+        x: (Number(match?.[1]) / LOGICAL_WIDTH) * rect.width,
+        y: (Number(match?.[2]) / LOGICAL_HEIGHT) * rect.height,
+      };
+    };
+    const corner = handleAt(2);
+    const opposite = handleAt(0);
+    const center = { x: (corner.x + opposite.x) * 0.5, y: (corner.y + opposite.y) * 0.5 };
+    const target = {
+      x: center.x + (corner.x - center.x) * 1.5,
+      y: center.y + (corner.y - center.y) * 1.5,
+    };
+    fireEvent.pointerDown(corner.element, {
+      pointerId: 1,
+      button: 0,
+      clientX: corner.x,
+      clientY: corner.y,
+    });
+    fireEvent.pointerMove(frame, {
+      pointerId: 1,
+      clientX: target.x,
+      clientY: target.y,
+    });
+    fireEvent.pointerUp(frame, {
+      pointerId: 1,
+      clientX: target.x,
+      clientY: target.y,
+    });
+
+    await waitFor(() => {
+      const state = useAppStore.getState().project!;
+      expect(state.parts.find((part) => part.id === 1)!.size).toBeGreaterThan(18);
+      expect(state.labels.find((label) => label.id === 1)!.size).toBeGreaterThan(2.4);
+    });
+    expect(useAppStore.getState().selection).toEqual({
+      kind: "layers",
+      refs: [
+        { kind: "part", id: 1 },
+        { kind: "label", id: 1 },
+      ],
+    });
+  });
+
+  it("expands a selected layer group into all of its parts in the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          group_type: "organize",
+          id: 10,
+          name: "Hardware",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+        },
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "group", id: 10 } });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+
+    const group = view.container.querySelector('[data-group-selection="true"]');
+    expect(group).not.toBeNull();
+    expect(group?.getAttribute("data-group-parts")).toBe("1,2");
+    expect(group?.getAttribute("data-group-kinds")).toBe("part,part");
+    expect(view.container.querySelectorAll("polygon.part-selection-line")).toHaveLength(1);
+    expect(view.container.querySelectorAll("[data-resize-group]")).toHaveLength(4);
   });
 
   it("selects a whole part group when clicking one of its parts in the 3D preview", async () => {

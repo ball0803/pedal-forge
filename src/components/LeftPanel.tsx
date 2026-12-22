@@ -1,41 +1,8 @@
 import { memo } from "react";
 import { useAppStore } from "@/state/store";
 import { ADD_PART_TILES, ADD_PART_TITLE, type AddPartTile } from "@/lib/labels";
-import {
-  IconAsset,
-  IconFootswitch,
-  IconJack,
-  IconKnob,
-  IconLabel,
-  IconLed,
-  IconLight,
-  IconSlider,
-  IconToggle,
-} from "./icons";
+import { AddPartIcon } from "./AddPartIcon";
 import { LayersPanel } from "./LayersPanel";
-
-function AddTileIcon({ tile }: { tile: AddPartTile }) {
-  switch (tile.key) {
-    case "Label":
-      return <IconLabel size={22} />;
-    case "Knob":
-      return <IconKnob size={22} />;
-    case "Toggle":
-      return <IconToggle size={22} />;
-    case "Led":
-      return <IconLed size={22} />;
-    case "Footswitch":
-      return <IconFootswitch size={22} />;
-    case "Slider":
-      return <IconSlider size={22} />;
-    case "Jack":
-      return <IconJack size={22} />;
-    case "Asset":
-      return <IconAsset size={22} />;
-    case "Light":
-      return <IconLight size={22} />;
-  }
-}
 
 const AddPartCard = memo(function AddPartCard() {
   const onTile = (tile: AddPartTile): void => {
@@ -67,7 +34,7 @@ const AddPartCard = memo(function AddPartCard() {
             onClick={() => onTile(tile)}
           >
             <span className="addpart-icon">
-              <AddTileIcon tile={tile} />
+              <AddPartIcon tile={tile} />
             </span>
             <span className="addpart-label">{tile.label}</span>
           </button>

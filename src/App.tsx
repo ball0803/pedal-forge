@@ -15,6 +15,7 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { AboutDialog } from "@/components/AboutDialog";
 import { AssetPickerDialog } from "@/components/AssetPickerDialog";
+import { QuickAddMenu } from "@/components/QuickAddMenu";
 import { Button } from "@/components/ui";
 import { IconSpinner, IconWarning, LogoMark } from "@/components/icons";
 
@@ -112,6 +113,7 @@ export function App() {
       {dialog === "shortcuts" && <ShortcutsDialog />}
       {dialog === "about" && <AboutDialog />}
       {dialog === "assetPicker" && <AssetPickerDialog />}
+      <QuickAddMenu />
     </div>
   );
 }

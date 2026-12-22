@@ -50,7 +50,12 @@ export function AssetPickerDialog() {
     }
     setBusy(true);
     try {
-      await dispatch({ type: "addSymbol", id: sym.id });
+      const placement = useAppStore.getState().pendingPlacement;
+      await dispatch({
+        type: "addSymbol",
+        id: sym.id,
+        ...(placement ? { x: placement.x, z: placement.z } : {}),
+      });
       selectLastAsset();
       closeDialog();
     } catch (e: unknown) {
@@ -70,7 +75,12 @@ export function AssetPickerDialog() {
         setBusy(false);
         return;
       }
-      await dispatch({ type: "addAsset", path });
+      const placement = useAppStore.getState().pendingPlacement;
+      await dispatch({
+        type: "addAsset",
+        path,
+        ...(placement ? { x: placement.x, z: placement.z } : {}),
+      });
       selectLastAsset();
       closeDialog();
     } catch (e: unknown) {

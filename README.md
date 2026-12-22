@@ -89,7 +89,10 @@ desktop-only and say so in the interface.
 
 Keyboard: arrows nudge the selection (Shift = 2 mm), `Delete` removes, `Esc`
 deselects, `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo, `Ctrl+D` duplicates a part,
-`2` / `3` / `V` switch/cycle view (`3` = Fast · Edit), `G` toggles the grid ruler, `S` toggles
+`Ctrl+A` opens an icon-only add-part popup at the pointer and places the
+picked part at that top-face point, `Tab` switches between Fast · Edit and
+3D Preview (`2` / `3` / `V` also switch views, `3` = Fast · Edit), `Ctrl+R`
+resets the 3D view, `G` toggles the grid ruler, `S` toggles
 smart snapping, `0` fits, `Ctrl+=` / `Ctrl+-` zoom, `Ctrl+N` /
 `Ctrl+O` / `Ctrl+S` / `Ctrl+E` file actions, `Ctrl+/` shows shortcuts. While
 dragging a part, Shift locks to the horizontal/vertical axis and Alt bypasses
