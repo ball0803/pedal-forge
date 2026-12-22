@@ -281,4 +281,303 @@ describe("InspectorPanel background controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(dispatch).toHaveBeenLastCalledWith({ type: "clearBackgroundImage" });
   });
+
+  it("shows the lock banner for a locked background and unlocks it", () => {
+    useAppStore.setState({
+      project: makeProject({
+        ...DEFAULT_BACKGROUND,
+        locked: true,
+      }),
+    });
+    render(<InspectorPanel />);
+    expect(screen.getByText("Layer locked")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "setBackground",
+      patch: { locked: false },
+    });
+  });
+});
+
+describe("InspectorPanel gradient controls", () => {
+  const dispatch = vi.fn<AppState["dispatch"]>();
+
+  const makeBaseProject = (): Project => {
+    const project = makeProject();
+    project.parts = [
+      {
+        id: 1,
+        kind: "Knob",
+        name: "Drive",
+        x: 0,
+        z: 0,
+        size: 18,
+        style: 0,
+        finish: "Brass",
+        color: [0.1, 0.1, 0.1],
+        aux_color: [0.9, 0.9, 0.9],
+        on: false,
+        side: 0,
+        value: 0.5,
+        component: "",
+        embed: 0,
+        scale: 1,
+        pointer_scale: 1,
+        cap_top_color: true,
+        color_metallic: 0,
+        color_roughness: 0.36,
+        aux_metallic: 0,
+        aux_roughness: 0.4,
+        rotation: 0,
+        asset_data: "",
+        asset_aspect: 1,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    project.labels = [
+      {
+        id: 2,
+        text: "GAIN",
+        x: 0,
+        z: -20,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    project.lights = [
+      {
+        id: 3,
+        name: "Key light",
+        kind: "Point",
+        x: 20,
+        y: 80,
+        z: 20,
+        yaw: 0,
+        pitch: 45,
+        color: [1, 0.96, 0.9],
+        power: 50,
+        size: 10,
+        spot_angle: 45,
+        spot_blend: 0.2,
+        enabled: true,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    return project;
+  };
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("dispatches setEnclosureGradient from the enclosure colour picker", () => {
+    useAppStore.setState({
+      ...createInitialData(),
+      project: makeBaseProject(),
+      selection: { kind: "enclosure" },
+      dispatch,
+    });
+    render(<InspectorPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Colour picker" }));
+    const dialog = screen.getByRole("dialog", { name: "Choose colour" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Linear" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "setEnclosureGradient",
+        gradient: expect.objectContaining({ kind: "linear", angle: 180 }),
+      }),
+      { coalesce: "enclosure:gradient" },
+    );
+  });
+
+  it("dispatches setPartGradient for a part colour and aux colour", () => {
+    useAppStore.setState({
+      ...createInitialData(),
+      project: makeBaseProject(),
+      selection: { kind: "part", id: 1 },
+      dispatch,
+    });
+    render(<InspectorPanel />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Body colour picker" }));
+    let dialog = screen.getByRole("dialog", { name: "Choose body colour" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Linear" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "setPartGradient",
+        id: 1,
+        slot: "color",
+        gradient: expect.objectContaining({ kind: "linear" }),
+      }),
+      { coalesce: "part:1:color:gradient" },
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close colour picker" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Pointer colour picker" }));
+    dialog = screen.getByRole("dialog", { name: "Choose pointer colour" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Radial" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "setPartGradient",
+        id: 1,
+        slot: "aux",
+        gradient: expect.objectContaining({ kind: "radial" }),
+      }),
+      { coalesce: "part:1:aux:gradient" },
+    );
+  });
+
+  it("dispatches setLabelGradient from the label colour picker", () => {
+    useAppStore.setState({
+      ...createInitialData(),
+      project: makeBaseProject(),
+      selection: { kind: "label", id: 2 },
+      dispatch,
+    });
+    render(<InspectorPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Colour picker" }));
+    const dialog = screen.getByRole("dialog", { name: "Choose colour" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Linear" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "setLabelGradient",
+        id: 2,
+        gradient: expect.objectContaining({ kind: "linear" }),
+      }),
+      { coalesce: "label:2:gradient" },
+    );
+  });
+
+  it("does not offer gradient modes for the scene light colour", () => {
+    useAppStore.setState({
+      ...createInitialData(),
+      project: makeBaseProject(),
+      selection: { kind: "light", id: 3 },
+      dispatch,
+    });
+    render(<InspectorPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Colour picker" }));
+    const dialog = screen.getByRole("dialog", { name: "Choose colour" });
+    expect(within(dialog).queryByRole("button", { name: "Solid" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Linear" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Radial" })).toBeNull();
+  });
+});
+
+describe("InspectorPanel group inspector", () => {
+  const dispatch = vi.fn<AppState["dispatch"]>();
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValue(undefined);
+    const project = makeProject();
+    project.parts = [
+      {
+        id: 1,
+        kind: "Knob",
+        name: "Drive",
+        x: 0,
+        z: 0,
+        size: 18,
+        style: 0,
+        finish: "Brass",
+        color: [0.1, 0.1, 0.1],
+        aux_color: [0.9, 0.9, 0.9],
+        on: false,
+        side: 0,
+        value: 0.5,
+        component: "",
+        embed: 0,
+        scale: 1,
+        pointer_scale: 1,
+        cap_top_color: true,
+        color_metallic: 0,
+        color_roughness: 0.36,
+        aux_metallic: 0,
+        aux_roughness: 0.4,
+        rotation: 0,
+        asset_data: "",
+        asset_aspect: 1,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          id: 7,
+          name: "Controls",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [{ kind: "part", id: 1 }],
+        },
+      },
+    ];
+    useAppStore.setState({
+      ...createInitialData(),
+      project,
+      selection: { kind: "group", id: 7 },
+      dispatch,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("shows group name, visibility, lock, colour and delete controls", () => {
+    render(<InspectorPanel />);
+    expect(screen.getByText("Group · 1 layer")).toBeTruthy();
+    const name = screen.getByLabelText("Group name") as HTMLInputElement;
+    expect(name.value).toBe("Controls");
+    fireEvent.change(name, { target: { value: "Knobs" } });
+    fireEvent.blur(name);
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLayerGroup", id: 7, patch: { name: "Knobs" } },
+      { coalesce: "group:7:name" },
+    );
+
+    fireEvent.click(screen.getByRole("switch", { name: "Visible" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLayerGroup", id: 7, patch: { visible: false } },
+      undefined,
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "Locked" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLayerGroup", id: 7, patch: { locked: true } },
+      undefined,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Teal" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLayerGroup", id: 7, patch: { color_tag: 5 } },
+      undefined,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete group and contents" }));
+    expect(dispatch).toHaveBeenLastCalledWith({ type: "deleteLayerGroup", id: 7 });
+  });
 });

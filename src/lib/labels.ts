@@ -203,6 +203,16 @@ export const INSPECTOR_PART_HINT =
 export const INSPECTOR_MULTI_TITLE = "Multiple parts";
 export const INSPECTOR_MULTI_HINT =
   "Box selection is active. Arrows nudge every selected part, Del removes them, Esc deselects.";
+export const INSPECTOR_GROUP_TITLE = "Group";
+export const INSPECTOR_GROUP_NAME = "Group name";
+export const INSPECTOR_GROUP_VISIBLE = "Visible";
+export const INSPECTOR_GROUP_LOCKED = "Locked";
+export const INSPECTOR_GROUP_CONTENTS = "Contents";
+export const INSPECTOR_GROUP_CONTENTS_HINT =
+  "Deleting a group removes the folder and everything inside it.";
+export const INSPECTOR_LAYERS_TITLE = "Multiple layers";
+export const INSPECTOR_LAYERS_HINT =
+  "Shift-click to select a range, Ctrl-click to toggle layers. Del removes the selected layers; deleting a folder removes its contents.";
 export const INSPECTOR_PRESET_CUSTOM = "Custom";
 export const INSPECTOR_EXPORT_LABEL = "Exports";
 export const INSPECTOR_EXPORT_DESKTOP_ONLY =
@@ -308,6 +318,9 @@ export function statusHintsFor(selection: Selection, viewMode: ViewMode): string
     selection.kind === "light"
   ) {
     return "(Del) remove | (Arrows) nudge | (Esc) deselect | (V) view";
+  }
+  if (selection.kind === "group" || selection.kind === "layers") {
+    return "(Del) remove | (Esc) deselect | (V) view";
   }
   switch (viewMode) {
     case "fast":

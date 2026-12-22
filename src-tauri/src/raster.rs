@@ -10,10 +10,26 @@ use std::sync::Arc;
 use crate::art::{self, DecodedArt};
 use crate::components::{self, CompRole};
 use crate::model::{
-    srgb_to_linear, ArtFit, BackgroundGradient, EnclosureMaterial, Finish, GradientKind,
-    GradientStop, LightKind, Part, PartKind, Project,
+    srgb_to_linear, ArtFit, EnclosureMaterial, Finish, Gradient, GradientKind, GradientStop,
+    LightKind, Part, PartKind, Project,
 };
 use crate::cycles::px_per_mm;
+
+/// Panel-plane rectangle (millimetres) a gradient is mapped across.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientFrame {
+    pub cx: f32,
+    pub cz: f32,
+    pub hx: f32,
+    pub hz: f32,
+}
+
+/// Reference from a material to a prepared gradient plus its object frame.
+#[derive(Clone, Copy)]
+pub struct MatGradient {
+    pub index: u16,
+    pub frame: GradientFrame,
+}
 
 #[derive(Clone, Copy)]
 pub struct Mat {
@@ -21,6 +37,7 @@ pub struct Mat {
     pub metallic: f32,
     pub rough: f32,
     pub emissive: Option<([f32; 3], f32)>,
+    pub gradient: Option<MatGradient>,
 }
 
 #[derive(Clone, Copy)]
@@ -131,7 +148,7 @@ pub struct PreparedGradient {
 }
 
 impl PreparedGradient {
-    fn from_model(g: &BackgroundGradient) -> Option<Self> {
+    fn from_model(g: &Gradient) -> Option<Self> {
         let mut stops: Vec<GradientStop> = g
             .stops
             .iter()
@@ -155,6 +172,37 @@ impl PreparedGradient {
             angle: if g.angle.is_finite() { g.angle } else { 180.0 },
             stops,
         })
+    }
+
+    /// Copies the gradient with each sRGB stop colour passed through `map`.
+    fn mapped(&self, map: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
+        PreparedGradient {
+            kind: self.kind,
+            angle: self.angle,
+            stops: self
+                .stops
+                .iter()
+                .map(|s| GradientStop {
+                    position: s.position,
+                    color: map(s.color),
+                })
+                .collect(),
+        }
+    }
+
+    /// Samples the gradient in panel space (x right, z down) across `frame`.
+    fn sample_object(&self, frame: &GradientFrame, pos: [f32; 3]) -> [f32; 3] {
+        let u = if frame.hx > 1e-6 {
+            0.5 + (pos[0] - frame.cx) / (2.0 * frame.hx)
+        } else {
+            0.5
+        };
+        let v = if frame.hz > 1e-6 {
+            0.5 + (pos[2] - frame.cz) / (2.0 * frame.hz)
+        } else {
+            0.5
+        };
+        self.sample(u, v)
     }
 
     /// Samples the gradient at normalized frame coordinates (u right, v down).
@@ -210,6 +258,7 @@ pub struct Backdrop {
     pub image_rotation: u16,
     pub floor: bool,
     pub shadow: f32,
+    pub visible: bool,
     pub enc_w: f32,
     pub enc_d: f32,
     pub enc_h: f32,
@@ -219,6 +268,7 @@ pub struct Backdrop {
 pub struct Scene {
     pub tris: Vec<Tri>,
     pub mats: Vec<Mat>,
+    pub gradients: Vec<PreparedGradient>,
     pub art: Option<ArtLayer>,
     pub lights: Vec<PreviewLight>,
     pub backdrop: Backdrop,
@@ -229,6 +279,7 @@ impl Scene {
         Scene {
             tris: Vec::with_capacity(32_000),
             mats: Vec::new(),
+            gradients: Vec::new(),
             art: None,
             lights: Vec::new(),
             backdrop,
@@ -238,6 +289,46 @@ impl Scene {
     fn mat(&mut self, m: Mat) -> u16 {
         self.mats.push(m);
         (self.mats.len() - 1) as u16
+    }
+
+    fn push_gradient(&mut self, gradient: &Gradient, frame: GradientFrame) -> Option<MatGradient> {
+        let prepared = PreparedGradient::from_model(gradient)?;
+        self.gradients.push(prepared);
+        Some(MatGradient {
+            index: (self.gradients.len() - 1) as u16,
+            frame,
+        })
+    }
+
+    /// Stores a material with an optional gradient paint sampled across `frame`.
+    fn mat_painted(
+        &mut self,
+        mut m: Mat,
+        gradient: Option<(&Gradient, GradientFrame)>,
+    ) -> u16 {
+        if let Some((g, frame)) = gradient {
+            m.gradient = self.push_gradient(g, frame);
+        }
+        self.mat(m)
+    }
+
+    /// Like `mat_painted`, but maps every gradient stop through `map` first.
+    fn mat_painted_mapped(
+        &mut self,
+        mut m: Mat,
+        gradient: Option<(&Gradient, GradientFrame)>,
+        map: impl Fn([f32; 3]) -> [f32; 3],
+    ) -> u16 {
+        if let Some((g, frame)) = gradient {
+            if let Some(prepared) = PreparedGradient::from_model(g) {
+                self.gradients.push(prepared.mapped(map));
+                m.gradient = Some(MatGradient {
+                    index: (self.gradients.len() - 1) as u16,
+                    frame,
+                });
+            }
+        }
+        self.mat(m)
     }
 
     fn tri_flat(&mut self, a: [f32; 3], b: [f32; 3], c: [f32; 3], mat: u16) {
@@ -744,18 +835,21 @@ fn hardware_mat(scene: &mut Scene, finish: Finish) -> u16 {
             metallic: 1.0,
             rough: 0.22,
             emissive: None,
+            gradient: None,
         },
         Finish::Nickel => Mat {
             base: srgb_to_linear([0.86, 0.87, 0.88]),
             metallic: 1.0,
             rough: 0.12,
             emissive: None,
+            gradient: None,
         },
         Finish::BlackOxide => Mat {
             base: srgb_to_linear([0.09, 0.09, 0.10]),
             metallic: 0.9,
             rough: 0.36,
             emissive: None,
+            gradient: None,
         },
     };
     scene.mat(m)
@@ -764,39 +858,114 @@ fn hardware_mat(scene: &mut Scene, finish: Finish) -> u16 {
 fn enc_material(material: EnclosureMaterial, color: [f32; 3]) -> Mat {
     let base = srgb_to_linear(color);
     match material {
-        EnclosureMaterial::Powder => Mat { base, metallic: 0.08, rough: 0.48, emissive: None },
+        EnclosureMaterial::Powder => Mat {
+            base,
+            metallic: 0.08,
+            rough: 0.48,
+            emissive: None,
+            gradient: None,
+        },
         EnclosureMaterial::Brushed => Mat {
             base: srgb_to_linear([0.66, 0.67, 0.69]),
             metallic: 1.0,
             rough: 0.3,
             emissive: None,
+            gradient: None,
         },
         EnclosureMaterial::DarkSteel => Mat {
             base: srgb_to_linear([0.28, 0.28, 0.29]),
             metallic: 1.0,
             rough: 0.45,
             emissive: None,
+            gradient: None,
         },
-        EnclosureMaterial::Cream => Mat { base, metallic: 0.0, rough: 0.42, emissive: None },
-        EnclosureMaterial::Gloss => Mat { base, metallic: 0.0, rough: 0.16, emissive: None },
-        EnclosureMaterial::Rubber => Mat { base, metallic: 0.0, rough: 0.85, emissive: None },
+        EnclosureMaterial::Cream => Mat {
+            base,
+            metallic: 0.0,
+            rough: 0.42,
+            emissive: None,
+            gradient: None,
+        },
+        EnclosureMaterial::Gloss => Mat {
+            base,
+            metallic: 0.0,
+            rough: 0.16,
+            emissive: None,
+            gradient: None,
+        },
+        EnclosureMaterial::Rubber => Mat {
+            base,
+            metallic: 0.0,
+            rough: 0.85,
+            emissive: None,
+            gradient: None,
+        },
     }
 }
 
 // ----------------------------------------------------------------------------- geometry build
 
+/// Panel-plane frame a part's gradients span; mirrors `partHalfExtents` in TS.
+pub(crate) fn part_gradient_frame(p: &Part) -> GradientFrame {
+    let s = components::part_scale(p);
+    let (hx, hz) = match p.kind {
+        PartKind::Knob => {
+            let r = components::part_size(p) * 0.5;
+            (r, r)
+        }
+        PartKind::Toggle => {
+            let r = 8.0 * s;
+            (r, r)
+        }
+        PartKind::Led => {
+            let r = if !p.component.is_empty() && components::component_def(&p.component).is_some() {
+                components::part_size(p) * 0.5
+            } else {
+                p.size.max(8.0) * 0.6
+            };
+            (r, r)
+        }
+        PartKind::Footswitch => {
+            let r = 14.0 * s;
+            (r, r)
+        }
+        PartKind::Slider => components::slider_footprint(p).unwrap_or((8.0, 36.0)),
+        _ => {
+            let r = (components::part_size(p) * 0.5).max(1.0);
+            (r, r)
+        }
+    };
+    GradientFrame {
+        cx: p.x,
+        cz: p.z,
+        hx: hx.max(0.05),
+        hz: hz.max(0.05),
+    }
+}
+
 fn build_enclosure(scene: &mut Scene, project: &Project) {
     let enc = &project.enclosure;
     let (w, d, h, corner) = (enc.w, enc.d, enc.h, enc.corner);
     let base = enc_material(enc.material, enc.color);
-    let base_mat = scene.mat(base);
+    let grad_frame = GradientFrame {
+        cx: 0.0,
+        cz: 0.0,
+        hx: (w * 0.5).max(0.05),
+        hz: (d * 0.5).max(0.05),
+    };
+    let grad = if enc.material.uses_color() {
+        enc.gradient.as_ref().map(|g| (g, grad_frame))
+    } else {
+        None
+    };
+    let base_mat = scene.mat_painted(base, grad);
     let (top_mat, side_mat, uv_face) = match enc
         .art
         .as_ref()
         .and_then(|art_cfg| art::load(&art_cfg.file).map(|tex| (art_cfg.clone(), tex)))
     {
         Some((art_cfg, tex)) => {
-            let art_mat = scene.mat(base);
+            let art_mat = scene.mat_painted(base, grad);
             scene.art = Some(ArtLayer {
                 mat: art_mat,
                 tex,
@@ -818,18 +987,21 @@ fn build_enclosure(scene: &mut Scene, project: &Project) {
         metallic: 0.0,
         rough: 0.8,
         emissive: None,
+        gradient: None,
     });
     let screw_mat = scene.mat(Mat {
         base: srgb_to_linear([0.55, 0.55, 0.56]),
         metallic: 1.0,
         rough: 0.28,
         emissive: None,
+        gradient: None,
     });
     let socket_mat = scene.mat(Mat {
         base: srgb_to_linear([0.02, 0.02, 0.022]),
         metallic: 0.3,
         rough: 0.6,
         emissive: None,
+        gradient: None,
     });
     let seam_y = h * 0.70;
     let gap = 0.9;
@@ -900,7 +1072,9 @@ fn build_enclosure(scene: &mut Scene, project: &Project) {
     if !grooves.is_empty() {
         let mut gm = enc_material(enc.material, enc.color);
         gm.base = [gm.base[0] * 0.16, gm.base[1] * 0.16, gm.base[2] * 0.16];
-        let groove_mat = scene.mat(gm);
+        let groove_mat = scene.mat_painted_mapped(gm, grad, |c| {
+            [c[0] * 0.16, c[1] * 0.16, c[2] * 0.16]
+        });
         for g in &grooves {
             let floor = h - g.depth;
             // floor (normal +Y)
@@ -974,24 +1148,46 @@ fn build_knob(scene: &mut Scene, p: &Part, top: f32) {
         (color[1] * 1.18 + 0.05).min(1.0),
         (color[2] * 1.18 + 0.05).min(1.0),
     ];
-    let body_mat = scene.mat(Mat {
-        base: srgb_to_linear(color),
-        metallic: p.color_metallic.clamp(0.0, 1.0),
-        rough: p.color_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    });
-    let cap_mat = scene.mat(Mat {
-        base: srgb_to_linear(cap_col),
-        metallic: p.color_metallic.clamp(0.0, 1.0),
-        rough: p.color_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    });
-    let ptr_mat = scene.mat(Mat {
-        base: srgb_to_linear(p.aux_color),
-        metallic: p.aux_metallic.clamp(0.0, 1.0),
-        rough: p.aux_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    });
+    let gframe = part_gradient_frame(p);
+    let cg = p.color_gradient.as_ref().map(|g| (g, gframe));
+    let ag = p.aux_gradient.as_ref().map(|g| (g, gframe));
+    let body_mat = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(color),
+            metallic: p.color_metallic.clamp(0.0, 1.0),
+            rough: p.color_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        cg,
+    );
+    let cap_mat = scene.mat_painted_mapped(
+        Mat {
+            base: srgb_to_linear(cap_col),
+            metallic: p.color_metallic.clamp(0.0, 1.0),
+            rough: p.color_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        cg,
+        |c| {
+            [
+                (c[0] * 1.18 + 0.05).min(1.0),
+                (c[1] * 1.18 + 0.05).min(1.0),
+                (c[2] * 1.18 + 0.05).min(1.0),
+            ]
+        },
+    );
+    let ptr_mat = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.aux_color),
+            metallic: p.aux_metallic.clamp(0.0, 1.0),
+            rough: p.aux_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        ag,
+    );
 
     let theta = (135.0 - 270.0 * p.value.clamp(0.0, 1.0)).to_radians();
     let base = [p.x, top - 0.3, p.z];
@@ -1144,12 +1340,17 @@ fn build_knob(scene: &mut Scene, p: &Part, top: f32) {
 
 fn build_toggle(scene: &mut Scene, p: &Part, top: f32) {
     let hw = hardware_mat(scene, p.finish);
-    let lever_mat = scene.mat(Mat {
-        base: srgb_to_linear(p.color),
-        metallic: p.color_metallic.clamp(0.0, 1.0),
-        rough: p.color_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    });
+    let gframe = part_gradient_frame(p);
+    let lever_mat = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.color),
+            metallic: p.color_metallic.clamp(0.0, 1.0),
+            rough: p.color_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        p.color_gradient.as_ref().map(|g| (g, gframe)),
+    );
     let x = p.x;
     let z = p.z;
     // Circular stepped base matching the built-in blueprint: washer disc, round
@@ -1195,18 +1396,29 @@ fn build_toggle(scene: &mut Scene, p: &Part, top: f32) {
 
 fn build_footswitch(scene: &mut Scene, p: &Part, top: f32) {
     let hw = hardware_mat(scene, p.finish);
-    let ring_mat = scene.mat(Mat {
-        base: srgb_to_linear(p.aux_color),
-        metallic: p.aux_metallic.clamp(0.0, 1.0),
-        rough: p.aux_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    });
-    let cap_mat = scene.mat(Mat {
-        base: srgb_to_linear(p.color),
-        metallic: p.color_metallic.clamp(0.0, 1.0),
-        rough: p.color_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    });
+    let gframe = part_gradient_frame(p);
+    let cg = p.color_gradient.as_ref().map(|g| (g, gframe));
+    let ag = p.aux_gradient.as_ref().map(|g| (g, gframe));
+    let ring_mat = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.aux_color),
+            metallic: p.aux_metallic.clamp(0.0, 1.0),
+            rough: p.aux_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        ag,
+    );
+    let cap_mat = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.color),
+            metallic: p.color_metallic.clamp(0.0, 1.0),
+            rough: p.color_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        cg,
+    );
     let (x, z) = (p.x, p.z);
     let s = components::part_scale(p);
     let y = |v: f32| top + v * s;
@@ -1227,18 +1439,27 @@ fn build_led(scene: &mut Scene, p: &Part, top: f32) {
     let r0 = (p.size * 0.5).max(2.5);
     let s = r0 / 4.0;
     let bezel = hardware_mat(scene, p.finish);
-    let off_mat = scene.mat(Mat {
-        base: srgb_to_linear(p.aux_color),
-        metallic: 0.0,
-        rough: 0.16,
-        emissive: None,
-    });
-    let on_mat = scene.mat(Mat {
-        base: srgb_to_linear(p.color),
-        metallic: 0.0,
-        rough: 0.12,
-        emissive: Some((srgb_to_linear(p.color), 4.0)),
-    });
+    let gframe = part_gradient_frame(p);
+    let off_mat = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.aux_color),
+            metallic: 0.0,
+            rough: 0.16,
+            emissive: None,
+            gradient: None,
+        },
+        p.aux_gradient.as_ref().map(|g| (g, gframe)),
+    );
+    let on_mat = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.color),
+            metallic: 0.0,
+            rough: 0.12,
+            emissive: Some((srgb_to_linear(p.color), 4.0)),
+            gradient: None,
+        },
+        p.color_gradient.as_ref().map(|g| (g, gframe)),
+    );
     let lens_mat = if p.on { on_mat } else { off_mat };
     let (x, z) = (p.x, p.z);
     scene.cyl([x, top, z], 1, 4.3 * s, 1.1 * s, 32, bezel, true);
@@ -1259,6 +1480,7 @@ fn build_jack(scene: &mut Scene, p: &Part, project: &Project) {
         metallic: 0.0,
         rough: 0.7,
         emissive: None,
+        gradient: None,
     });
     // lx = distance outward from the enclosure wall; both sides mirror along X
     let at = |lx: f32| -> [f32; 3] { [x + side * lx, y, z] };
@@ -1271,12 +1493,17 @@ fn build_jack(scene: &mut Scene, p: &Part, project: &Project) {
 }
 
 fn aux_mat(scene: &mut Scene, p: &Part) -> u16 {
-    scene.mat(Mat {
-        base: srgb_to_linear(p.aux_color),
-        metallic: p.aux_metallic.clamp(0.0, 1.0),
-        rough: p.aux_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    })
+    let gframe = part_gradient_frame(p);
+    scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.aux_color),
+            metallic: p.aux_metallic.clamp(0.0, 1.0),
+            rough: p.aux_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        p.aux_gradient.as_ref().map(|g| (g, gframe)),
+    )
 }
 
 fn knob_radius_mm(p: &Part) -> f32 {
@@ -1328,30 +1555,45 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
         return;
     };
     let metal = hardware_mat(scene, p.finish);
-    let body = scene.mat(Mat {
-        base: srgb_to_linear(p.color),
-        metallic: p.color_metallic.clamp(0.0, 1.0),
-        rough: p.color_roughness.clamp(0.0, 1.0),
-        emissive: None,
-    });
+    let gframe = part_gradient_frame(p);
+    let cg = p.color_gradient.as_ref().map(|g| (g, gframe));
+    let ag = p.aux_gradient.as_ref().map(|g| (g, gframe));
+    let body = scene.mat_painted(
+        Mat {
+            base: srgb_to_linear(p.color),
+            metallic: p.color_metallic.clamp(0.0, 1.0),
+            rough: p.color_roughness.clamp(0.0, 1.0),
+            emissive: None,
+            gradient: None,
+        },
+        cg,
+    );
     let accent = if p.kind == PartKind::Led {
         // LED lens: dark off colour until lit, then the LED colour glows.
         let led = srgb_to_linear(p.color);
         let off = srgb_to_linear(p.aux_color);
-        scene.mat(Mat {
-            base: if p.on { led } else { off },
-            metallic: 0.0,
-            rough: 0.16,
-            emissive: if p.on { Some((led, 4.0)) } else { None },
-        })
+        scene.mat_painted(
+            Mat {
+                base: if p.on { led } else { off },
+                metallic: 0.0,
+                rough: 0.16,
+                emissive: if p.on { Some((led, 4.0)) } else { None },
+                gradient: None,
+            },
+            if p.on { cg } else { ag },
+        )
     } else {
         let accent_base = srgb_to_linear(p.aux_color);
-        scene.mat(Mat {
-            base: accent_base,
-            metallic: p.aux_metallic.clamp(0.0, 1.0),
-            rough: p.aux_roughness.clamp(0.0, 1.0),
-            emissive: if p.on { Some((accent_base, 1.2)) } else { None },
-        })
+        scene.mat_painted(
+            Mat {
+                base: accent_base,
+                metallic: p.aux_metallic.clamp(0.0, 1.0),
+                rough: p.aux_roughness.clamp(0.0, 1.0),
+                emissive: if p.on { Some((accent_base, 1.2)) } else { None },
+                gradient: None,
+            },
+            ag,
+        )
     };
     let cap_plain = p.kind == PartKind::Footswitch && !p.cap_top_color;
     // sink the model's panel plane 0.04 mm below the enclosure surface: avoids coplanar
@@ -1558,6 +1800,7 @@ fn build_backdrop(project: &Project) -> Backdrop {
         image_rotation,
         floor: bg.floor,
         shadow: bg.shadow.clamp(0.0, 1.0),
+        visible: bg.visible,
         enc_w: project.enclosure.w,
         enc_d: project.enclosure.d,
         enc_h: project.enclosure.h,
@@ -1865,9 +2108,13 @@ fn shade(
     if dot(n, v) < 0.0 {
         n = scale(n, -1.0);
     }
+    // A paint gradient replaces the flat base colour at this surface point.
+    let gradient_linear = m.gradient.map(|g| {
+        srgb_to_linear(scene.gradients[g.index as usize].sample_object(&g.frame, pos))
+    });
     // Artwork replaces the base colour where its pixels are opaque and softens
     // metallic response so printed ink reads as paint rather than bare metal.
-    let mut base_col = m.base;
+    let mut base_col = gradient_linear.unwrap_or(m.base);
     let mut metallic = m.metallic;
     if let Some(layer) = &scene.art {
         if layer.mat == mat_id {
@@ -1879,7 +2126,8 @@ fn shade(
         }
     }
     if let Some((ec, ei)) = m.emissive {
-        let mut out = [ec[0] * ei, ec[1] * ei, ec[2] * ei];
+        let e = gradient_linear.unwrap_or(ec);
+        let mut out = [e[0] * ei, e[1] * ei, e[2] * ei];
         out[0] += base_col[0] * 0.15;
         out[1] += base_col[1] * 0.15;
         out[2] += base_col[2] * 0.15;
@@ -2209,7 +2457,7 @@ fn shade_floor(scene: &Scene, p: [f32; 3]) -> [f32; 3] {
 /// the floor or lands outside the radial studio pool.
 #[inline]
 fn floor_pixel(scene: &Scene, cam: &PreviewCam, u: f32, v: f32) -> Option<([f32; 3], f32)> {
-    if cam.top || !scene.backdrop.floor {
+    if cam.top || !scene.backdrop.floor || !scene.backdrop.visible {
         return None;
     }
     let max_dim = scene.backdrop.enc_w.max(scene.backdrop.enc_d);
@@ -2354,6 +2602,14 @@ fn raster_rows(
         let y = row_start + r;
         let off = r * w * 4;
         for x in 0..w {
+            let i = off + x * 4;
+            if !scene.backdrop.visible {
+                fb[i] = 0;
+                fb[i + 1] = 0;
+                fb[i + 2] = 0;
+                fb[i + 3] = 0;
+                continue;
+            }
             let mut bg = background_srgb(&scene.backdrop, x, y, w, h);
             if let Some((floor, alpha)) =
                 floor_pixel(scene, cam, (x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf)
@@ -2362,7 +2618,6 @@ fn raster_rows(
                 bg[1] += (floor[1] - bg[1]) * alpha;
                 bg[2] += (floor[2] - bg[2]) * alpha;
             }
-            let i = off + x * 4;
             fb[i] = srgb_to_byte(bg[0]);
             fb[i + 1] = srgb_to_byte(bg[1]);
             fb[i + 2] = srgb_to_byte(bg[2]);
@@ -2790,6 +3045,17 @@ mod tests {
     }
 
     #[test]
+    fn hidden_background_renders_transparent_pixels() {
+        let mut p = default_project();
+        p.background.floor = false;
+        p.background.visible = false;
+        let (px, _) = render(&p, 32, 24, false);
+        assert_eq!(&px[0..4], &[0, 0, 0, 0]);
+        let last = px.len() - 4;
+        assert_eq!(&px[last..last + 4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
     fn default_background_is_a_uniform_solid_colour() {
 
         let def = default_project();
@@ -2901,6 +3167,42 @@ mod tests {
         assert_ne!(center, corner, "radial gradient should differ between centre and corner");
         assert!(center[0] > corner[0]);
         assert!(corner[2] > center[2]);
+    }
+
+    #[test]
+    fn enclosure_and_part_gradients_change_rendered_pixels() {
+        let mut base = default_project();
+        base.background.visible = false;
+        base.labels.clear();
+        base.lights.clear();
+
+        let plain_enc = render_ex_orbit(&base, 96, 72, true, 0.0, 72.0, true).0;
+        let mut graded_enc = base.clone();
+        graded_enc.enclosure.gradient = Some(test_gradient(
+            crate::model::GradientKind::Linear,
+            90.0,
+            vec![([1.0, 0.0, 0.0], 0.0), ([0.0, 0.0, 1.0], 100.0)],
+        ));
+        let graded_enc_px = render_ex_orbit(&graded_enc, 96, 72, true, 0.0, 72.0, true).0;
+        assert_ne!(
+            plain_enc, graded_enc_px,
+            "enclosure gradient should change rendered pixels"
+        );
+
+        let mut part_base = base.clone();
+        part_base.parts.truncate(1);
+        let plain_part = render_ex_orbit(&part_base, 96, 72, true, 0.0, 72.0, true).0;
+        let mut graded_part = part_base.clone();
+        graded_part.parts[0].color_gradient = Some(test_gradient(
+            crate::model::GradientKind::Linear,
+            180.0,
+            vec![([1.0, 0.0, 0.0], 0.0), ([0.0, 1.0, 0.0], 100.0)],
+        ));
+        let graded_part_px = render_ex_orbit(&graded_part, 96, 72, true, 0.0, 72.0, true).0;
+        assert_ne!(
+            plain_part, graded_part_px,
+            "part colour gradient should change rendered pixels"
+        );
     }
 
     #[test]

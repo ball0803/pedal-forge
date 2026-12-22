@@ -105,6 +105,8 @@ function makeProject(parts: Part[] = [makeAsset(3)]): Project {
       image: null,
       floor: true,
       shadow: 0.65,
+      visible: true,
+      locked: false,
     },
     parts,
     labels: [],

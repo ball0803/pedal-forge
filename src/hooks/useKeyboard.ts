@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useAppStore } from "@/state/store";
 import { deleteSelection, runCommand, ZOOM_STEP } from "@/lib/commands";
-import { isSelectionLocked, selectionPartIds } from "@/lib/layers";
+import { isSelectionLocked, selectionPartIds, selectionTargets } from "@/lib/layers";
 
 const NUDGE_STEP = 0.5;
 const NUDGE_COARSE_STEP = 2;
@@ -259,11 +259,15 @@ export function useKeyboard(): void {
       }
 
       if (key === "Delete" || key === "Backspace") {
+        const deletable = selectionTargets(store.selection).some(
+          (target) =>
+            target.kind === "part" ||
+            target.kind === "label" ||
+            target.kind === "light" ||
+            target.kind === "group",
+        );
         if (
-          (store.selection.kind === "part" ||
-            store.selection.kind === "parts" ||
-            store.selection.kind === "label" ||
-            store.selection.kind === "light") &&
+          deletable &&
           !(store.project && isSelectionLocked(store.project, store.selection))
         ) {
           event.preventDefault();

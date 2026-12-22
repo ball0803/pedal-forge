@@ -69,8 +69,69 @@ def set_in(node, names, value):
     return False
 
 
+def _gradient_material_setup(mat, gradient, coord="object", frame=None, emission=False):
+    """Links a gradient colour into the Principled BSDF base/emission sockets."""
+    g = normalize_gradient(gradient)
+    if not g:
+        return
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None:
+        return
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    if coord == "generated":
+        nt.links.new(tc.outputs["Generated"], sep.inputs["Vector"])
+        u_socket = sep.outputs["X"]
+        v_socket = _math_node(nt, "SUBTRACT", 1.0, sep.outputs["Y"])
+    else:
+        # Sample in pedal-plane millimetres (ROOT local space) so every child
+        # mesh of a part shares one gradient frame.
+        try:
+            tc.object = ROOT
+        except Exception:
+            pass
+        nt.links.new(tc.outputs["Object"], sep.inputs["Vector"])
+        frame = frame if isinstance(frame, dict) else {}
+        cx = _safe_float(frame.get("cx", 0.0), 0.0)
+        cz = _safe_float(frame.get("cz", 0.0), 0.0)
+        hx = max(1e-4, _safe_float(frame.get("hx", 1.0), 1.0))
+        hz = max(1e-4, _safe_float(frame.get("hz", 1.0), 1.0))
+        du = _math_node(nt, "SUBTRACT", sep.outputs["X"], cx)
+        u_socket = _math_node(
+            nt, "ADD", _math_node(nt, "MULTIPLY", du, 1.0 / (2.0 * hx)), 0.5
+        )
+        dv = _math_node(nt, "ADD", sep.outputs["Y"], cz)
+        v_socket = _math_node(
+            nt, "ADD", _math_node(nt, "MULTIPLY", dv, -1.0 / (2.0 * hz)), 0.5
+        )
+    color_socket = build_gradient_nodes(nt, g, u_socket, v_socket)
+    nt.links.new(color_socket, bsdf.inputs["Base Color"])
+    if emission:
+        for name in ("Emission Color", "Emission"):
+            if name in bsdf.inputs:
+                nt.links.new(color_socket, bsdf.inputs[name])
+                break
+
+
+def _transform_gradient(gradient, fn):
+    """Returns a normalized copy of a gradient with every sRGB stop mapped."""
+    g = normalize_gradient(gradient)
+    if not g:
+        return None
+    return {
+        "kind": g["kind"],
+        "angle": g["angle"],
+        "stops": [
+            {"position": stop["position"], "color": list(fn(stop["color"]))}
+            for stop in g["stops"]
+        ],
+    }
+
+
 def make_material(name, color, metallic=0.0, roughness=0.5, emission=None, emission_strength=0.0,
-                  coat=0.0, bump_scale=0.0, bump_strength=0.0):
+                  coat=0.0, bump_scale=0.0, bump_strength=0.0,
+                  gradient=None, gradient_coord="object", gradient_frame=None):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -95,6 +156,10 @@ def make_material(name, color, metallic=0.0, roughness=0.5, emission=None, emiss
         bump.inputs["Distance"].default_value = 0.02
         nt.links.new(tex.outputs["Fac"], bump.inputs["Height"])
         nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    if gradient:
+        _gradient_material_setup(
+            mat, gradient, gradient_coord, gradient_frame, emission is not None
+        )
     return mat
 
 
@@ -113,8 +178,12 @@ def apply_art_material(mat, art):
     tex.extension = "CLIP" if art.get("fit") == "Contain" else "EXTEND"
     mix = nt.nodes.new("ShaderNodeMixRGB")
     mix.blend_type = "MIX"
-    base = bsdf.inputs["Base Color"].default_value
-    mix.inputs["Color1"].default_value = (base[0], base[1], base[2], 1.0)
+    base_in = bsdf.inputs["Base Color"]
+    if base_in.is_linked:
+        nt.links.new(base_in.links[0].from_socket, mix.inputs["Color1"])
+    else:
+        base = base_in.default_value
+        mix.inputs["Color1"].default_value = (base[0], base[1], base[2], 1.0)
     nt.links.new(tex.outputs["Color"], mix.inputs["Color2"])
     nt.links.new(tex.outputs["Alpha"], mix.inputs["Fac"])
     nt.links.new(mix.outputs["Color"], bsdf.inputs["Base Color"])
@@ -153,35 +222,52 @@ class Mats:
         self.cache[key] = m
         return m
 
-    def enclosure(self, material, color, art=None):
+    def enclosure(self, material, color, art=None, gradient=None, gradient_frame=None):
         art_key = ""
         if art:
             art_key = "%s|%s" % (art.get("path", ""), art.get("fit", "Cover"))
-        key = "enc_%s_%s_%s" % (material, color, art_key)
+        grad = normalize_gradient(gradient) if material in ("Powder", "Cream", "Gloss", "Rubber") else None
+        grad_key = json.dumps(grad, sort_keys=True) if grad else ""
+        frame_key = json.dumps(gradient_frame, sort_keys=True) if gradient_frame else ""
+        key = "enc_%s_%s_%s_%s_%s" % (material, color, art_key, grad_key, frame_key)
         if key in self.cache:
             return self.cache[key]
+        opts = dict(gradient=grad, gradient_coord="object", gradient_frame=gradient_frame)
         if material == "Brushed":
-            m = make_material(key, color, metallic=1.0, roughness=0.3, bump_scale=240, bump_strength=0.09)
+            m = make_material(key, color, metallic=1.0, roughness=0.3, bump_scale=240, bump_strength=0.09, **opts)
         elif material == "DarkSteel":
-            m = make_material(key, (0.28, 0.28, 0.29), metallic=1.0, roughness=0.45, bump_scale=120, bump_strength=0.25)
+            m = make_material(key, (0.28, 0.28, 0.29), metallic=1.0, roughness=0.45, bump_scale=120, bump_strength=0.25, **opts)
         elif material == "Cream":
-            m = make_material(key, color, metallic=0.0, roughness=0.42, bump_scale=160, bump_strength=0.05)
+            m = make_material(key, color, metallic=0.0, roughness=0.42, bump_scale=160, bump_strength=0.05, **opts)
         elif material == "Gloss":
-            m = make_material(key, color, metallic=0.0, roughness=0.16, coat=0.85)
+            m = make_material(key, color, metallic=0.0, roughness=0.16, coat=0.85, **opts)
         elif material == "Rubber":
-            m = make_material(key, color, metallic=0.0, roughness=0.85, bump_scale=130, bump_strength=0.5)
+            m = make_material(key, color, metallic=0.0, roughness=0.85, bump_scale=130, bump_strength=0.5, **opts)
         else:
-            m = make_material(key, color, metallic=0.08, roughness=0.48, bump_scale=150, bump_strength=0.08)
+            m = make_material(key, color, metallic=0.08, roughness=0.48, bump_scale=150, bump_strength=0.08, **opts)
         if art:
             apply_art_material(m, art)
         self.cache[key] = m
         return m
 
-    def simple(self, name, color, metallic=0.0, roughness=0.5, coat=0.0, emission=None, emission_strength=0.0):
-        key = "s_%s_%s_%s_%s_%s_%s" % (name, tuple(color), metallic, roughness, coat, emission_strength)
+    def simple(self, name, color, metallic=0.0, roughness=0.5, coat=0.0, emission=None, emission_strength=0.0,
+               gradient=None, gradient_coord="object", gradient_frame=None, bump_scale=0.0, bump_strength=0.0):
+        grad = normalize_gradient(gradient)
+        grad_key = json.dumps(grad, sort_keys=True) if grad else ""
+        frame_key = json.dumps(gradient_frame, sort_keys=True) if gradient_frame else ""
+        key = "s_%s_%s_%s_%s_%s_%s_%s_%s_%s_%s" % (
+            name, tuple(color), metallic, roughness, coat, emission_strength,
+            grad_key, gradient_coord if grad else "", frame_key if grad else "",
+            bump_scale,
+        )
         if key in self.cache:
             return self.cache[key]
-        m = make_material(key, color, metallic=metallic, roughness=roughness, coat=coat, emission=emission, emission_strength=emission_strength)
+        m = make_material(
+            key, color, metallic=metallic, roughness=roughness, coat=coat,
+            emission=emission, emission_strength=emission_strength,
+            bump_scale=bump_scale, bump_strength=bump_strength,
+            gradient=grad, gradient_coord=gradient_coord, gradient_frame=gradient_frame,
+        )
         self.cache[key] = m
         return m
 
@@ -378,7 +464,14 @@ def add_planar_uv(obj, w, d, art):
 
 def build_enclosure(enc, grooves=None):
     w, d, h, corner = enc["w"], enc["d"], enc["h"], enc["corner"]
-    base_mat = MATS.enclosure(enc["material"], enc["color"])
+    gradient = enc.get("gradient")
+    grad_frame = {
+        "cx": 0.0, "cz": 0.0,
+        "hx": max(0.05, w * 0.5), "hz": max(0.05, d * 0.5),
+    }
+    base_mat = MATS.enclosure(
+        enc["material"], enc["color"], gradient=gradient, gradient_frame=grad_frame
+    )
     art = enc.get("art")
     seam_mat = MATS.simple("seam", (0.015, 0.015, 0.018), roughness=0.8)
     screw_mat = MATS.simple("screw", (0.55, 0.55, 0.56), metallic=1.0, roughness=0.28)
@@ -389,7 +482,10 @@ def build_enclosure(enc, grooves=None):
     objs = []
     lid = None
     if art:
-        art_mat = MATS.enclosure(enc["material"], enc["color"], art)
+        art_mat = MATS.enclosure(
+            enc["material"], enc["color"], art,
+            gradient=gradient, gradient_frame=grad_frame,
+        )
         wrap_sides = bool(art.get("wrap_sides", True))
         for name, thick, z_bottom in (("body", seam_y, 0.0), ("lid", lid_h, seam_y + gap)):
             ob = rounded_prism(name, w, d, thick, corner, art_mat, z_bottom, 1.5)
@@ -457,10 +553,28 @@ def build_knob(p, top):
     cr = max(0.0, min(1.0, p.get("color_roughness", 0.36)))
     am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
     ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
-    body_mat = MATS.simple("knob_%s_%s_%s" % (color, cm, cr), color, metallic=cm, roughness=cr, coat=0.35 * (1.0 - cm))
+    gframe = p.get("gradient_frame")
+    cg = p.get("color_gradient")
+    ag = p.get("aux_gradient")
+    body_mat = MATS.simple(
+        "knob_%s_%s_%s" % (color, cm, cr), color,
+        metallic=cm, roughness=cr, coat=0.35 * (1.0 - cm),
+        gradient=cg, gradient_frame=gframe,
+    )
     cap_col = [min(1.0, c * 1.18 + 0.05) for c in color]
-    cap_mat = MATS.simple("knob_cap_%s_%s_%s" % (cap_col, cm, cr), cap_col, metallic=cm, roughness=cr, coat=0.5 * (1.0 - cm))
-    ptr_mat = MATS.simple("pointer_%s_%s_%s" % (p["aux_color"], am, ar), p["aux_color"], metallic=am, roughness=ar)
+    cap_grad = _transform_gradient(
+        cg, lambda c: [min(1.0, c[0] * 1.18 + 0.05), min(1.0, c[1] * 1.18 + 0.05), min(1.0, c[2] * 1.18 + 0.05)]
+    )
+    cap_mat = MATS.simple(
+        "knob_cap_%s_%s_%s" % (cap_col, cm, cr), cap_col,
+        metallic=cm, roughness=cr, coat=0.5 * (1.0 - cm),
+        gradient=cap_grad, gradient_frame=gframe,
+    )
+    ptr_mat = MATS.simple(
+        "pointer_%s_%s_%s" % (p["aux_color"], am, ar), p["aux_color"],
+        metallic=am, roughness=ar,
+        gradient=ag, gradient_frame=gframe,
+    )
     # child coordinates stay in local mm; ROOT applies the mm→BU scale
     root = empty("knob_" + p["name"], x, y, top - 0.3)
 
@@ -534,7 +648,11 @@ def build_toggle(p, top):
     lever_col = p["color"]
     lm = max(0.0, min(1.0, p.get("color_metallic", 0.0)))
     lr = max(0.0, min(1.0, p.get("color_roughness", 0.28)))
-    lever_mat = MATS.simple("lever_%s_%s_%s" % (lever_col, lm, lr), lever_col, metallic=lm, roughness=lr, coat=0.2 * (1.0 - lm))
+    lever_mat = MATS.simple(
+        "lever_%s_%s_%s" % (lever_col, lm, lr), lever_col,
+        metallic=lm, roughness=lr, coat=0.2 * (1.0 - lm),
+        gradient=p.get("color_gradient"), gradient_frame=p.get("gradient_frame"),
+    )
     root = empty("toggle_" + p["name"], x, y, top)
     objs = []
     # Circular stepped base matching the built-in blueprint: washer disc, round
@@ -573,8 +691,17 @@ def build_footswitch(p, top):
     ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
     cm = max(0.0, min(1.0, p.get("color_metallic", 0.0)))
     cr = max(0.0, min(1.0, p.get("color_roughness", 0.36)))
-    ring_mat = MATS.simple("fs_ring_%s_%s_%s" % (p["aux_color"], am, ar), p["aux_color"], metallic=am, roughness=ar, coat=0.2 * (1.0 - am))
-    cap_mat = MATS.simple("fs_cap_%s_%s_%s" % (p["color"], cm, cr), p["color"], metallic=cm, roughness=cr, coat=0.45 * (1.0 - cm))
+    gframe = p.get("gradient_frame")
+    ring_mat = MATS.simple(
+        "fs_ring_%s_%s_%s" % (p["aux_color"], am, ar), p["aux_color"],
+        metallic=am, roughness=ar, coat=0.2 * (1.0 - am),
+        gradient=p.get("aux_gradient"), gradient_frame=gframe,
+    )
+    cap_mat = MATS.simple(
+        "fs_cap_%s_%s_%s" % (p["color"], cm, cr), p["color"],
+        metallic=cm, roughness=cr, coat=0.45 * (1.0 - cm),
+        gradient=p.get("color_gradient"), gradient_frame=gframe,
+    )
     root = empty("footswitch_" + p["name"], x, y, top)
     objs = []
     objs.append(cyl("fs_ring", 13.9 * s, 1.5 * s, 0, 0, 0.75 * s, ring_mat, parent=root, verts=96, bevel=0.35 * s))
@@ -596,10 +723,17 @@ def build_led(p, top):
     r0 = max(2.5, p["size"] * 0.5)
     s = r0 / 4.0
     bezel = MATS.hardware(p["finish"])
-    lens_off = MATS.simple("led_off_%s" % p["aux_color"], p["aux_color"], metallic=0.0, roughness=0.16, coat=0.7)
+    gframe = p.get("gradient_frame")
+    lens_off = MATS.simple(
+        "led_off_%s" % p["aux_color"], p["aux_color"],
+        metallic=0.0, roughness=0.16, coat=0.7,
+        gradient=p.get("aux_gradient"), gradient_frame=gframe,
+    )
     deep = tuple(c * 0.32 for c in p["color"])
+    on_grad = _transform_gradient(p.get("color_gradient"), lambda c: [c[0] * 0.32, c[1] * 0.32, c[2] * 0.32])
     lens_on = make_material("led_on_" + str(p["color"]), deep, metallic=0.0, roughness=0.5, coat=0.0,
-                            emission=deep, emission_strength=1.8)
+                            emission=deep, emission_strength=1.8,
+                            gradient=on_grad, gradient_frame=gframe)
     root = empty("led_" + p["name"], x, y, top)
     objs = []
     objs.append(cyl("led_base", 4.3 * s, 1.1 * s, 0, 0, 0.55 * s, bezel, parent=root, verts=64, bevel=0.2 * s))
@@ -738,8 +872,11 @@ def indicator_material(p):
     aux = tuple(p.get("aux_color", [0.5, 0.5, 0.5]))
     am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
     ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
-    return MATS.simple("knob_ind_%s_%s_%s" % (aux, am, ar), aux, metallic=am, roughness=ar,
-                       coat=0.2 * (1.0 - am))
+    return MATS.simple(
+        "knob_ind_%s_%s_%s" % (aux, am, ar), aux, metallic=am, roughness=ar,
+        coat=0.2 * (1.0 - am),
+        gradient=p.get("aux_gradient"), gradient_frame=p.get("gradient_frame"),
+    )
 
 
 def knob_radius_mm(p):
@@ -787,7 +924,10 @@ def build_knob_minmax_objs(p, top, fonts):
     tick = max(0.7, r * 0.12) * 1.5
     dist = ring + tick * 0.8 + font_mm * 0.5
     aux = tuple(p.get("aux_color", [0.5, 0.5, 0.5]))
-    mat = MATS.simple("knob_mm_%s" % (aux,), aux, metallic=0.0, roughness=0.55)
+    mat = MATS.simple(
+        "knob_mm_%s" % (aux,), aux, metallic=0.0, roughness=0.55,
+        gradient=p.get("aux_gradient"), gradient_frame=p.get("gradient_frame"),
+    )
     out = []
     for dx, dy, text in ((-0.70710678, -0.70710678, "MIN"), (0.70710678, -0.70710678, "MAX")):
         cu = bpy.data.curves.new("knob_mm", "FONT")
@@ -868,8 +1008,13 @@ def build_component(p, top, comps_dir):
     aux = tuple(p.get("aux_color", [0.5, 0.5, 0.5]))
     am = max(0.0, min(1.0, p.get("aux_metallic", 0.0)))
     ar = max(0.0, min(1.0, p.get("aux_roughness", 0.4)))
-    body_mat = MATS.simple("comp_body_%s_%s_%s" % (color, cm, cr), color, metallic=cm, roughness=cr,
-                           coat=0.35 * (1.0 - cm))
+    gframe = p.get("gradient_frame")
+    cg = p.get("color_gradient")
+    ag = p.get("aux_gradient")
+    body_mat = MATS.simple(
+        "comp_body_%s_%s_%s" % (color, cm, cr), color, metallic=cm, roughness=cr,
+        coat=0.35 * (1.0 - cm), gradient=cg, gradient_frame=gframe,
+    )
     hw = MATS.hardware(p["finish"])
 
     def role_mat(role, on=False):
@@ -881,15 +1026,22 @@ def build_component(p, top, comps_dir):
             if kind == "led":
                 if on:
                     deep = tuple(c * 0.32 for c in color)
+                    deep_grad = _transform_gradient(cg, lambda c: [c[0] * 0.32, c[1] * 0.32, c[2] * 0.32])
                     return make_material("comp_led_on_" + str(color), deep, metallic=0.0, roughness=0.5, coat=0.0,
-                                         emission=deep, emission_strength=1.8)
-                return MATS.simple("comp_led_off_" + str(aux), aux, metallic=0.0, roughness=0.16, coat=0.7)
+                                         emission=deep, emission_strength=1.8,
+                                         gradient=deep_grad, gradient_frame=gframe)
+                return MATS.simple(
+                    "comp_led_off_" + str(aux), aux, metallic=0.0, roughness=0.16, coat=0.7,
+                    gradient=ag, gradient_frame=gframe,
+                )
             if on:
                 deep = tuple(c * 0.34 for c in aux)
+                deep_grad = _transform_gradient(ag, lambda c: [c[0] * 0.34, c[1] * 0.34, c[2] * 0.34])
                 return make_material("comp_accent_on_%s_%s_%s" % (aux, am, ar), deep, metallic=0.0, roughness=ar, coat=0.0,
-                                     emission=deep, emission_strength=1.8)
+                                     emission=deep, emission_strength=1.8,
+                                     gradient=deep_grad, gradient_frame=gframe)
             return MATS.simple("comp_accent_off_%s_%s_%s" % (aux, am, ar), aux, metallic=am, roughness=ar,
-                               coat=0.25 * (1.0 - am))
+                               coat=0.25 * (1.0 - am), gradient=ag, gradient_frame=gframe)
         return hw
 
     root = empty("comp_" + p["name"], x, y, top - embed)
@@ -1086,7 +1238,15 @@ def build_scene(spec, fonts_dir, comps_dir=""):
         link_obj(ob, ROOT)
         ob.location = (lb["x"], -lb["z"], top + 0.12)
         ob.rotation_euler = (0.0, 0.0, -math.radians(lb.get("rotation", 0.0)))
-        m = MATS.simple("label_ink_%s" % lb["color"], lb["color"], metallic=0.0, roughness=0.5)
+        label_grad = normalize_gradient(lb.get("gradient"))
+        if label_grad:
+            m = MATS.simple(
+                "label_ink_%s_grad" % lb["color"], lb["color"],
+                metallic=0.0, roughness=0.5,
+                gradient=label_grad, gradient_coord="generated",
+            )
+        else:
+            m = MATS.simple("label_ink_%s" % lb["color"], lb["color"], metallic=0.0, roughness=0.5)
         ob.data.materials.append(m)
         labels_objs.append(ob)
 
@@ -1227,7 +1387,7 @@ def _safe_float(value, default):
 
 
 def normalize_gradient(gradient):
-    """Normalizes a background gradient; returns None when fewer than 2 stops."""
+    """Normalizes a paint gradient; returns None when fewer than 2 stops."""
     if not isinstance(gradient, dict):
         return None
     raw_stops = gradient.get("stops")
@@ -1286,6 +1446,7 @@ def normalize_background(background):
         "image": bg.get("image") if isinstance(bg.get("image"), dict) else None,
         "floor": bool(bg.get("floor", True)),
         "shadow": shadow,
+        "visible": bool(bg.get("visible", True)),
     }
 
 
@@ -1363,6 +1524,8 @@ def build_gradient_nodes(nt, gradient, u_socket, v_down_socket):
 def setup_camera_background(nt, bg_cam, background):
     """Drives the low-noise world colour seen by camera rays (backdrop only)."""
     bg = normalize_background(background)
+    if not bg["visible"]:
+        return
     lin = srgb_to_linear(bg["color"])
     image = bg["image"]
     if image and image.get("path") and os.path.isfile(image["path"]):
@@ -1483,7 +1646,7 @@ def setup_world_and_lights(scene, hdri_path, enc, background=None):
 def build_studio_floor(scene, enc, background=None):
     """Adds the soft radial studio floor that receives cast shadows (hero only)."""
     bg = normalize_background(background)
-    if not bg["floor"]:
+    if not bg["floor"] or not bg["visible"]:
         return None
     w = float(enc.get("w", 60.5))
     d = float(enc.get("d", 112.0))
@@ -1751,16 +1914,40 @@ def px_per_mm(w, d):
     return min((1024.0 - 90.0) / (w + 36.0), (750.0 - 84.0) / (d + 36.0))
 
 
+RAY_VISIBILITY_PROPERTIES = (
+    "visible_diffuse",
+    "visible_glossy",
+    "visible_transmission",
+    "visible_volume_scatter",
+    "visible_shadow",
+)
+
+
+def set_camera_visibility(objs, camera_visible):
+    """Controls whether objects appear directly in the rendered image.
+
+    Objects hidden from camera rays stay render-visible for diffuse, glossy,
+    transmission and shadow rays, so they still light, shade and reflect in the
+    subject. That lets a part rendered on its own pick up the enclosure,
+    labels and neighbouring hardware exactly like the full hero render, while
+    transparent exports only contain the requested objects.
+    """
+    for o in objs:
+        o.hide_render = False
+        o.visible_camera = camera_visible
+        for prop in RAY_VISIBILITY_PROPERTIES:
+            try:
+                setattr(o, prop, True)
+            except Exception:
+                pass
+
+
 def set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True):
-    for o in enc_objs:
-        o.hide_render = not show_static
-    for o in labels_objs:
-        # font objects can be hidden via their object data
-        o.hide_render = not show_labels
+    set_camera_visibility(enc_objs, show_static)
+    set_camera_visibility(labels_objs, show_labels)
     for idx, objs in groups.items():
         vis = visible_indices is None or idx in visible_indices
-        for o in objs:
-            o.hide_render = not vis
+        set_camera_visibility(objs, vis)
 
 
 def render_to(scene, path):
@@ -1824,11 +2011,14 @@ def main():
     w, d, h = enc["w"], enc["d"], enc["h"]
     ppm = px_per_mm(w, d)
     background = spec.get("background")
+    bg_visible = normalize_background(background)["visible"]
     floor = build_studio_floor(scene, enc, background)
     if floor is not None:
         # Faceplate and all sprite/filmstrip renders are transparent PNGs and
-        # must not include the floor; it is shown again for the hero render.
-        floor.hide_render = True
+        # must not include the floor, but it still contributes bounce light and
+        # reflections like in the hero render. It becomes camera-visible again
+        # for the hero pass.
+        set_camera_visibility([floor], False)
     setup_world_and_lights(scene, args["hdri"], enc, background)
     add_scene_lights(scene, spec.get("lights", []))
     log("Scene built (%d parts)" % len(parts_meta))
@@ -1843,10 +2033,11 @@ def main():
     ortho_scale = configure_asset_camera(cam, w, d, h, 2048.0 / 1500.0, projection)
     dyn = [i for i, pm in enumerate(parts_meta) if pm["kind"] in ("Knob", "Toggle", "Led", "Footswitch", "Slider")]
     set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
-    # hide dynamic parts, keep jacks
+    # Hide dynamic parts from the camera, keep jacks and assets. The hidden
+    # parts still cast shadows and reflect onto the faceplate so the composite
+    # matches the hero render's lighting.
     for idx in dyn:
-        for o in groups[idx]:
-            o.hide_render = True
+        set_camera_visibility(groups[idx], False)
     log("Rendering faceplate (%s, Cycles, 2048x1500)…" % projection)
     render_to(scene, os.path.join(out, "faceplate.png"))
     log("faceplate done (%.1fs)" % (time.time() - t0))
@@ -1940,9 +2131,9 @@ def main():
 
     # ---------------- hero ----------------
     if floor is not None:
-        floor.hide_render = False
+        set_camera_visibility([floor], True)
         apply_floor_shadow_strength(scene, floor, background)
-    setup_cycles(scene, samples=128, hdri=args["hdri"], transparent=False, width=1200, height=900)
+    setup_cycles(scene, samples=128, hdri=args["hdri"], transparent=not bg_visible, width=1200, height=900)
     configure_asset_camera(cam, w, d, h, 1200.0 / 900.0, projection)
     set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
     log("Rendering hero 1200x900 (%s, Cycles, 128 samples)…" % projection)

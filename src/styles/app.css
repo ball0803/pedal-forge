@@ -1040,6 +1040,16 @@
   cursor: grab;
 }
 
+/* Hidden background layer: the pedal floats directly over the dot-grid board. */
+.stage-frame.has-no-background {
+  background: transparent;
+  box-shadow: none;
+}
+
+.stage-frame.has-no-background:focus-visible {
+  box-shadow: 0 0 0 3px var(--accent-border);
+}
+
 .stage-frame.is-dragging,
 .stage-frame.is-orbiting {
   cursor: grabbing;
@@ -2615,6 +2625,10 @@
   overflow: hidden;
   background: #0d1015;
   cursor: default;
+}
+
+.fast-preview.has-no-background {
+  background: transparent;
 }
 
 .fast-preview canvas {

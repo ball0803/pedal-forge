@@ -8,8 +8,10 @@ import {
 } from "react";
 import clsx from "clsx";
 import { ipc } from "@/lib/ipc";
+import { resolveBackground } from "@/lib/background";
 import { commandHint, runCommand } from "@/lib/commands";
 import { clamp, partCenterMm, rgbCss, toErrorMessage } from "@/lib/format";
+import { gradientTextStyle } from "@/lib/gradient";
 import {
   CANVAS_HINT_3D,
   CANVAS_RENDERING,
@@ -461,6 +463,7 @@ function partIdsInMarquee(
 
 function RasterStage() {
   const project = useAppStore((s) => s.project);
+  const showBackground = resolveBackground(project?.background).visible !== false;
   const projection = useAppStore((s) => s.projection);
   const orthographic = projection === "orthographic";
   const zoom = useAppStore((s) => s.zoom);
@@ -1679,6 +1682,7 @@ function RasterStage() {
             dragging && "is-dragging",
             orbiting && "is-orbiting",
             !hasFrame && "is-pending",
+            !showBackground && "has-no-background",
           )}
           style={{
             width: frameW > 0 ? `${frameW}px` : undefined,
@@ -1797,7 +1801,9 @@ function RasterStage() {
                       left: `${label.u * 100}%`,
                       top: `${label.v * 100}%`,
                       fontSize: `${label.font_rel * frameW}px`,
-                      color: rgbCss(label.color),
+                      ...(gradientTextStyle(source?.gradient) ?? {
+                        color: rgbCss(label.color),
+                      }),
                       fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
                       fontWeight: FONT_WEIGHTS[label.font] ?? 600,
                       transform: labelOverlayTransform(

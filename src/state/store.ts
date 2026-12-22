@@ -2,10 +2,12 @@ import { create } from "zustand";
 import { ipc } from "@/lib/ipc";
 import { DEFAULT_ORBIT, clamp, clampOrbit, toErrorMessage, type Orbit } from "@/lib/format";
 import { DESKTOP_ONLY_EXPORT, SETTINGS_SAVED } from "@/lib/labels";
+import { collectGroupIds, selectionFromTargets } from "@/lib/layers";
 import type {
   Action,
   BakeEvent,
   BlenderInfo,
+  LayerTarget,
   PresetInfo,
   Project,
   Projection,
@@ -134,6 +136,32 @@ function validSelection(selection: Selection, project: Project): Selection {
     return project.lights.some((light) => light.id === selection.id)
       ? selection
       : { kind: "enclosure" };
+  }
+  if (selection.kind === "group") {
+    return collectGroupIds(project.layers).includes(selection.id)
+      ? selection
+      : { kind: "enclosure" };
+  }
+  if (selection.kind === "layers") {
+    const partIds = new Set(project.parts.map((part) => part.id));
+    const labelIds = new Set(project.labels.map((label) => label.id));
+    const lightIds = new Set((project.lights ?? []).map((light) => light.id));
+    const groupIds = new Set(collectGroupIds(project.layers));
+    const valid: LayerTarget[] = [];
+    for (const target of selection.refs) {
+      if (target.kind === "enclosure" || target.kind === "background") {
+        valid.push(target);
+      } else if (target.kind === "part" && partIds.has(target.id)) {
+        valid.push(target);
+      } else if (target.kind === "label" && labelIds.has(target.id)) {
+        valid.push(target);
+      } else if (target.kind === "light" && lightIds.has(target.id)) {
+        valid.push(target);
+      } else if (target.kind === "group" && groupIds.has(target.id)) {
+        valid.push(target);
+      }
+    }
+    return selectionFromTargets(valid);
   }
   return selection;
 }

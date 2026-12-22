@@ -219,6 +219,8 @@ export function ColorPicker({
   onGradientChange,
 }: ColorPickerProps) {
   const hexId = useId();
+  /* Gradient paint modes are only offered by hosts that can store a gradient. */
+  const gradientEditable = onGradientChange !== undefined;
   const initialValueRef = useRef(value);
   const [hsv, setHsv] = useState<Hsv>(() => rgbToHsv(value));
   const hsvRef = useRef(hsv);
@@ -246,7 +248,9 @@ export function ColorPicker({
     initialStopsRef.current = stopsFromGradientPaint(gradient);
   }
   const initialStops = initialStopsRef.current ?? [];
-  const [mode, setMode] = useState<PaintMode>(() => (gradient ? gradient.mode : "solid"));
+  const [mode, setMode] = useState<PaintMode>(() =>
+    gradientEditable && gradient ? gradient.mode : "solid",
+  );
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const [gradientAngle, setGradientAngle] = useState(() => (gradient ? gradient.angle : 180));
@@ -314,6 +318,9 @@ export function ColorPicker({
 
   /* Report gradient edits back to the host exactly once per distinct state. */
   useEffect(() => {
+    if (!gradientEditable) {
+      return;
+    }
     const paint = gradientPaintFromState(mode, gradientAngle, stops);
     const signature = gradientPaintSignature(paint);
     if (signature === gradientSignatureRef.current) {
@@ -325,13 +332,13 @@ export function ColorPicker({
       pendingGradientRef.current.add(signature);
       report(paint);
     }
-  }, [mode, gradientAngle, stops]);
+  }, [gradientEditable, mode, gradientAngle, stops]);
 
   /* Follow external gradient changes (undo, preset reset) without echoing.
      In-flight echoes of our own edits are ignored so drags stay smooth while
      the host's async update queue catches up. */
   useEffect(() => {
-    if (gradient === undefined) {
+    if (!gradientEditable || gradient === undefined) {
       return;
     }
     const currentPaint = gradientPaintFromState(
@@ -378,7 +385,7 @@ export function ColorPicker({
     setStops(nextStops);
     activeStopIdRef.current = nextActive;
     setActiveStopId(nextActive);
-  }, [gradient, createStopId]);
+  }, [gradientEditable, gradient, createStopId]);
 
   /* Keep the most recent colour at the top, including the one the picker
      opened with, and persist the list between sessions. */
@@ -697,6 +704,9 @@ export function ColorPicker({
   /* Gradient modes ------------------------------------------------------- */
 
   const changeMode = (next: PaintMode): void => {
+    if (!gradientEditable && next !== "solid") {
+      return;
+    }
     if (next === modeRef.current) {
       return;
     }
@@ -1016,7 +1026,7 @@ export function ColorPicker({
   const triangle = hueTriangle(cx, cy, triangleRadius, hsv.h);
   const svAt = svToTrianglePoint(triangle, hsv.s, hsv.v);
   const rgb = currentRgb.map((channel) => Math.round(clamp(channel, 0, 1) * 255));
-  const gradientActive = mode !== "solid";
+  const gradientActive = gradientEditable && mode !== "solid";
   const gradientMode: Exclude<PaintMode, "solid"> = mode === "radial" ? "radial" : "linear";
   const sortedStops = sortGradientStops(stops);
   const activeStop = sortedStops.find((stop) => stop.id === activeStopId) ?? sortedStops[0];
@@ -1071,56 +1081,62 @@ export function ColorPicker({
         </button>
       </header>
 
-      <div className="cp-mode-bar">
-        <div className="segmented segmented--block cp-mode-tabs" role="group" aria-label="Colour mode">
-          {PAINT_MODES.map((option) => {
-            const active = mode === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className={clsx("segmented-item", active && "is-active")}
-                aria-pressed={active}
-                onClick={() => changeMode(option.value)}
-              >
-                <span className="segmented-text">{option.label}</span>
-              </button>
-            );
-          })}
-        </div>
-        {gradientActive && (
+      {gradientEditable && (
+        <div className="cp-mode-bar">
           <div
-            className="cp-rotate-btn"
-            style={{ "--cp-dial-angle": `${gradientAngle}deg` } as CSSProperties}
-            role="slider"
-            tabIndex={mode === "radial" ? -1 : 0}
-            aria-label="Gradient angle"
-            aria-valuemin={0}
-            aria-valuemax={359}
-            aria-valuenow={gradientAngle}
-            aria-valuetext={`${gradientAngle} degrees`}
-            aria-disabled={mode === "radial" || undefined}
-            title={
-              mode === "radial"
-                ? "Angle applies to Linear gradients"
-                : `Drag up or down to rotate (${gradientAngle}°)`
-            }
-            onPointerDown={onDialPointerDown}
-            onPointerMove={onDialPointerMove}
-            onPointerUp={endDialDrag}
-            onPointerCancel={endDialDrag}
-            onLostPointerCapture={() => {
-              angleDragRef.current = null;
-            }}
-            onKeyDown={onDialKeyDown}
+            className="segmented segmented--block cp-mode-tabs"
+            role="group"
+            aria-label="Colour mode"
           >
-            <span className="cp-rotate-dial" aria-hidden="true">
-              <span className="cp-dial-needle" />
-            </span>
-            <span className="cp-rotate-value">{gradientAngle}°</span>
+            {PAINT_MODES.map((option) => {
+              const active = mode === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={clsx("segmented-item", active && "is-active")}
+                  aria-pressed={active}
+                  onClick={() => changeMode(option.value)}
+                >
+                  <span className="segmented-text">{option.label}</span>
+                </button>
+              );
+            })}
           </div>
-        )}
-      </div>
+          {gradientActive && (
+            <div
+              className="cp-rotate-btn"
+              style={{ "--cp-dial-angle": `${gradientAngle}deg` } as CSSProperties}
+              role="slider"
+              tabIndex={mode === "radial" ? -1 : 0}
+              aria-label="Gradient angle"
+              aria-valuemin={0}
+              aria-valuemax={359}
+              aria-valuenow={gradientAngle}
+              aria-valuetext={`${gradientAngle} degrees`}
+              aria-disabled={mode === "radial" || undefined}
+              title={
+                mode === "radial"
+                  ? "Angle applies to Linear gradients"
+                  : `Drag up or down to rotate (${gradientAngle}°)`
+              }
+              onPointerDown={onDialPointerDown}
+              onPointerMove={onDialPointerMove}
+              onPointerUp={endDialDrag}
+              onPointerCancel={endDialDrag}
+              onLostPointerCapture={() => {
+                angleDragRef.current = null;
+              }}
+              onKeyDown={onDialKeyDown}
+            >
+              <span className="cp-rotate-dial" aria-hidden="true">
+                <span className="cp-dial-needle" />
+              </span>
+              <span className="cp-rotate-value">{gradientAngle}°</span>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className={clsx("cp-stage", gradientActive && "cp-stage--gradient")}>
         {gradientActive && (

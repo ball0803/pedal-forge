@@ -4,7 +4,16 @@ import { commandHint } from "@/lib/commands";
 import { componentDef } from "@/lib/components";
 import { ipc } from "@/lib/ipc";
 import { toErrorMessage } from "@/lib/format";
-import { lockedAncestorGroupId } from "@/lib/layers";
+import { gradientFromPaint, gradientPaintFromGradient } from "@/lib/gradient";
+import {
+  LAYER_COLOR_LABELS,
+  LAYER_COLOR_SWATCHES,
+  countNodeItems,
+  findGroup,
+  findLayerNode,
+  lockedAncestorGroupId,
+  selectionTargets,
+} from "@/lib/layers";
 import {
   BACKGROUND_PRESETS,
   backgroundPaintGradient,
@@ -43,6 +52,14 @@ import {
   INDICATOR_STYLE_OPTIONS,
   INSPECTOR_EXPORT_DESKTOP_ONLY,
   INSPECTOR_EXPORT_LABEL,
+  INSPECTOR_GROUP_CONTENTS,
+  INSPECTOR_GROUP_CONTENTS_HINT,
+  INSPECTOR_GROUP_LOCKED,
+  INSPECTOR_GROUP_NAME,
+  INSPECTOR_GROUP_TITLE,
+  INSPECTOR_GROUP_VISIBLE,
+  INSPECTOR_LAYERS_HINT,
+  INSPECTOR_LAYERS_TITLE,
   INSPECTOR_MULTI_HINT,
   INSPECTOR_MULTI_TITLE,
   INSPECTOR_PART_HINT,
@@ -51,10 +68,12 @@ import {
   JACK_SIDE_OPTIONS,
   KIND_LABELS,
   KNOB_STYLE_OPTIONS,
+  LAYERS_DELETE_GROUP,
   LAYERS_LOCKED_BANNER_DETAIL,
   LAYERS_LOCKED_BANNER_TITLE,
   LAYERS_LOCKED_GROUP_DETAIL,
   LAYERS_LOCKED_GROUP_TITLE,
+  LAYERS_UNGROUP,
   LAYERS_UNLOCK_ACTION,
   LAYERS_UNLOCK_GROUP_ACTION,
   LIGHT_KIND_HINTS,
@@ -82,8 +101,12 @@ import type {
   EnclosureArt,
   EnclosureArtPatch,
   EnclosurePatch,
+  Gradient,
+  GradientSlot,
   Label,
   LabelPatch,
+  LayerGroup,
+  LayerGroupPatch,
   LayerRef,
   Light,
   LightKind,
@@ -91,6 +114,7 @@ import type {
   Part,
   PartPatch,
   Rgb,
+  Selection,
 } from "@/lib/types";
 import {
   Button,
@@ -114,6 +138,7 @@ import {
   IconLock,
   IconTrash,
   IconWarning,
+  IconX,
   PartIcon,
 } from "./icons";
 
@@ -221,6 +246,8 @@ function MaterialControls({
   partId,
   field,
   color,
+  gradient,
+  onGradientChange,
   metallic,
   roughness,
   update,
@@ -229,6 +256,8 @@ function MaterialControls({
   partId: number;
   field: "color" | "aux";
   color: Rgb;
+  gradient?: Gradient | null;
+  onGradientChange: (gradient: Gradient | null) => void;
   metallic: number;
   roughness: number;
   update: (patch: PartPatch, coalesce?: string) => void;
@@ -245,6 +274,9 @@ function MaterialControls({
     const preset = materialPreset(id);
     if (!preset) {
       return;
+    }
+    if (gradient) {
+      onGradientChange(null);
     }
     update(
       field === "color"
@@ -272,6 +304,8 @@ function MaterialControls({
       <ColorField
         label={label}
         value={color}
+        gradient={gradientPaintFromGradient(gradient)}
+        onGradientChange={(paint) => onGradientChange(gradientFromPaint(paint))}
         onChange={(next) =>
           update(
             field === "color" ? { color: next } : { aux_color: next },
@@ -336,6 +370,15 @@ function PartInspector({ part }: { part: Part }) {
 
   const setComponent = (component: string): void => {
     void useAppStore.getState().dispatch({ type: "setComponent", id, component });
+  };
+
+  const setGradient = (slot: GradientSlot, gradient: Gradient | null): void => {
+    void useAppStore
+      .getState()
+      .dispatch(
+        { type: "setPartGradient", id, slot, gradient },
+        { coalesce: `part:${id}:${slot}:gradient` },
+      );
   };
 
   const resetSize = (): void => {
@@ -730,6 +773,8 @@ function PartInspector({ part }: { part: Part }) {
               partId={id}
               field="color"
               color={part.color}
+              gradient={part.color_gradient}
+              onGradientChange={(gradient) => setGradient("color", gradient)}
               metallic={part.color_metallic}
               roughness={part.color_roughness}
               update={update}
@@ -740,6 +785,8 @@ function PartInspector({ part }: { part: Part }) {
                 partId={id}
                 field="aux"
                 color={part.aux_color}
+                gradient={part.aux_gradient}
+                onGradientChange={(gradient) => setGradient("aux", gradient)}
                 metallic={part.aux_metallic}
                 roughness={part.aux_roughness}
                 update={update}
@@ -752,6 +799,8 @@ function PartInspector({ part }: { part: Part }) {
                   partId={id}
                   field="aux"
                   color={part.aux_color}
+                  gradient={part.aux_gradient}
+                  onGradientChange={(gradient) => setGradient("aux", gradient)}
                   metallic={part.aux_metallic}
                   roughness={part.aux_roughness}
                   update={update}
@@ -768,6 +817,8 @@ function PartInspector({ part }: { part: Part }) {
                 partId={id}
                 field="color"
                 color={part.color}
+                gradient={part.color_gradient}
+                onGradientChange={(gradient) => setGradient("color", gradient)}
                 metallic={part.color_metallic}
                 roughness={part.color_roughness}
                 update={update}
@@ -787,11 +838,15 @@ function PartInspector({ part }: { part: Part }) {
             <ColorField
               label="LED colour"
               value={part.color}
+              gradient={gradientPaintFromGradient(part.color_gradient)}
+              onGradientChange={(paint) => setGradient("color", gradientFromPaint(paint))}
               onChange={(color) => update({ color }, `part:${id}:color`)}
             />
             <ColorField
               label="Off colour"
               value={part.aux_color}
+              gradient={gradientPaintFromGradient(part.aux_gradient)}
+              onGradientChange={(paint) => setGradient("aux", gradientFromPaint(paint))}
               onChange={(aux_color) => update({ aux_color }, `part:${id}:aux_color`)}
             />
             <SelectField
@@ -811,6 +866,8 @@ function PartInspector({ part }: { part: Part }) {
                 partId={id}
                 field="color"
                 color={part.color}
+                gradient={part.color_gradient}
+                onGradientChange={(gradient) => setGradient("color", gradient)}
                 metallic={part.color_metallic}
                 roughness={part.color_roughness}
                 update={update}
@@ -821,6 +878,8 @@ function PartInspector({ part }: { part: Part }) {
               partId={id}
               field="aux"
               color={part.aux_color}
+              gradient={part.aux_gradient}
+              onGradientChange={(gradient) => setGradient("aux", gradient)}
               metallic={part.aux_metallic}
               roughness={part.aux_roughness}
               update={update}
@@ -841,6 +900,8 @@ function PartInspector({ part }: { part: Part }) {
               partId={id}
               field="color"
               color={part.color}
+              gradient={part.color_gradient}
+              onGradientChange={(gradient) => setGradient("color", gradient)}
               metallic={part.color_metallic}
               roughness={part.color_roughness}
               update={update}
@@ -850,6 +911,8 @@ function PartInspector({ part }: { part: Part }) {
               partId={id}
               field="aux"
               color={part.aux_color}
+              gradient={part.aux_gradient}
+              onGradientChange={(gradient) => setGradient("aux", gradient)}
               metallic={part.aux_metallic}
               roughness={part.aux_roughness}
               update={update}
@@ -909,6 +972,15 @@ function LabelInspector({ label }: { label: Label }) {
     void useAppStore
       .getState()
       .dispatch({ type: "updateLabel", id, patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const setGradient = (gradient: Gradient | null): void => {
+    void useAppStore
+      .getState()
+      .dispatch(
+        { type: "setLabelGradient", id, gradient },
+        { coalesce: `label:${id}:gradient` },
+      );
   };
 
   const fontLabel = FONT_OPTIONS.find((option) => option.value === label.font)?.label ?? "Label";
@@ -989,6 +1061,8 @@ function LabelInspector({ label }: { label: Label }) {
         <ColorField
           label="Colour"
           value={label.color}
+          gradient={gradientPaintFromGradient(label.gradient)}
+          onGradientChange={(paint) => setGradient(gradientFromPaint(paint))}
           onChange={(color) => update({ color }, `label:${id}:color`)}
         />
       </Section>
@@ -1224,6 +1298,182 @@ function LightInspector({ light }: { light: Light }) {
 
 /* Enclosure inspector ----------------------------------------------------- */
 
+function GroupInspector({ group, count }: { group: LayerGroup; count: number }) {
+  const id = group.id;
+
+  const update = (patch: LayerGroupPatch, coalesce?: string): void => {
+    void useAppStore
+      .getState()
+      .dispatch({ type: "updateLayerGroup", id, patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const commitName = (value: string): boolean => {
+    const name = value.trim().slice(0, 80);
+    if (!name) {
+      return false;
+    }
+    if (name !== group.name) {
+      update({ name }, `group:${id}:name`);
+      return true;
+    }
+    return name === value;
+  };
+
+  return (
+    <div className="inspector-content">
+      <div className="inspector-head">
+        <span className="inspector-tile">
+          <IconFolder size={20} />
+        </span>
+        <div className="inspector-head-main">
+          <TextField
+            value={group.name}
+            onCommit={commitName}
+            maxLength={80}
+            ariaLabel={INSPECTOR_GROUP_NAME}
+            placeholder={INSPECTOR_GROUP_TITLE}
+          />
+          <span className="inspector-sub">
+            {INSPECTOR_GROUP_TITLE} · {count} {count === 1 ? "layer" : "layers"}
+          </span>
+        </div>
+      </div>
+
+      <Section title={INSPECTOR_GROUP_TITLE}>
+        <Switch
+          label={INSPECTOR_GROUP_VISIBLE}
+          checked={group.visible}
+          onChange={(visible) => update({ visible })}
+        />
+        <Switch
+          label={INSPECTOR_GROUP_LOCKED}
+          checked={group.locked}
+          onChange={(locked) => update({ locked })}
+        />
+        <div className="field">
+          <span className="field-label">Color tag</span>
+          <div className="layer-menu-swatches" role="group" aria-label="Color tag">
+            <button
+              type="button"
+              className={`layer-swatch layer-swatch--none${group.color_tag === 0 ? " is-active" : ""}`}
+              title={LAYER_COLOR_LABELS[0]}
+              aria-label={LAYER_COLOR_LABELS[0]}
+              aria-pressed={group.color_tag === 0}
+              onClick={() => update({ color_tag: 0 })}
+            >
+              <IconX size={9} />
+            </button>
+            {LAYER_COLOR_SWATCHES.map((swatch, index) => {
+              const tag = index + 1;
+              const label = LAYER_COLOR_LABELS[tag];
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`layer-swatch${group.color_tag === tag ? " is-active" : ""}`}
+                  style={{ background: swatch }}
+                  title={label}
+                  aria-label={label}
+                  aria-pressed={group.color_tag === tag}
+                  onClick={() => update({ color_tag: tag })}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </Section>
+
+      <Section title={INSPECTOR_GROUP_CONTENTS}>
+        <p className="inspector-hint">{INSPECTOR_GROUP_CONTENTS_HINT}</p>
+        <div className="wrap-actions">
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => {
+              void useAppStore.getState().dispatch({ type: "ungroupLayer", id });
+            }}
+          >
+            {LAYERS_UNGROUP}
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            icon={<IconTrash size={14} />}
+            onClick={() => {
+              void useAppStore.getState().dispatch({ type: "deleteLayerGroup", id });
+            }}
+          >
+            {LAYERS_DELETE_GROUP}
+          </Button>
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+function LayersInspector({
+  selection,
+}: {
+  selection: Extract<Selection, { kind: "layers" }>;
+}) {
+  const project = useAppStore((s) => s.project);
+  const refs = selectionTargets(selection);
+  const names: string[] = [];
+  if (project) {
+    for (const target of refs) {
+      if (target.kind === "enclosure") {
+        names.push("Enclosure");
+      } else if (target.kind === "background") {
+        names.push("Background");
+      } else if (target.kind === "group") {
+        const group = findGroup(project.layers, target.id);
+        if (group) {
+          names.push(group.name.trim() || "Group");
+        }
+      } else if (target.kind === "part") {
+        const part = project.parts.find((candidate) => candidate.id === target.id);
+        if (part) {
+          names.push(part.name);
+        }
+      } else if (target.kind === "label") {
+        const label = project.labels.find((candidate) => candidate.id === target.id);
+        if (label) {
+          names.push(label.text.trim() || "Empty label");
+        }
+      } else {
+        const light = (project.lights ?? []).find((candidate) => candidate.id === target.id);
+        if (light) {
+          names.push(light.name);
+        }
+      }
+    }
+  }
+  return (
+    <div className="inspector-content">
+      <div className="inspector-head">
+        <span className="inspector-tile">
+          <IconFolder size={20} />
+        </span>
+        <div className="inspector-head-main">
+          <span className="inspector-title">{INSPECTOR_LAYERS_TITLE}</span>
+          <span className="inspector-sub">{refs.length} layers selected</span>
+        </div>
+      </div>
+      <Section title={INSPECTOR_LAYERS_TITLE}>
+        <p className="inspector-hint">{INSPECTOR_LAYERS_HINT}</p>
+        {names.length > 0 && (
+          <ul className="inspector-hint" style={{ paddingLeft: 16, margin: 0 }}>
+            {names.slice(0, 12).map((name, index) => (
+              <li key={`${name}-${index}`}>{name}</li>
+            ))}
+            {names.length > 12 && <li>…and {names.length - 12} more</li>}
+          </ul>
+        )}
+      </Section>
+    </div>
+  );
+}
+
 function EnclosureInspector() {
   const presets = useAppStore((s) => s.presets);
   const enclosure = useAppStore((s) => s.project?.enclosure ?? null);
@@ -1238,6 +1488,15 @@ function EnclosureInspector() {
     void useAppStore
       .getState()
       .dispatch({ type: "setEnclosure", patch }, coalesce ? { coalesce } : undefined);
+  };
+
+  const setEnclosureGradient = (gradient: Gradient | null): void => {
+    void useAppStore
+      .getState()
+      .dispatch(
+        { type: "setEnclosureGradient", gradient },
+        { coalesce: "enclosure:gradient" },
+      );
   };
 
   const presetOptions: { value: string; label: string; disabled?: boolean }[] = presets.map(
@@ -1285,6 +1544,10 @@ function EnclosureInspector() {
         <ColorField
           label="Colour"
           value={enclosure.color}
+          gradient={
+            usesColor ? gradientPaintFromGradient(enclosure.gradient) : null
+          }
+          onGradientChange={(paint) => setEnclosureGradient(gradientFromPaint(paint))}
           disabled={!usesColor}
           title={MATERIAL_FIXED_COLOR_HINT}
           onChange={(color) => setEnclosure({ color }, "enclosure:color")}
@@ -1654,9 +1917,25 @@ export function InspectorPanel() {
     content = light ? <LightInspector light={light} /> : <EnclosureInspector />;
     selectedRef = light ? { kind: "light", id: light.id } : null;
     ownLocked = light?.locked ?? false;
+  } else if (selection.kind === "group") {
+    const group = findGroup(project.layers, selection.id);
+    const node = findLayerNode(project.layers, { kind: "group", id: selection.id });
+    key = `group-${selection.id}`;
+    content =
+      group && node ? (
+        <GroupInspector group={group} count={countNodeItems(node)} />
+      ) : (
+        <EnclosureInspector />
+      );
+    selectedRef = group ? { kind: "group", id: group.id } : null;
+    ownLocked = group?.locked ?? false;
+  } else if (selection.kind === "layers") {
+    key = `layers-${selection.refs.length}`;
+    content = <LayersInspector selection={selection} />;
   } else if (selection.kind === "background") {
     key = "background";
     content = <BackgroundInspector />;
+    ownLocked = project.background?.locked === true;
   } else {
     key = "enclosure";
     content = <EnclosureInspector />;
@@ -1672,7 +1951,12 @@ export function InspectorPanel() {
 
   const unlock = (): void => {
     const store = useAppStore.getState();
-    if (lockSource === "self" && selectedRef) {
+    if (lockSource === "self" && selection.kind === "background") {
+      void store.dispatch({
+        type: "setBackground",
+        patch: { locked: false },
+      });
+    } else if (lockSource === "self" && selectedRef) {
       void store.dispatch({
         type: "updateLayer",
         node: selectedRef,

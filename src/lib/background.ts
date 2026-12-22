@@ -3,11 +3,10 @@ import type {
   Background,
   BackgroundGradient,
   BackgroundPatch,
-  GradientStop,
   Rgb,
 } from "./types";
 import type { GradientPaint } from "./color";
-import { hexToRgb, rgbToHex } from "./format";
+import { gradientFromPaint, gradientPaintFromGradient } from "./gradient";
 import {
   BACKGROUND_SUMMARY_COLOR,
   BACKGROUND_SUMMARY_FLOOR,
@@ -27,6 +26,8 @@ export const DEFAULT_BACKGROUND: Background = {
   image: null,
   floor: true,
   shadow: 0.65,
+  visible: true,
+  locked: false,
 };
 
 export function resolveBackground(background?: Background | null): Background {
@@ -46,38 +47,14 @@ export function backgroundSummary(background: Background): string {
 
 /** Converts the stored sRGB gradient into the picker's hex-stop paint. */
 export function backgroundPaintGradient(background: Background): GradientPaint | null {
-  const gradient = background.gradient;
-  if (!gradient) {
-    return null;
-  }
-  return {
-    mode: gradient.kind,
-    angle: gradient.angle,
-    stops: gradient.stops.map((stop) => ({
-      position: stop.position,
-      color: rgbToHex(stop.color),
-    })),
-  };
+  return gradientPaintFromGradient(background.gradient);
 }
 
 /** Converts editable picker paint back into a stored sRGB background gradient. */
 export function paintToBackgroundGradient(
   paint: GradientPaint | null,
 ): BackgroundGradient | null {
-  if (!paint) {
-    return null;
-  }
-  const stops: GradientStop[] = paint.stops
-    .map((stop) => ({
-      position: stop.position,
-      color: hexToRgb(stop.color) ?? ([0, 0, 0] as Rgb),
-    }))
-    .sort((a, b) => a.position - b.position);
-  return {
-    kind: paint.mode,
-    angle: paint.angle,
-    stops,
-  };
+  return gradientFromPaint(paint);
 }
 
 /** SVG `preserveAspectRatio` for a background image fit mode. */

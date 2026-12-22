@@ -144,15 +144,19 @@ describe("LayersPanel", () => {
     expect(group?.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("collapses groups and toggles visibility and lock without selecting", () => {
+  it("selects groups, collapses them with the chevron and toggles visibility and lock without selecting", () => {
     const { container } = render(<LayersPanel project={makeProject()} />);
     const group = container.querySelector('[data-layer-key="group:10"]') as HTMLElement;
     fireEvent.click(group);
+    expect(select).toHaveBeenCalledWith({ kind: "group", id: 10 });
+    const chevron = within(group).getByRole("button", { name: "Collapse Parts" });
+    fireEvent.click(chevron);
     expect(dispatch).toHaveBeenCalledWith({
       type: "updateLayerGroup",
       id: 10,
       patch: { collapsed: true },
     });
+    select.mockClear();
 
     const row = container.querySelector('[data-layer-key="part:1"]') as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "Hide Drive" }));
@@ -214,17 +218,25 @@ describe("LayersPanel", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "addLayerGroup", parent: null });
   });
 
-  it("renders the pinned Background row below Enclosure and selects it", () => {
+  it("renders Enclosure as the tree root and Background as a separate fixed layer", () => {
     const { container } = render(<LayersPanel project={makeProject()} />);
+    const tree = container.querySelector(".layers-tree") as HTMLElement;
+    const enclosureRow = tree.querySelector('[data-layer-key="enclosure"]') as HTMLElement;
+    expect(enclosureRow.classList.contains("layer-row--enclosure")).toBe(true);
+    expect(enclosureRow.getAttribute("aria-expanded")).toBe("true");
+    expect(within(enclosureRow).getByText("Enclosure")).toBeTruthy();
+    // Every project layer is nested inside the Enclosure root.
+    expect(enclosureRow.parentElement?.querySelector('[data-layer-key="group:10"]')).toBeTruthy();
+
     const base = container.querySelector(".layers-base") as HTMLElement;
     const rows = base.querySelectorAll(".layer-row");
-    expect(rows).toHaveLength(2);
-    expect(rows[0].classList.contains("layer-row--enclosure")).toBe(true);
-    const backgroundRow = rows[1] as HTMLElement;
+    expect(rows).toHaveLength(1);
+    const backgroundRow = rows[0] as HTMLElement;
     expect(backgroundRow.classList.contains("layer-row--background")).toBe(true);
+    expect(backgroundRow.getAttribute("data-layer-key")).toBe("background");
     expect(backgroundRow.textContent).toContain("Background");
     expect(backgroundRow.textContent).toContain("Colour · Studio floor");
-    expect(backgroundRow.getAttribute("aria-pressed")).toBe("false");
+    expect(backgroundRow.getAttribute("aria-selected")).toBe("false");
 
     fireEvent.click(backgroundRow);
     expect(select).toHaveBeenCalledWith({ kind: "background" });
@@ -232,6 +244,60 @@ describe("LayersPanel", () => {
     select.mockClear();
     fireEvent.keyDown(backgroundRow, { key: "Enter" });
     expect(select).toHaveBeenCalledWith({ kind: "background" });
+  });
+
+  it("hides and locks the Background layer without allowing deletion", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    const backgroundRow = container.querySelector(
+      '[data-layer-key="background"]',
+    ) as HTMLElement;
+    fireEvent.click(within(backgroundRow).getByRole("button", { name: "Hide Background" }));
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "setBackground",
+      patch: { visible: false },
+    });
+    fireEvent.click(within(backgroundRow).getByRole("button", { name: "Lock Background" }));
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "setBackground",
+      patch: { locked: true },
+    });
+  });
+
+  it("selects multiple layers with Ctrl and ranges with Shift", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    const drive = container.querySelector('[data-layer-key="part:1"]') as HTMLElement;
+    const tone = container.querySelector('[data-layer-key="part:2"]') as HTMLElement;
+    const gain = container.querySelector('[data-layer-key="label:3"]') as HTMLElement;
+
+    fireEvent.click(drive);
+    expect(select).toHaveBeenLastCalledWith({ kind: "part", id: 1 });
+
+    fireEvent.click(tone, { ctrlKey: true });
+    expect(select).toHaveBeenLastCalledWith({ kind: "parts", ids: [1, 2] });
+
+    fireEvent.click(drive);
+    fireEvent.click(gain, { shiftKey: true });
+    expect(select).toHaveBeenLastCalledWith({
+      kind: "layers",
+      refs: [
+        { kind: "part", id: 1 },
+        { kind: "part", id: 2 },
+        { kind: "group", id: 11 },
+        { kind: "label", id: 3 },
+      ],
+    });
+  });
+
+  it("selects a group and deletes a folder with all its contents", () => {
+    const { container } = render(<LayersPanel project={makeProject()} />);
+    const group = container.querySelector('[data-layer-key="group:10"]') as HTMLElement;
+    fireEvent.contextMenu(group, { clientX: 30, clientY: 40 });
+    const remove = screen.getByRole("menuitem", {
+      name: "Delete group and contents",
+    }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(false);
+    fireEvent.click(remove);
+    expect(dispatch).toHaveBeenCalledWith({ type: "deleteLayerGroup", id: 10 });
   });
 
   it("summarises a colour backdrop without a studio floor", () => {

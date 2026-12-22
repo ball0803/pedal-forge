@@ -75,6 +75,8 @@ function makeProject(labels: Label[] = [makeLabel()]): Project {
       image: null,
       floor: true,
       shadow: 0.65,
+      visible: true,
+      locked: false,
     },
     parts: [],
     labels,

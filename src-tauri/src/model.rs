@@ -118,6 +118,12 @@ pub struct Part {
     pub finish: Finish,
     pub color: [f32; 3],
     pub aux_color: [f32; 3],
+    /// Optional gradient paint for `color`; takes precedence over it.
+    #[serde(default)]
+    pub color_gradient: Option<Gradient>,
+    /// Optional gradient paint for `aux_color`; takes precedence over it.
+    #[serde(default)]
+    pub aux_gradient: Option<Gradient>,
     pub on: bool,
     pub side: i8,
     pub value: f32,
@@ -233,6 +239,9 @@ pub struct Enclosure {
     pub corner: f32,
     pub material: EnclosureMaterial,
     pub color: [f32; 3],
+    /// Optional gradient paint for the enclosure colour; takes precedence over it.
+    #[serde(default)]
+    pub gradient: Option<Gradient>,
     pub screws: bool,
     #[serde(default)]
     pub art: Option<EnclosureArt>,
@@ -247,6 +256,9 @@ pub struct Label {
     pub z: f32,
     pub size: f32, // glyph height in mm
     pub color: [f32; 3],
+    /// Optional gradient paint for the label ink; takes precedence over `color`.
+    #[serde(default)]
+    pub gradient: Option<Gradient>,
     pub rotation: f32, // degrees
     pub font: u8,      // 0 Barlow Condensed SemiBold, 1 Barlow Medium
     /// Layer visibility (hidden layers are skipped by previews and exports).
@@ -387,7 +399,7 @@ fn default_bg_shadow() -> f32 {
     0.65
 }
 
-/// Direction of a background paint gradient.
+/// Direction of a paint gradient.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub enum GradientKind {
@@ -408,7 +420,7 @@ fn default_gradient_stops() -> Vec<GradientStop> {
     ]
 }
 
-/// One colour stop of the background gradient (CSS-style, sRGB 0..1).
+/// One colour stop of a paint gradient (CSS-style, sRGB 0..1).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GradientStop {
     /// Position along the gradient, 0..100.
@@ -419,9 +431,9 @@ pub struct GradientStop {
     pub color: [f32; 3],
 }
 
-/// Gradient paint for the background layer; shares the backdrop and floor.
+/// A linear or radial paint gradient shared by every gradient-capable field.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct BackgroundGradient {
+pub struct Gradient {
     #[serde(default = "default_gradient_kind")]
     pub kind: GradientKind,
     /// CSS degrees (180 = top to bottom, 90 = left to right); ignored for radial.
@@ -431,6 +443,9 @@ pub struct BackgroundGradient {
     #[serde(default = "default_gradient_stops")]
     pub stops: Vec<GradientStop>,
 }
+
+/// Backwards-compatible alias for the background gradient field.
+pub type BackgroundGradient = Gradient;
 
 /// The special Photoshop-style background layer: a studio backdrop behind the
 /// pedal plus an optional floor that catches its cast shadow. Backdrop and
@@ -442,7 +457,7 @@ pub struct Background {
     pub color: [f32; 3],
     /// Optional gradient paint; takes precedence over `color`.
     #[serde(default)]
-    pub gradient: Option<BackgroundGradient>,
+    pub gradient: Option<Gradient>,
     /// Optional imported PNG; when present it replaces the paint and textures
     /// the studio floor (managed artwork file).
     #[serde(default)]
@@ -453,6 +468,12 @@ pub struct Background {
     /// Cast shadow strength, 0 (none) .. 1 (full).
     #[serde(default = "default_bg_shadow")]
     pub shadow: f32,
+    /// Layer visibility; hidden backgrounds are skipped by previews and exports.
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// Locked layers stay selectable in the Layers panel but cannot be edited.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl Default for Background {
@@ -463,6 +484,8 @@ impl Default for Background {
             image: None,
             floor: true,
             shadow: default_bg_shadow(),
+            visible: true,
+            locked: false,
         }
     }
 }
@@ -542,6 +565,8 @@ pub fn default_project() -> Project {
             finish: brass,
             color: teal,
             aux_color: cream,
+            color_gradient: None,
+            aux_gradient: None,
             on: false,
             side: 0,
             value: *value,
@@ -577,6 +602,8 @@ pub fn default_project() -> Project {
         finish: brass,
         color: hex(0xff3b2f),
         aux_color: hex(0x5a0d0a),
+        color_gradient: None,
+        aux_gradient: None,
         on: true,
         side: 0,
         value: 0.5,
@@ -611,6 +638,8 @@ pub fn default_project() -> Project {
         finish: brass,
         color: hex(0xa9c6c1),
         aux_color: hex(0xa9c6c1),
+        color_gradient: None,
+        aux_gradient: None,
         on: true,
         side: 0,
         value: 0.5,
@@ -645,6 +674,8 @@ pub fn default_project() -> Project {
         finish: brass,
         color: teal,
         aux_color: cream,
+        color_gradient: None,
+        aux_gradient: None,
         on: false,
         side: 0,
         value: 0.5,
@@ -679,6 +710,8 @@ pub fn default_project() -> Project {
         finish: brass,
         color: brass_color(),
         aux_color: [0.02, 0.02, 0.02],
+        color_gradient: None,
+        aux_gradient: None,
         on: false,
         side: -1,
         value: 0.5,
@@ -713,6 +746,8 @@ pub fn default_project() -> Project {
         finish: brass,
         color: brass_color(),
         aux_color: [0.02, 0.02, 0.02],
+        color_gradient: None,
+        aux_gradient: None,
         on: false,
         side: 1,
         value: 0.5,
@@ -738,12 +773,12 @@ pub fn default_project() -> Project {
     });
 
     let labels = vec![
-        Label { id: alloc_id(), text: "VELVET DRIVE".into(), x: 0.0, z: -54.0, size: 3.4, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "DRIVE".into(), x: -17.0, z: -26.0, size: 2.35, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "TONE".into(), x: 0.0, z: -26.0, size: 2.35, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "LEVEL".into(), x: 17.0, z: -26.0, size: 2.35, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "STATUS".into(), x: -19.0, z: -5.5, size: 1.8, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "MODE".into(), x: 19.0, z: -5.5, size: 1.8, color: dark_text, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "VELVET DRIVE".into(), x: 0.0, z: -54.0, size: 3.4, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "DRIVE".into(), x: -17.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "TONE".into(), x: 0.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "LEVEL".into(), x: 17.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "STATUS".into(), x: -19.0, z: -5.5, size: 1.8, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "MODE".into(), x: 19.0, z: -5.5, size: 1.8, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
     ];
 
     let next_id = next_id;
@@ -761,6 +796,7 @@ pub fn default_project() -> Project {
             corner: 4.2,
             material: EnclosureMaterial::Powder,
             color: cream,
+            gradient: None,
             screws: true,
             art: None,
         },

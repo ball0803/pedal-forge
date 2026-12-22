@@ -163,8 +163,17 @@ describe("ColorPicker", () => {
     );
   });
 
-  it("switches between Solid, Linear and Radial paint modes", () => {
+  it("omits gradient paint modes when the field cannot store a gradient", () => {
     const view = render(<Harness />);
+    const dialog = openPicker(view);
+    expect(within(dialog).queryByRole("button", { name: "Solid" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Linear" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Radial" })).toBeNull();
+    expect(within(dialog).queryByRole("group", { name: "Colour mode" })).toBeNull();
+  });
+
+  it("switches between Solid, Linear and Radial paint modes", () => {
+    const view = render(<GradientHarness />);
     const dialog = openPicker(view);
     const solid = within(dialog).getByRole("button", { name: "Solid" });
     const linear = within(dialog).getByRole("button", { name: "Linear" });
@@ -313,7 +322,7 @@ describe("ColorPicker", () => {
   });
 
   it("edits gradient presets, stops and the vertical rail", () => {
-    const view = render(<Harness />);
+    const view = render(<GradientHarness />);
     const dialog = openPicker(view);
     fireEvent.click(within(dialog).getByRole("button", { name: "Linear" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Use Brass gradient" }));

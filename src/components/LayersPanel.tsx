@@ -58,7 +58,10 @@ import {
   layerColor,
   layerRefKey,
   layerRefsEqual,
+  layerTargetsEqual,
+  selectionFromTargets,
   selectionLayerRefs,
+  selectionTargets,
   type LayerFlags,
 } from "@/lib/layers";
 import type {
@@ -67,6 +70,7 @@ import type {
   LayerGroup,
   LayerNode,
   LayerRef,
+  LayerTarget,
   Light,
   Part,
   Project,
@@ -280,15 +284,43 @@ function itemCountLabel(count: number): string {
   return `${count} ${count === 1 ? "layer" : "layers"}`;
 }
 
+/** Rows in the order they appear in the panel, including collapsed roots. */
+function visibleTargetsInOrder(
+  project: Project,
+  enclosureCollapsed: boolean,
+): LayerTarget[] {
+  const out: LayerTarget[] = [{ kind: "enclosure" }];
+  if (!enclosureCollapsed) {
+    const walk = (nodes: readonly LayerNode[]): void => {
+      for (const node of nodes) {
+        out.push(layerNodeTarget(node));
+        if (node.kind === "group" && !node.group.collapsed) {
+          walk(node.group.children);
+        }
+      }
+    };
+    walk(project.layers);
+  }
+  out.push({ kind: "background" });
+  return out;
+}
+
+function layerNodeTarget(node: LayerNode): LayerRef {
+  return node.kind === "group"
+    ? { kind: "group", id: node.group.id }
+    : { kind: node.kind, id: node.id };
+}
+
 export function LayersPanel({ project }: { project: Project }) {
   const selection = useAppStore((s) => s.selection);
   const flags: LayerFlags = effectiveLayerFlags(project);
-  const selRefs = selectionLayerRefs(selection);
+  const selTargets = selectionTargets(selection);
 
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [drag, setDrag] = useState<LayerRef | null>(null);
   const [drop, setDrop] = useState<DropState>(null);
+  const [enclosureCollapsed, setEnclosureCollapsed] = useState(false);
 
   const dragRef = useRef<LayerRef | null>(null);
   const dropRef = useRef<DropState>(null);
@@ -296,6 +328,9 @@ export function LayersPanel({ project }: { project: Project }) {
   const cancelEditRef = useRef(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const lastRevealedSelection = useRef<Selection | null>(null);
+  const anchorRef = useRef<LayerTarget | null>(null);
+  const visibleTargetsRef = useRef<LayerTarget[]>([]);
+  visibleTargetsRef.current = visibleTargetsInOrder(project, enclosureCollapsed);
 
   const setEditingState = (next: EditingState | null): void => {
     editingRef.current = next;
@@ -328,6 +363,9 @@ export function LayersPanel({ project }: { project: Project }) {
     const refs = selectionLayerRefs(selection);
     if (refs.length === 0) {
       return;
+    }
+    if (enclosureCollapsed) {
+      setEnclosureCollapsed(false);
     }
     const collapsed = new Set<number>();
     for (const ref of refs) {
@@ -386,14 +424,81 @@ export function LayersPanel({ project }: { project: Project }) {
     void useAppStore.getState().dispatch(action);
   };
 
+  const selectTargets = (targets: readonly LayerTarget[]): void => {
+    useAppStore.getState().select(selectionFromTargets(targets));
+  };
+
+  const selectTarget = (target: LayerTarget): void => {
+    selectTargets([target]);
+  };
+
   const selectRef = (ref: LayerRef): void => {
-    if (ref.kind === "part") {
-      useAppStore.getState().select({ kind: "part", id: ref.id });
-    } else if (ref.kind === "label") {
-      useAppStore.getState().select({ kind: "label", id: ref.id });
-    } else if (ref.kind === "light") {
-      useAppStore.getState().select({ kind: "light", id: ref.id });
+    selectTarget(ref);
+  };
+
+  const handleTargetClick = (
+    event: ReactMouseEvent,
+    target: LayerTarget,
+  ): void => {
+    const isSelected = (candidate: LayerTarget): boolean =>
+      selTargets.some((selected) => layerTargetsEqual(selected, candidate));
+    const multi = event.ctrlKey || event.metaKey;
+    if (event.shiftKey) {
+      const order = visibleTargetsRef.current;
+      const targetIndex = order.findIndex((candidate) =>
+        layerTargetsEqual(candidate, target),
+      );
+      if (targetIndex < 0) {
+        return;
+      }
+      const currentTargets = selectionTargets(useAppStore.getState().selection);
+      const anchor = anchorRef.current ?? currentTargets[0] ?? target;
+      const anchorIndex = order.findIndex((candidate) =>
+        layerTargetsEqual(candidate, anchor),
+      );
+      if (anchorIndex < 0) {
+        anchorRef.current = target;
+        selectTargets([target]);
+        return;
+      }
+      const lo = Math.min(anchorIndex, targetIndex);
+      const hi = Math.max(anchorIndex, targetIndex);
+      const range = order.slice(lo, hi + 1);
+      if (multi) {
+        for (const selected of currentTargets) {
+          if (!range.some((candidate) => layerTargetsEqual(candidate, selected))) {
+            range.push(selected);
+          }
+        }
+      }
+      selectTargets(range);
+      return;
     }
+    if (multi) {
+      const currentTargets = selectionTargets(useAppStore.getState().selection);
+      const next = isSelected(target)
+        ? currentTargets.filter((candidate) => !layerTargetsEqual(candidate, target))
+        : [...currentTargets, target];
+      anchorRef.current = target;
+      selectTargets(next);
+      return;
+    }
+    anchorRef.current = target;
+    selectTarget(target);
+  };
+
+  const toggleBackgroundVisible = (): void => {
+    dispatch({
+      type: "setBackground",
+      patch: { visible: !(project.background?.visible ?? true) },
+    });
+  };
+
+  const toggleBackgroundLocked = (): void => {
+    dispatch({
+      type: "setBackground",
+      patch: { locked: !(project.background?.locked ?? false) },
+    });
   };
 
   const toggleGroup = (group: LayerGroup): void => {
@@ -636,16 +741,18 @@ export function LayersPanel({ project }: { project: Project }) {
   const openMenu = (event: ReactMouseEvent, ref: LayerRef): void => {
     event.preventDefault();
     event.stopPropagation();
-    if (ref.kind !== "group") {
-      selectRef(ref);
+    if (!selTargets.some((selected) => layerTargetsEqual(selected, ref))) {
+      anchorRef.current = ref;
+      selectTarget(ref);
     }
     setMenu({ ref, x: event.clientX, y: event.clientY });
   };
 
   const openMenuFromKeyboard = (element: HTMLElement, ref: LayerRef): void => {
     const rect = element.getBoundingClientRect();
-    if (ref.kind !== "group") {
-      selectRef(ref);
+    if (!selTargets.some((selected) => layerTargetsEqual(selected, ref))) {
+      anchorRef.current = ref;
+      selectTarget(ref);
     }
     setMenu({ ref, x: rect.left + 28, y: rect.bottom - 2 });
   };
@@ -659,11 +766,8 @@ export function LayersPanel({ project }: { project: Project }) {
     }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      if (info.group) {
-        toggleGroup(info.group);
-      } else {
-        selectRef(info.ref);
-      }
+      anchorRef.current = info.ref;
+      selectRef(info.ref);
       return;
     }
     if (event.key === "F2") {
@@ -693,7 +797,9 @@ export function LayersPanel({ project }: { project: Project }) {
   ): ReactNode => {
     const ref = info.ref;
     const key = layerRefKey(ref);
-    const selected = selRefs.some((selectedRef) => layerRefsEqual(selectedRef, ref));
+    const selected = selTargets.some((selectedRef) =>
+      layerTargetsEqual(selectedRef, ref),
+    );
     const effectivelyHidden = inheritedHidden || !info.ownVisible;
     const effectivelyLocked = inheritedLocked || info.ownLocked;
     const isEditing = editing !== null && layerRefsEqual(editing.ref, ref);
@@ -725,12 +831,8 @@ export function LayersPanel({ project }: { project: Project }) {
           style={{ paddingLeft: 4 + depth * 14 }}
           title={rowTooltip(info)}
           draggable={!isEditing}
-          onClick={() => {
-            if (info.group) {
-              toggleGroup(info.group);
-            } else {
-              selectRef(ref);
-            }
+          onClick={(event) => {
+            handleTargetClick(event, ref);
           }}
           onDoubleClick={(event) => {
             if (
@@ -1081,13 +1183,15 @@ export function LayersPanel({ project }: { project: Project }) {
     );
   };
 
-  const rootNodes = renderNodes(project.layers, 0, false, false);
+  const rootNodes = renderNodes(project.layers, 1, false, false);
   const totalItems =
     project.parts.length + project.labels.length + (project.lights?.length ?? 0) + 2;
   const enclosure = project.enclosure;
-  const enclosureSelected = selection.kind === "enclosure";
+  const enclosureSelected = selTargets.some((target) => target.kind === "enclosure");
   const background = resolveBackground(project.background);
-  const backgroundSelected = selection.kind === "background";
+  const backgroundSelected = selTargets.some((target) => target.kind === "background");
+  const backgroundVisible = background.visible !== false;
+  const backgroundLocked = background.locked === true;
   const backgroundSub = backgroundSummary(background);
 
   return (
@@ -1111,10 +1215,77 @@ export function LayersPanel({ project }: { project: Project }) {
       </header>
       <div className="layers-scroll">
         <div className="layers-tree" role="tree" aria-label={LAYERS_TITLE}>
-          {rootNodes.length === 0 ? (
-            <p className="layers-empty">{LAYERS_EMPTY}</p>
-          ) : (
-            rootNodes
+          <div
+            role="treeitem"
+            aria-level={1}
+            aria-selected={enclosureSelected}
+            aria-expanded={!enclosureCollapsed}
+            tabIndex={0}
+            data-layer-key="enclosure"
+            className={clsx(
+              "layer-row",
+              "layer-row--enclosure",
+              enclosureSelected && "is-selected",
+            )}
+            title={`${OUTLINE_ENCLOSURE} — ${enclosure.preset} · ${formatEnclosureDims(enclosure)}`}
+            onClick={(event) => handleTargetClick(event, { kind: "enclosure" })}
+            onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) {
+                return;
+              }
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                anchorRef.current = { kind: "enclosure" };
+                selectTarget({ kind: "enclosure" });
+              } else if (event.key === "ArrowLeft" && !enclosureCollapsed) {
+                event.preventDefault();
+                setEnclosureCollapsed(true);
+              } else if (event.key === "ArrowRight" && enclosureCollapsed) {
+                event.preventDefault();
+                setEnclosureCollapsed(false);
+              }
+            }}
+          >
+            <button
+              type="button"
+              className="layer-chevron"
+              tabIndex={-1}
+              draggable={false}
+              aria-label={
+                enclosureCollapsed ? `Expand ${OUTLINE_ENCLOSURE}` : `Collapse ${OUTLINE_ENCLOSURE}`
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                setEnclosureCollapsed((collapsed) => !collapsed);
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              {enclosureCollapsed ? (
+                <IconChevronRight size={13} />
+              ) : (
+                <IconChevronDown size={13} />
+              )}
+            </button>
+            <span className="layer-color" aria-hidden="true" />
+            <span className="layer-icon">
+              <IconBox size={16} />
+            </span>
+            <span className="layer-main layer-main--stack">
+              <span className="layer-title">{OUTLINE_ENCLOSURE}</span>
+              <span className="layer-sub">
+                {shortPresetName(enclosure.preset)} · {formatEnclosureDims(enclosure)}
+              </span>
+            </span>
+          </div>
+          {!enclosureCollapsed && (
+            <div role="group" className="layer-children">
+              {rootNodes.length === 0 ? (
+                <p className="layers-empty">{LAYERS_EMPTY}</p>
+              ) : (
+                rootNodes
+              )}
+            </div>
           )}
           {drag !== null && (
             <div
@@ -1131,50 +1302,29 @@ export function LayersPanel({ project }: { project: Project }) {
       </div>
       <div className="layers-base">
         <div
-          role="button"
-          aria-pressed={enclosureSelected}
+          role="treeitem"
+          aria-level={1}
+          aria-selected={backgroundSelected}
           tabIndex={0}
-          className={clsx(
-            "layer-row",
-            "layer-row--enclosure",
-            enclosureSelected && "is-selected",
-          )}
-          title={`${OUTLINE_ENCLOSURE} — ${enclosure.preset} · ${formatEnclosureDims(enclosure)}`}
-          onClick={() => useAppStore.getState().select({ kind: "enclosure" })}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              useAppStore.getState().select({ kind: "enclosure" });
-            }
-          }}
-        >
-          <span className="layer-chevron-spacer" aria-hidden="true" />
-          <span className="layer-color" aria-hidden="true" />
-          <span className="layer-icon">
-            <IconBox size={16} />
-          </span>
-          <span className="layer-main layer-main--stack">
-            <span className="layer-title">{OUTLINE_ENCLOSURE}</span>
-            <span className="layer-sub">
-              {shortPresetName(enclosure.preset)} · {formatEnclosureDims(enclosure)}
-            </span>
-          </span>
-        </div>
-        <div
-          role="button"
-          aria-pressed={backgroundSelected}
-          tabIndex={0}
+          data-layer-key="background"
           className={clsx(
             "layer-row",
             "layer-row--background",
             backgroundSelected && "is-selected",
+            !backgroundVisible && "is-hidden",
+            !backgroundVisible && "is-own-hidden",
+            backgroundLocked && "is-locked",
           )}
           title={`${OUTLINE_BACKGROUND} — ${backgroundSub}`}
-          onClick={() => useAppStore.getState().select({ kind: "background" })}
+          onClick={(event) => handleTargetClick(event, { kind: "background" })}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) {
+              return;
+            }
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
-              useAppStore.getState().select({ kind: "background" });
+              anchorRef.current = { kind: "background" };
+              selectTarget({ kind: "background" });
             }
           }}
         >
@@ -1187,6 +1337,38 @@ export function LayersPanel({ project }: { project: Project }) {
             <span className="layer-title">{OUTLINE_BACKGROUND}</span>
             <span className="layer-sub">{backgroundSub}</span>
           </span>
+          <button
+            type="button"
+            className={clsx("layer-icon-btn", !backgroundVisible && "is-off")}
+            draggable={false}
+            aria-label={`${backgroundVisible ? LAYERS_HIDE : LAYERS_SHOW} ${OUTLINE_BACKGROUND}`}
+            aria-pressed={!backgroundVisible}
+            title={backgroundVisible ? LAYERS_HIDE : LAYERS_SHOW}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleBackgroundVisible();
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            {backgroundVisible ? <IconEye size={14} /> : <IconEyeOff size={14} />}
+          </button>
+          <button
+            type="button"
+            className={clsx("layer-icon-btn", backgroundLocked && "is-on")}
+            draggable={false}
+            aria-label={`${backgroundLocked ? LAYERS_UNLOCK : LAYERS_LOCK} ${OUTLINE_BACKGROUND}`}
+            aria-pressed={backgroundLocked}
+            title={backgroundLocked ? LAYERS_UNLOCK : LAYERS_LOCK}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleBackgroundLocked();
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            {backgroundLocked ? <IconLock size={14} /> : <IconUnlock size={14} />}
+          </button>
         </div>
       </div>
       {menu && renderMenu()}

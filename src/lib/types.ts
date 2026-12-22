@@ -61,6 +61,10 @@ export interface Part {
   finish: Finish;
   color: Rgb;
   aux_color: Rgb;
+  /** Optional gradient paint for `color`; takes precedence over it. */
+  color_gradient?: Gradient | null;
+  /** Optional gradient paint for `aux_color`; takes precedence over it. */
+  aux_gradient?: Gradient | null;
   /** Toggle right, LED lit, footswitch pressed. */
   on: boolean;
   /** Jack side: -1 left (input), 1 right (output), 0 for top-face parts. */
@@ -114,28 +118,36 @@ export interface Enclosure {
   corner: number;
   material: EnclosureMaterial;
   color: Rgb;
+  /** Optional gradient paint for the enclosure colour; takes precedence over it. */
+  gradient?: Gradient | null;
   screws: boolean;
   art?: EnclosureArt | null;
 }
 
-/** Direction of a background paint gradient. */
+/** Direction of a paint gradient. */
 export type GradientKind = "linear" | "radial";
 
-/** One colour stop of the background gradient (position 0..100, sRGB 0..1). */
+/** One colour stop of a gradient (position 0..100, sRGB 0..1). */
 export interface GradientStop {
   position: number;
   color: Rgb;
 }
 
 /**
- * Gradient paint for the background layer. Shares the backdrop and floor;
- * angles use CSS degrees (180 = top to bottom, 90 = left to right).
+ * A linear or radial paint gradient. Angles use CSS degrees (180 = top to
+ * bottom, 90 = left to right); radial gradients ignore the angle.
  */
-export interface BackgroundGradient {
+export interface Gradient {
   kind: GradientKind;
   angle: number;
   stops: GradientStop[];
 }
+
+/** Backwards-compatible alias for gradients stored on the background layer. */
+export type BackgroundGradient = Gradient;
+
+/** Which colour slot of a part a gradient edit targets. */
+export type GradientSlot = "color" | "aux";
 
 /**
  * The special Photoshop-style background layer: a studio backdrop behind the
@@ -153,6 +165,10 @@ export interface Background {
   floor: boolean;
   /** Cast shadow strength, 0..1. */
   shadow: number;
+  /** Layer visibility; hidden backgrounds are skipped by previews and exports. */
+  visible: boolean;
+  /** Locked layers stay selectable in the Layers panel but cannot be edited. */
+  locked: boolean;
 }
 
 export interface Label {
@@ -163,6 +179,8 @@ export interface Label {
   /** Glyph height, millimetres. */
   size: number;
   color: Rgb;
+  /** Optional gradient paint for the label ink; takes precedence over `color`. */
+  gradient?: Gradient | null;
   /** Degrees. */
   rotation: number;
   /** 0 = Barlow Condensed SemiBold, 1 = Barlow Medium. */
@@ -309,11 +327,19 @@ export interface Preflight {
   error: string | null;
 }
 
+/** Any row in the Layers panel, including the fixed Enclosure and Background rows. */
+export type LayerTarget =
+  | LayerRef
+  | { kind: "enclosure" }
+  | { kind: "background" };
+
 export type Selection =
   | { kind: "part"; id: number }
   | { kind: "parts"; ids: number[] }
   | { kind: "label"; id: number }
   | { kind: "light"; id: number }
+  | { kind: "group"; id: number }
+  | { kind: "layers"; refs: LayerTarget[] }
   | { kind: "enclosure" }
   | { kind: "background" };
 
@@ -391,12 +417,15 @@ export interface BackgroundPatch {
   color?: Rgb;
   floor?: boolean;
   shadow?: number;
+  visible?: boolean;
+  locked?: boolean;
 }
 
 export type Action =
   | { type: "setProjectName"; name: string }
   | { type: "applyPreset"; preset: string }
   | { type: "setEnclosure"; patch: EnclosurePatch }
+  | { type: "setEnclosureGradient"; gradient: Gradient | null }
   | { type: "setEnclosureArt"; art: EnclosureArt }
   | { type: "updateEnclosureArt"; patch: EnclosureArtPatch }
   | { type: "clearEnclosureArt" }
@@ -411,6 +440,7 @@ export type Action =
   | { type: "deletePart"; id: number }
   | { type: "movePart"; id: number; x: number; z: number }
   | { type: "updatePart"; id: number; patch: PartPatch }
+  | { type: "setPartGradient"; id: number; slot: GradientSlot; gradient: Gradient | null }
   | { type: "setComponent"; id: number; component: string }
   | { type: "resetPartSize"; id: number }
   | { type: "resetAllSizes" }
@@ -419,6 +449,7 @@ export type Action =
   | { type: "addSymbol"; id: string }
   | { type: "deleteLabel"; id: number }
   | { type: "updateLabel"; id: number; patch: LabelPatch }
+  | { type: "setLabelGradient"; id: number; gradient: Gradient | null }
   | { type: "addLight"; kind: LightKind }
   | { type: "duplicateLight"; id: number }
   | { type: "deleteLight"; id: number }

@@ -1,8 +1,12 @@
 import { useAppStore } from "@/state/store";
 import { formatAccelerator } from "./format";
 import { DESKTOP_ONLY_EXPORT } from "./labels";
-import { isSelectionLocked } from "./layers";
-import type { Selection, ViewMode } from "./types";
+import {
+  ancestorGroupIds,
+  isSelectionLocked,
+  selectionTargets,
+} from "./layers";
+import type { LayerTarget, Selection, ViewMode } from "./types";
 
 /**
  * The command table shared by the menu bar, toolbar tooltips, the shortcuts
@@ -128,9 +132,15 @@ export function commandDisabledReason(id: CommandId, ctx: CommandContext): strin
         ? null
         : "Select a part, label or light to duplicate";
     case "edit.delete":
-      return ctx.selection.kind === "enclosure"
-        ? "Select a part, label or light to delete"
-        : null;
+      return selectionTargets(ctx.selection).some(
+        (target) =>
+          target.kind === "part" ||
+          target.kind === "label" ||
+          target.kind === "light" ||
+          target.kind === "group",
+      )
+        ? null
+        : "Select a part, label or light to delete";
     default:
       return null;
   }
@@ -150,23 +160,39 @@ export function currentCommandContext(): CommandContext {
 
 export const ZOOM_STEP = 0.15;
 
-/** Deletes the selected part(s), label or scene light through a core action. */
+/** Deletes the selected parts/labels/lights and folders (with their contents). */
 export function deleteSelection(): void {
   const state = useAppStore.getState();
   const selection = state.selection;
-  if (state.project && isSelectionLocked(state.project, selection)) {
+  const project = state.project;
+  if (!project || isSelectionLocked(project, selection)) {
     return;
   }
-  if (selection.kind === "part") {
-    void state.dispatch({ type: "deletePart", id: selection.id });
-  } else if (selection.kind === "parts") {
-    for (const id of selection.ids) {
-      void state.dispatch({ type: "deletePart", id });
+  const targets = selectionTargets(selection).filter(
+    (target): target is Exclude<LayerTarget, { kind: "enclosure" } | { kind: "background" }> =>
+      target.kind === "part" ||
+      target.kind === "label" ||
+      target.kind === "light" ||
+      target.kind === "group",
+  );
+  const selectedGroups = new Set(
+    targets.filter((target) => target.kind === "group").map((target) => (target as { id: number }).id),
+  );
+  for (const target of targets) {
+    // Deleting a folder removes everything inside it, so skip nested rows.
+    const ancestors = ancestorGroupIds(project.layers, target);
+    if (ancestors.some((id) => selectedGroups.has(id))) {
+      continue;
     }
-  } else if (selection.kind === "label") {
-    void state.dispatch({ type: "deleteLabel", id: selection.id });
-  } else if (selection.kind === "light") {
-    void state.dispatch({ type: "deleteLight", id: selection.id });
+    if (target.kind === "part") {
+      void state.dispatch({ type: "deletePart", id: target.id });
+    } else if (target.kind === "label") {
+      void state.dispatch({ type: "deleteLabel", id: target.id });
+    } else if (target.kind === "light") {
+      void state.dispatch({ type: "deleteLight", id: target.id });
+    } else if (target.kind === "group") {
+      void state.dispatch({ type: "deleteLayerGroup", id: target.id });
+    }
   }
 }
 

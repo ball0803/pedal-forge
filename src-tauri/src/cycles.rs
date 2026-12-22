@@ -4,7 +4,29 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 
-use crate::model::{EnclosureMaterial, PartKind, Project};
+use crate::model::{EnclosureMaterial, Gradient, GradientKind, PartKind, Project};
+use crate::raster::part_gradient_frame;
+
+/// Serializes an optional model gradient into the wire shape consumed by Blender.
+fn gradient_json(gradient: Option<&Gradient>) -> serde_json::Value {
+    let Some(g) = gradient else {
+        return serde_json::Value::Null;
+    };
+    let kind = match g.kind {
+        GradientKind::Linear => "linear",
+        GradientKind::Radial => "radial",
+    };
+    let stops: Vec<serde_json::Value> = g
+        .stops
+        .iter()
+        .map(|s| serde_json::json!({ "position": s.position, "color": s.color }))
+        .collect();
+    serde_json::json!({
+        "kind": kind,
+        "angle": g.angle,
+        "stops": stops,
+    })
+}
 
 /// Resource root override supplied by the application at startup (bundled app resources).
 static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -288,10 +310,16 @@ pub fn spec_json_with_projection(
                         .collect()
                 })
                 .unwrap_or_default();
+            let frame = part_gradient_frame(p);
             let mut obj = serde_json::json!({
                 "id": ids[i], "kind": kind, "name": p.name,
                 "x": p.x, "z": p.z, "size": crate::components::part_size(p), "style": p.style,
                 "finish": finish, "color": p.color, "aux_color": p.aux_color,
+                "color_gradient": gradient_json(p.color_gradient.as_ref()),
+                "aux_gradient": gradient_json(p.aux_gradient.as_ref()),
+                "gradient_frame": {
+                    "cx": frame.cx, "cz": frame.cz, "hx": frame.hx, "hz": frame.hz,
+                },
                 "on": p.on, "side": p.side, "value": p.value,
                 "component": p.component, "component_kind": component_kind,
                 "embed": p.embed, "component_meshes": meshes,
@@ -327,7 +355,8 @@ pub fn spec_json_with_projection(
         .map(|l| {
             serde_json::json!({
                 "text": l.text, "x": l.x, "z": l.z, "size": l.size,
-                "color": l.color, "rotation": l.rotation, "font": l.font,
+                "color": l.color, "gradient": gradient_json(l.gradient.as_ref()),
+                "rotation": l.rotation, "font": l.font,
             })
         })
         .collect();
@@ -371,29 +400,16 @@ pub fn spec_json_with_projection(
             "height": art.height,
         }))
     });
-    let bg_gradient = bg.gradient.as_ref().map(|g| {
-        let kind = match g.kind {
-            crate::model::GradientKind::Linear => "linear",
-            crate::model::GradientKind::Radial => "radial",
-        };
-        let stops: Vec<serde_json::Value> = g
-            .stops
-            .iter()
-            .map(|s| serde_json::json!({ "position": s.position, "color": s.color }))
-            .collect();
-        serde_json::json!({
-            "kind": kind,
-            "angle": g.angle,
-            "stops": stops,
-        })
-    });
+    let bg_gradient = gradient_json(bg.gradient.as_ref());
     serde_json::json!({
         "name": project.name,
         "projection": projection.as_str(),
         "enclosure": {
             "w": project.enclosure.w, "d": project.enclosure.d, "h": project.enclosure.h,
             "corner": project.enclosure.corner, "material": mat,
-            "color": project.enclosure.color, "screws": project.enclosure.screws,
+            "color": project.enclosure.color,
+            "gradient": gradient_json(project.enclosure.gradient.as_ref()),
+            "screws": project.enclosure.screws,
             "art": art,
         },
         "background": {
@@ -401,6 +417,8 @@ pub fn spec_json_with_projection(
             "gradient": bg_gradient,
             "floor": bg.floor,
             "shadow": bg.shadow,
+            "visible": bg.visible,
+            "locked": bg.locked,
             "image": bg_image,
         },
         "parts": parts,
@@ -800,7 +818,10 @@ pub fn bake_cycles_with(
     let labels_json: Vec<serde_json::Value> = project
         .labels
         .iter()
-        .map(|l| serde_json::json!({ "text": l.text, "x": l.x, "z": l.z, "size": l.size, "rotation": l.rotation }))
+        .map(|l| serde_json::json!({
+            "text": l.text, "x": l.x, "z": l.z, "size": l.size,
+            "rotation": l.rotation, "gradient": gradient_json(l.gradient.as_ref()),
+        }))
         .collect();
     let layout = serde_json::json!({
         "version": 3,
@@ -812,6 +833,7 @@ pub fn bake_cycles_with(
             "preset": project.enclosure.preset,
             "width": project.enclosure.w, "depth": project.enclosure.d, "height": project.enclosure.h,
             "material": format!("{:?}", project.enclosure.material), "color": project.enclosure.color,
+            "gradient": gradient_json(project.enclosure.gradient.as_ref()),
         },
         "assets": { "faceplate": "faceplate.png", "hero": "pedal-hero.png", "labels": null },
         "parts": json_parts,
@@ -999,6 +1021,37 @@ mod tests {
     }
 
     #[test]
+    fn spec_includes_entity_gradients_and_part_frames() {
+        let mut p = default_project();
+        let base = spec_json(&p);
+        assert!(base["enclosure"]["gradient"].is_null());
+        assert!(base["parts"][0]["color_gradient"].is_null());
+        assert!(base["parts"][0]["aux_gradient"].is_null());
+        assert!(base["labels"][0]["gradient"].is_null());
+
+        let gradient = crate::model::Gradient {
+            kind: crate::model::GradientKind::Linear,
+            angle: 180.0,
+            stops: vec![
+                crate::model::GradientStop { position: 0.0, color: [1.0, 0.0, 0.0] },
+                crate::model::GradientStop { position: 100.0, color: [0.0, 0.0, 1.0] },
+            ],
+        };
+        p.enclosure.gradient = Some(gradient.clone());
+        p.parts[0].color_gradient = Some(gradient.clone());
+        p.parts[0].aux_gradient = Some(gradient.clone());
+        p.labels[0].gradient = Some(gradient);
+
+        let spec = spec_json(&p);
+        assert_eq!(spec["enclosure"]["gradient"]["kind"], "linear");
+        assert_eq!(spec["parts"][0]["color_gradient"]["stops"].as_array().unwrap().len(), 2);
+        assert_eq!(spec["parts"][0]["aux_gradient"]["angle"], 180.0);
+        assert!(spec["parts"][0]["gradient_frame"]["hx"].as_f64().unwrap() > 0.0);
+        assert!(spec["parts"][0]["gradient_frame"]["hz"].as_f64().unwrap() > 0.0);
+        assert_eq!(spec["labels"][0]["gradient"]["kind"], "linear");
+    }
+
+    #[test]
     fn spec_includes_background_defaults_and_resolved_image() {
         let mut p = default_project();
         let spec = spec_json(&p);
@@ -1008,6 +1061,7 @@ mod tests {
         assert!(bg.get("bottom").is_none());
         assert!(bg.get("floor_color").is_none());
         assert_eq!(bg["floor"], true);
+        assert_eq!(bg["visible"], true);
         assert!((bg["shadow"].as_f64().unwrap() - 0.65).abs() < 1e-6);
         let color = bg["color"].as_array().unwrap();
         assert!((color[0].as_f64().unwrap() - 22.0 / 255.0).abs() < 1e-6);

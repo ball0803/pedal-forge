@@ -5,6 +5,7 @@ import { DEFAULT_BACKGROUND } from "@/lib/background";
 import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
+  type Gradient,
   type Label,
   type Part,
   type PreviewFrame,
@@ -218,11 +219,44 @@ describe("FastStage", () => {
     expect(rect?.getAttribute("height")).toBe(String(LOGICAL_HEIGHT));
     expect(rect?.getAttribute("x")).toBe("0");
     expect(rect?.getAttribute("y")).toBe("0");
+    const frame = view.container.querySelector(".stage-frame") as HTMLElement | null;
+    expect(frame?.classList.contains("has-no-background")).toBe(false);
     const floor = view.container.querySelector(".fast-floor") as SVGRectElement | null;
     expect(floor?.getAttribute("fill")).toBe("rgb(204, 51, 26)");
     expect(view.container.querySelector("[data-floor-shadow]")).not.toBeNull();
     expect(view.container.querySelector("#fast-bg-linear")).toBeNull();
     expect(view.container.querySelector("#fast-bg-radial")).toBeNull();
+  });
+
+  it("hides the backdrop, image and floor when the background layer is hidden", async () => {
+    const project = makeProject();
+    project.background = {
+      ...DEFAULT_BACKGROUND,
+      visible: false,
+      floor: true,
+      shadow: 0.5,
+      image: {
+        file: "hidden-bg.png",
+        name: "hidden-bg.png",
+        width: 1600,
+        height: 900,
+        fit: "Cover",
+        rotation: 0,
+        wrap_sides: false,
+      },
+    };
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocked.artworkSrc).toHaveBeenCalledWith("hidden-bg.png");
+    expect(view.container.querySelector(".fast-background")).toBeNull();
+    expect(view.container.querySelector(".fast-floor")).toBeNull();
+    expect(view.container.querySelector("[data-floor-shadow]")).toBeNull();
+    expect(view.container.querySelector("[data-background-image]")).toBeNull();
+    const frame = view.container.querySelector(".stage-frame") as HTMLElement | null;
+    expect(frame?.classList.contains("has-no-background")).toBe(true);
   });
 
   it("renders a linear gradient backdrop shared by the studio floor", () => {
@@ -308,6 +342,60 @@ describe("FastStage", () => {
     expect(floor?.getAttribute("fill")).toBe("url(#fast-bg-radial)");
     expect(view.container.querySelector("[data-floor-shadow]")).not.toBeNull();
     expect(view.container.querySelector("#fast-bg-linear")).toBeNull();
+  });
+
+  it("renders enclosure, part and label gradients in the fast stage", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const gradient: Gradient = {
+      kind: "linear",
+      angle: 90,
+      stops: [
+        { position: 0, color: [1, 0, 0] },
+        { position: 100, color: [0, 0, 1] },
+      ],
+    };
+    const project = makeProject();
+    project.enclosure = { ...project.enclosure, gradient };
+    project.parts[0] = {
+      ...project.parts[0],
+      color_gradient: gradient,
+      aux_gradient: gradient,
+    };
+    project.labels[0] = { ...project.labels[0], gradient };
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+
+    const encDef = view.container.querySelector("#fast-grad-enclosure");
+    expect(encDef).not.toBeNull();
+    expect(encDef?.getAttribute("gradientUnits")).toBe("userSpaceOnUse");
+    expect(
+      Array.from(encDef?.querySelectorAll("stop") ?? []).map((stop) =>
+        stop.getAttribute("stop-color"),
+      ),
+    ).toEqual(["rgb(255, 0, 0)", "rgb(0, 0, 255)"]);
+    expect(view.container.querySelector('[fill="url(#fast-grad-enclosure)"]')).not.toBeNull();
+
+    expect(view.container.querySelector("#fast-grad-part-1-color-base")).not.toBeNull();
+    expect(view.container.querySelector("#fast-grad-part-1-aux-base")).not.toBeNull();
+    const partGroup = view.container.querySelector('[data-part-id="1"]');
+    expect(
+      partGroup?.querySelector('[fill="url(#fast-grad-part-1-color-base)"]'),
+    ).toBeTruthy();
+
+    const label = view.container.querySelector(".stage-label") as HTMLElement;
+    expect(label.style.backgroundImage).toContain("linear-gradient(90deg");
+    expect(label.style.backgroundClip).toBe("text");
+    expect(label.style.color).toBe("transparent");
   });
 
   it("hides the floor and floor shadow when the floor is off", () => {

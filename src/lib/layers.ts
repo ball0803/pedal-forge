@@ -12,6 +12,7 @@ import type {
   LayerGroup,
   LayerNode,
   LayerRef,
+  LayerTarget,
   Project,
   Selection,
 } from "./types";
@@ -70,15 +71,83 @@ export function layerNodeRef(node: LayerNode): LayerRef {
   return { kind: node.kind, id: node.id };
 }
 
-/** Every layer node addressed by a selection (empty for special rows). */
-export function selectionLayerRefs(selection: Selection): LayerRef[] {
-  if (selection.kind === "enclosure" || selection.kind === "background") {
-    return [];
+/** Stable key for any row in the Layers panel (including fixed rows). */
+export function layerTargetKey(target: LayerTarget): string {
+  if (target.kind === "background" || target.kind === "enclosure") {
+    return target.kind;
+  }
+  return layerRefKey(target);
+}
+
+export function layerTargetsEqual(a: LayerTarget, b: LayerTarget): boolean {
+  if (a.kind !== b.kind) {
+    return false;
+  }
+  if (a.kind === "background" || a.kind === "enclosure") {
+    return true;
+  }
+  return a.id === (b as { id: number }).id;
+}
+
+/** Every Layers-panel row addressed by a selection, in order. */
+export function selectionTargets(selection: Selection): LayerTarget[] {
+  if (selection.kind === "enclosure") {
+    return [{ kind: "enclosure" }];
+  }
+  if (selection.kind === "background") {
+    return [{ kind: "background" }];
+  }
+  if (selection.kind === "layers") {
+    return selection.refs;
   }
   if (selection.kind === "parts") {
     return selection.ids.map((id) => ({ kind: "part", id }));
   }
   return [{ kind: selection.kind, id: selection.id }];
+}
+
+/** Builds a canonical selection from layer rows (single, part multi, or mixed). */
+export function selectionFromTargets(targets: readonly LayerTarget[]): Selection {
+  const unique: LayerTarget[] = [];
+  const seen = new Set<string>();
+  for (const target of targets) {
+    const key = layerTargetKey(target);
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(target);
+    }
+  }
+  if (unique.length === 0) {
+    return { kind: "enclosure" };
+  }
+  if (unique.length === 1) {
+    const only = unique[0];
+    if (only.kind === "enclosure" || only.kind === "background") {
+      return only;
+    }
+    if (only.kind === "part") {
+      return { kind: "part", id: only.id };
+    }
+    if (only.kind === "label") {
+      return { kind: "label", id: only.id };
+    }
+    if (only.kind === "light") {
+      return { kind: "light", id: only.id };
+    }
+    return { kind: "group", id: only.id };
+  }
+  if (unique.every((target) => target.kind === "part")) {
+    return { kind: "parts", ids: unique.map((target) => (target as { id: number }).id) };
+  }
+  return { kind: "layers", refs: unique };
+}
+
+/** Layer tree refs addressed by a selection (special rows excluded). */
+export function selectionLayerRefs(selection: Selection): LayerRef[] {
+  return selectionTargets(selection).filter(
+    (target): target is LayerRef =>
+      target.kind !== "enclosure" && target.kind !== "background",
+  );
 }
 
 export function selectionLayerRef(selection: Selection): LayerRef | null {
@@ -87,13 +156,13 @@ export function selectionLayerRef(selection: Selection): LayerRef | null {
 
 /** Part ids addressed by a selection, in selection order. */
 export function selectionPartIds(selection: Selection): number[] {
-  if (selection.kind === "part") {
-    return [selection.id];
+  const ids: number[] = [];
+  for (const target of selectionTargets(selection)) {
+    if (target.kind === "part" && !ids.includes(target.id)) {
+      ids.push(target.id);
+    }
   }
-  if (selection.kind === "parts") {
-    return selection.ids;
-  }
-  return [];
+  return ids;
 }
 
 /* Tree lookup -------------------------------------------------------------- */
@@ -371,13 +440,30 @@ export function isRefLocked(flags: LayerFlags, ref: LayerRef): boolean {
   return false;
 }
 
+export function isTargetLocked(
+  project: Project,
+  target: LayerTarget,
+  flags: LayerFlags = effectiveLayerFlags(project),
+): boolean {
+  if (target.kind === "background") {
+    return project.background?.locked === true;
+  }
+  if (target.kind === "enclosure") {
+    return false;
+  }
+  if (target.kind === "group") {
+    return lockedAncestorGroupId(project.layers, target) !== null;
+  }
+  return isRefLocked(flags, target);
+}
+
 export function isSelectionLocked(project: Project, selection: Selection): boolean {
-  const refs = selectionLayerRefs(selection);
-  if (refs.length === 0) {
+  const targets = selectionTargets(selection);
+  if (targets.length === 0) {
     return false;
   }
   const flags = effectiveLayerFlags(project);
-  return refs.some((ref) => isRefLocked(flags, ref));
+  return targets.some((target) => isTargetLocked(project, target, flags));
 }
 
 /* Label draw order -------------------------------------------------------- */

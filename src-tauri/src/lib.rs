@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Pedal Forge backend: the Rust core exposed to the Tauri interface.
 
 pub mod actions;
@@ -469,6 +470,16 @@ fn ensure_rgb(c: [f32; 3], what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Normalizes a stored gradient, dropping it when its stops are not usable.
+fn normalize_stored_gradient(slot: &mut Option<model::Gradient>) {
+    if let Some(gradient) = slot.clone() {
+        match crate::actions::normalize_gradient(&gradient) {
+            Ok(normalized) => *slot = Some(normalized),
+            Err(_) => *slot = None,
+        }
+    }
+}
+
 fn validate_project(project: &mut Project) -> Result<(), String> {
     if project.schema_version > model::SCHEMA_VERSION {
         return Err(format!(
@@ -482,6 +493,7 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
     ensure_finite(project.enclosure.h, "enclosure.h")?;
     ensure_finite(project.enclosure.corner, "enclosure.corner")?;
     ensure_rgb(project.enclosure.color, "enclosure.color")?;
+    normalize_stored_gradient(&mut project.enclosure.gradient);
     if let Some(art) = project.enclosure.art.clone() {
         let valid = art::valid_file_name(&art.file)
             && art.width > 0
@@ -498,12 +510,7 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
     ensure_rgb(project.background.color, "background.color")?;
     ensure_finite(project.background.shadow, "background.shadow")?;
     project.background.shadow = project.background.shadow.clamp(0.0, 1.0);
-    if let Some(gradient) = project.background.gradient.clone() {
-        match crate::actions::normalize_gradient(&gradient) {
-            Ok(normalized) => project.background.gradient = Some(normalized),
-            Err(_) => project.background.gradient = None,
-        }
-    }
+    normalize_stored_gradient(&mut project.background.gradient);
     if let Some(image) = project.background.image.clone() {
         let valid = art::valid_file_name(&image.file)
             && image.width > 0
@@ -535,6 +542,8 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
         part.indicator_steps = part.indicator_steps.clamp(2, 20);
         ensure_rgb(part.color, &format!("{what}.color"))?;
         ensure_rgb(part.aux_color, &format!("{what}.aux_color"))?;
+        normalize_stored_gradient(&mut part.color_gradient);
+        normalize_stored_gradient(&mut part.aux_gradient);
         // Drop component ids that are unknown or belong to another part kind.
         if !part.component.is_empty() {
             let ok = crate::components::component_def(&part.component)
@@ -553,13 +562,14 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
             }
         }
     }
-    for (i, label) in project.labels.iter().enumerate() {
+    for (i, label) in project.labels.iter_mut().enumerate() {
         let what = format!("labels[{i}]");
         ensure_finite(label.x, &format!("{what}.x"))?;
         ensure_finite(label.z, &format!("{what}.z"))?;
         ensure_finite(label.size, &format!("{what}.size"))?;
         ensure_finite(label.rotation, &format!("{what}.rotation"))?;
         ensure_rgb(label.color, &format!("{what}.color"))?;
+        normalize_stored_gradient(&mut label.gradient);
     }
 
     crate::layers::normalize(project);

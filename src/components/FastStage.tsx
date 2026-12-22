@@ -20,8 +20,16 @@ import {
   clampPartPosition,
   knobDiameter,
   partCenterX,
+  partHalfExtents,
   partScale,
 } from "@/lib/partGeometry";
+import {
+  gradientLineForFrame,
+  gradientTextStyle,
+  mapGradientColors,
+  radialGradientForFrame,
+  type GradientFrame,
+} from "@/lib/gradient";
 import {
   applyPartPatch,
   partPatchChanges,
@@ -53,6 +61,7 @@ import {
   CANVAS_HINT_FAST_SELECTED,
   FONT_FAMILIES,
   FONT_WEIGHTS,
+  MATERIAL_USES_COLOR,
   PREVIEW_TITLE,
   STAGE_FAST_LIVE,
   STAGE_FAST_LIVE_HINT,
@@ -70,6 +79,7 @@ import {
   LOGICAL_WIDTH,
   PREVIEW_ASPECT,
   type Finish,
+  type Gradient,
   type Label,
   type LabelPatch,
   type Light,
@@ -263,16 +273,67 @@ function linearGradientCoords(angle: number): {
   };
 }
 
-function darkenRgb(rgb: Rgb, factor: number): Rgb {
-  return [rgb[0] * factor, rgb[1] * factor, rgb[2] * factor];
-}
-
 function mixWithWhite(rgb: Rgb, amount: number): Rgb {
   return [
     rgb[0] + (1 - rgb[0]) * amount,
     rgb[1] + (1 - rgb[1]) * amount,
     rgb[2] + (1 - rgb[2]) * amount,
   ];
+}
+
+/** SVG gradient definition for an object frame in logical stage pixels. */
+function renderSvgGradientDef(
+  id: string,
+  gradient: Gradient,
+  frame: GradientFrame,
+  rotation = 0,
+): ReactNode {
+  const stops = [...gradient.stops]
+    .sort((a, b) => a.position - b.position)
+    .map((stop, index) => (
+      <stop
+        key={index}
+        offset={`${clamp(stop.position, 0, 100)}%`}
+        stopColor={rgbCss(stop.color)}
+      />
+    ));
+  if (gradient.kind === "radial") {
+    const geo = radialGradientForFrame(frame);
+    const transform =
+      rotation !== 0
+        ? `rotate(${-rotation} ${frame.cx} ${frame.cy}) ${geo.transform}`
+        : geo.transform;
+    return (
+      <radialGradient
+        key={id}
+        id={id}
+        gradientUnits="userSpaceOnUse"
+        cx={geo.cx}
+        cy={geo.cy}
+        r={geo.r}
+        gradientTransform={transform}
+      >
+        {stops}
+      </radialGradient>
+    );
+  }
+  const line = gradientLineForFrame(frame, gradient.angle);
+  return (
+    <linearGradient
+      key={id}
+      id={id}
+      gradientUnits="userSpaceOnUse"
+      x1={line.x1}
+      y1={line.y1}
+      x2={line.x2}
+      y2={line.y2}
+      gradientTransform={
+        rotation !== 0 ? `rotate(${-rotation} ${frame.cx} ${frame.cy})` : undefined
+      }
+    >
+      {stops}
+    </linearGradient>
+  );
 }
 
 function shadeHex(hex: string, factor: number): string {
@@ -1547,12 +1608,33 @@ export function FastStage() {
   const faceX = FACE_CX - faceW / 2;
   const faceY = FACE_CY - faceH / 2;
   const faceRx = Math.min(enc.corner * ppm, faceW / 2, faceH / 2);
-  const faceFill =
+  const gradientDefs: ReactNode[] = [];
+  const gradientIds = new Set<string>();
+  const addGradient = (
+    id: string,
+    gradient: Gradient,
+    frame: GradientFrame,
+    rotation = 0,
+  ): string => {
+    if (!gradientIds.has(id)) {
+      gradientIds.add(id);
+      gradientDefs.push(renderSvgGradientDef(id, gradient, frame, rotation));
+    }
+    return `url(#${id})`;
+  };
+  let faceFill =
     enc.material === "Brushed"
       ? "#a8abb0"
       : enc.material === "DarkSteel"
         ? "#47474a"
         : rgbCss(enc.color);
+  if (enc.gradient && MATERIAL_USES_COLOR[enc.material]) {
+    faceFill = addGradient(
+      "fast-grad-enclosure",
+      enc.gradient,
+      { cx: FACE_CX, cy: FACE_CY, hx: faceW / 2, hy: faceH / 2 },
+    );
+  }
 
   const art = enc.art ?? null;
   const showArt = art !== null && artSrc !== null;
@@ -1568,6 +1650,7 @@ export function FastStage() {
         : "none";
 
   const background = resolveBackground(project.background);
+  const showBackground = background.visible !== false;
   const bgGradient = background.gradient ?? null;
   const bgGradientStops = bgGradient
     ? [...bgGradient.stops].sort((a, b) => a.position - b.position)
@@ -1588,8 +1671,8 @@ export function FastStage() {
   const bgBoxW = bgSwapped ? LOGICAL_HEIGHT : LOGICAL_WIDTH;
   const bgBoxH = bgSwapped ? LOGICAL_WIDTH : LOGICAL_HEIGHT;
   const bgFit = backgroundImagePreserveAspect(bgImage?.fit);
-  const showFloor = background.floor;
-  const showFloorShadow = background.floor && background.shadow > 0;
+  const showFloor = showBackground && background.floor;
+  const showFloorShadow = showBackground && background.floor && background.shadow > 0;
   const floorShadowOpacity = clamp(background.shadow * 0.65, 0, 1);
 
   const screwX = enc.w / 2 - enc.corner - 2.6;
@@ -1610,8 +1693,45 @@ export function FastStage() {
     const zMm = part.z;
     const px = FACE_CX + xMm * ppm;
     const py = FACE_CY + zMm * ppm;
-    const color = rgbCss(part.color);
-    const aux = rgbCss(part.aux_color);
+    const extents =
+      part.kind === "Slider"
+        ? sliderHalfExtents(part) ?? { hx: 8, hz: 36 }
+        : partHalfExtents(part);
+    const gradientFrame: GradientFrame = {
+      cx: px,
+      cy: py,
+      hx: Math.max(0.05, extents.hx) * ppm,
+      hy: Math.max(0.05, extents.hz) * ppm,
+    };
+    const partRotation = part.rotation ?? 0;
+    const paintFor = (
+      slot: "color" | "aux",
+      gradient: Gradient | null | undefined,
+      solid: Rgb,
+      variant = "base",
+      map?: (rgb: Rgb) => Rgb,
+    ): string => {
+      if (!gradient) {
+        return rgbCss(map ? map(solid) : solid);
+      }
+      const mapped = map ? mapGradientColors(gradient, map) : gradient;
+      return addGradient(
+        `fast-grad-part-${part.id}-${slot}-${variant}`,
+        mapped,
+        gradientFrame,
+        partRotation,
+      );
+    };
+    const color = paintFor("color", part.color_gradient, part.color);
+    const aux = paintFor("aux", part.aux_gradient, part.aux_color);
+    const colorLight = (amount: number, variant: string): string =>
+      paintFor(
+        "color",
+        part.color_gradient,
+        part.color,
+        variant,
+        (rgb) => mixWithWhite(rgb, amount),
+      );
     const finish = FINISH_FILL[part.finish];
 
     const rendered = (() => {
@@ -1654,7 +1774,7 @@ export function FastStage() {
                 cx={px}
                 cy={py}
                 r={r * 0.78}
-                fill={rgbCss(mixWithWhite(part.color, 0.1))}
+                fill={colorLight(0.1, "light10")}
                 stroke="rgba(0,0,0,0.25)"
                 strokeWidth={Math.max(0.5, r * 0.02)}
               />
@@ -1673,8 +1793,8 @@ export function FastStage() {
         if (part.component === "nkk-mrk112-a") {
           const s = partScale(part);
           const r = 9.5 * s * ppm;
-          const skirt = rgbCss(mixWithWhite(part.color, 0.4));
-          const bevel = rgbCss(mixWithWhite(part.color, 0.18));
+          const skirt = colorLight(0.4, "light40");
+          const bevel = colorLight(0.18, "light18");
           const bossR = 1.3 * s * ppm;
           return (
             <g
@@ -2009,7 +2129,7 @@ export function FastStage() {
       case "Led": {
         const def = part.component ? componentDef(part.component) : undefined;
         const R = (def ? def.diameter * partScale(part) * 0.5 : Math.max(part.size, 4) * 0.5) * ppm;
-        const lensFill = part.on ? color : rgbCss(darkenRgb(part.color, 0.42));
+        const lensFill = part.on ? color : aux;
         return (
           <g
             key={part.id}
@@ -2429,7 +2549,12 @@ export function FastStage() {
       <div className="stage-viewport" ref={viewportRef}>
         <div
           ref={frameRef}
-          className={clsx("stage-frame", "is-fast", dragging && "is-dragging")}
+          className={clsx(
+            "stage-frame",
+            "is-fast",
+            dragging && "is-dragging",
+            !showBackground && "has-no-background",
+          )}
           style={{
             width: frameW > 0 ? `${frameW}px` : undefined,
             height: frameH > 0 ? `${frameH}px` : undefined,
@@ -2485,6 +2610,7 @@ export function FastStage() {
                   ))}
                 </radialGradient>
               )}
+              {gradientDefs}
               <filter
                 id="fast-floor-shadow"
                 x="-50%"
@@ -2504,16 +2630,18 @@ export function FastStage() {
               </clipPath>
             </defs>
 
-            <rect
-              className="fast-background"
-              data-background-mode={bgGradient ? bgGradient.kind : "solid"}
-              x={0}
-              y={0}
-              width={LOGICAL_WIDTH}
-              height={LOGICAL_HEIGHT}
-              fill={bgPaint}
-            />
-            {showBgImage && bgImage && bgArtSrc && (
+            {showBackground && (
+              <rect
+                className="fast-background"
+                data-background-mode={bgGradient ? bgGradient.kind : "solid"}
+                x={0}
+                y={0}
+                width={LOGICAL_WIDTH}
+                height={LOGICAL_HEIGHT}
+                fill={bgPaint}
+              />
+            )}
+            {showBackground && showBgImage && bgImage && bgArtSrc && (
               <g
                 data-background-image
                 transform={`rotate(${bgRotation} ${FACE_CX} ${FACE_CY})`}
@@ -2671,6 +2799,8 @@ export function FastStage() {
                 const source = labelsById.get(label.id);
                 const interactive =
                   !!source && !layerFlags.lockedLabels.has(label.id);
+                const inkStyle =
+                  gradientTextStyle(label.gradient) ?? { color: rgbCss(label.color) };
                 return (
                   <span
                     key={label.id}
@@ -2680,7 +2810,7 @@ export function FastStage() {
                       left: `${u * 100}%`,
                       top: `${v * 100}%`,
                       fontSize: `${fontRel * frameW}px`,
-                      color: rgbCss(label.color),
+                      ...inkStyle,
                       fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
                       fontWeight: FONT_WEIGHTS[label.font] ?? 600,
                       transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
@@ -2696,7 +2826,7 @@ export function FastStage() {
 
           {previewOpen && (
             <div
-              className="fast-preview"
+              className={clsx("fast-preview", !showBackground && "has-no-background")}
               role="region"
               aria-label={STAGE_PREVIEW_TITLE}
               onPointerDown={(event) => event.stopPropagation()}
@@ -2742,7 +2872,9 @@ export function FastStage() {
                         left: `${label.u * 100}%`,
                         top: `${label.v * 100}%`,
                         fontSize: `${label.font_rel * frameW}px`,
-                        color: rgbCss(label.color),
+                        ...(gradientTextStyle(labelsById.get(label.id)?.gradient) ?? {
+                          color: rgbCss(label.color),
+                        }),
                         fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
                         fontWeight: FONT_WEIGHTS[label.font] ?? 600,
                         transform: labelOverlayTransform(

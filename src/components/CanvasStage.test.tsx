@@ -153,6 +153,19 @@ afterEach(() => {
 });
 
 describe("CanvasStage 3D preview pointer controls", () => {
+  it("drops the stage frame fill when the background layer is hidden", () => {
+    const project = makeProject();
+    project.background = { ...DEFAULT_BACKGROUND, visible: false };
+    useAppStore.setState({ project });
+    const view = render(<CanvasStage />);
+    expect(frameOf(view).classList.contains("has-no-background")).toBe(true);
+    cleanup();
+
+    useAppStore.setState({ project: makeProject() });
+    const visibleView = render(<CanvasStage />);
+    expect(frameOf(visibleView).classList.contains("has-no-background")).toBe(false);
+  });
+
   it("orbits the preview on right-button drag", () => {
     const view = render(<CanvasStage />);
     const frame = frameOf(view);

@@ -11,10 +11,18 @@ use crate::components;
 use crate::cycles::px_per_mm;
 use crate::layers;
 use crate::model::{
-    brass_color, hex, ArtFit, BackgroundGradient, Enclosure, EnclosureArt, EnclosureMaterial,
-    Finish, GradientStop, Label, LayerGroup, LayerNode, LayerRef, Light, LightKind, Part, PartKind,
-    Project, ENCLOSURE_PRESETS, MAX_COLOR_TAG,
+    brass_color, hex, ArtFit, Enclosure, EnclosureArt, EnclosureMaterial, Finish, Gradient,
+    GradientStop, Label, LayerGroup, LayerNode, LayerRef, Light, LightKind, Part, PartKind, Project,
+    ENCLOSURE_PRESETS, MAX_COLOR_TAG,
 };
+
+/// Which paint slot of a part a gradient edit targets.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum GradientSlot {
+    Color,
+    Aux,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -22,6 +30,8 @@ pub enum Action {
     SetProjectName { name: String },
     ApplyPreset { preset: String },
     SetEnclosure { patch: EnclosurePatch },
+    /// Set or clear the enclosure colour gradient paint (None = solid colour).
+    SetEnclosureGradient { gradient: Option<Gradient> },
     /// Attach or replace the enclosure artwork (UV-wrapped PNG).
     SetEnclosureArt { art: EnclosureArt },
     /// Change how the existing artwork is fitted, rotated or bled onto the walls.
@@ -31,7 +41,7 @@ pub enum Action {
     /// Update the special background / studio floor layer.
     SetBackground { patch: BackgroundPatch },
     /// Set or clear the background gradient paint (None = solid colour).
-    SetBackgroundGradient { gradient: Option<BackgroundGradient> },
+    SetBackgroundGradient { gradient: Option<Gradient> },
     /// Attach or replace the background image (PNG).
     SetBackgroundImage { art: EnclosureArt },
     /// Change how the background image is fitted or rotated.
@@ -44,6 +54,8 @@ pub enum Action {
     DeletePart { id: u64 },
     MovePart { id: u64, x: f32, z: f32 },
     UpdatePart { id: u64, patch: PartPatch },
+    /// Set or clear one of a part's gradient paints (None = solid colour).
+    SetPartGradient { id: u64, slot: GradientSlot, gradient: Option<Gradient> },
     /// Swap the part between the built-in procedural hardware and a standard component model.
     SetComponent { id: u64, component: String },
     /// Reset this part's size/scale/pointer to the default values.
@@ -58,6 +70,8 @@ pub enum Action {
     AddSymbol { id: String },
     DeleteLabel { id: u64 },
     UpdateLabel { id: u64, patch: LabelPatch },
+    /// Set or clear the label ink gradient paint (None = solid colour).
+    SetLabelGradient { id: u64, gradient: Option<Gradient> },
     /// Add a scene light object (not part of the pedal geometry).
     AddLight { kind: LightKind },
     DuplicateLight { id: u64 },
@@ -255,6 +269,10 @@ pub struct BackgroundPatch {
     pub floor: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -412,6 +430,8 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             finish: Finish::Brass,
             color: hex(0x35605d),
             aux_color: hex(0xd8d0bd),
+            color_gradient: None,
+            aux_gradient: None,
             on: false,
             side: 0,
             value: 0.5,
@@ -446,6 +466,8 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             finish: Finish::Brass,
             color: hex(0x9bb7b3),
             aux_color: hex(0x9bb7b3),
+            color_gradient: None,
+            aux_gradient: None,
             on: true,
             side: 0,
             value: 0.5,
@@ -480,6 +502,8 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             finish: Finish::Brass,
             color: hex(0xff3b2f),
             aux_color: hex(0x4a0b08),
+            color_gradient: None,
+            aux_gradient: None,
             on: true,
             side: 0,
             value: 0.5,
@@ -514,6 +538,8 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             finish: Finish::Brass,
             color: hex(0x35605d),
             aux_color: hex(0xd8d0bd),
+            color_gradient: None,
+            aux_gradient: None,
             on: false,
             side: 0,
             value: 0.5,
@@ -554,6 +580,8 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
                 finish: Finish::Brass,
                 color: brass_color(),
                 aux_color: [0.02, 0.02, 0.02],
+                color_gradient: None,
+                aux_gradient: None,
                 on: false,
                 side,
                 value: 0.5,
@@ -589,6 +617,8 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             finish: Finish::Brass,
             color: hex(0x111111),
             aux_color: hex(0xd8d0bd),
+            color_gradient: None,
+            aux_gradient: None,
             on: false,
             side: 0,
             value: 0.5,
@@ -623,6 +653,8 @@ fn add_part(project: &mut Project, kind: PartKind) -> Result<(), String> {
             finish: Finish::Nickel,
             color: hex(0x24262a),
             aux_color: hex(0xf4f1ea),
+            color_gradient: None,
+            aux_gradient: None,
             on: false,
             side: 0,
             value: 0.5,
@@ -707,7 +739,17 @@ fn set_enclosure(project: &mut Project, patch: &EnclosurePatch) -> Result<(), St
 }
 
 fn set_background(project: &mut Project, patch: &BackgroundPatch) -> Result<(), String> {
+    let paint_edit = patch.color.is_some() || patch.floor.is_some() || patch.shadow.is_some();
+    if paint_edit {
+        ensure_background_editable(project)?;
+    }
     let bg = &mut project.background;
+    if let Some(visible) = patch.visible {
+        bg.visible = visible;
+    }
+    if let Some(locked) = patch.locked {
+        bg.locked = locked;
+    }
     if let Some(color) = patch.color {
         bg.color = rgb_finite(color, "background colour")?;
     }
@@ -721,7 +763,7 @@ fn set_background(project: &mut Project, patch: &BackgroundPatch) -> Result<(), 
 }
 
 /// Clamps and sorts gradient stops; returns an error when fewer than two exist.
-pub fn normalize_gradient(gradient: &BackgroundGradient) -> Result<BackgroundGradient, String> {
+pub fn normalize_gradient(gradient: &Gradient) -> Result<Gradient, String> {
     let mut stops: Vec<GradientStop> = Vec::new();
     for (i, stop) in gradient.stops.iter().enumerate() {
         let position = finite(stop.position, &format!("gradient stop {i} position"))?.clamp(0.0, 100.0);
@@ -734,7 +776,11 @@ pub fn normalize_gradient(gradient: &BackgroundGradient) -> Result<BackgroundGra
     stops.truncate(8);
     stops.sort_by(|a, b| a.position.total_cmp(&b.position));
     let angle = finite(gradient.angle, "gradient angle")?.rem_euclid(360.0);
-    Ok(BackgroundGradient { kind: gradient.kind, angle, stops })
+    Ok(Gradient { kind: gradient.kind, angle, stops })
+}
+
+fn normalize_optional_gradient(gradient: Option<Gradient>) -> Result<Option<Gradient>, String> {
+    gradient.as_ref().map(normalize_gradient).transpose()
 }
 
 fn validate_art(art: EnclosureArt) -> Result<EnclosureArt, String> {
@@ -1105,6 +1151,13 @@ fn ensure_light_editable(project: &Project, id: u64) -> Result<(), String> {
     Ok(())
 }
 
+fn ensure_background_editable(project: &Project) -> Result<(), String> {
+    if project.background.locked {
+        return Err(LOCKED_MESSAGE.into());
+    }
+    Ok(())
+}
+
 fn apply_layer_patch(visible: &mut bool, locked: &mut bool, color_tag: &mut u8, patch: &LayerPatch) {
     if let Some(value) = patch.visible {
         *visible = value;
@@ -1320,6 +1373,9 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         Action::SetEnclosure { patch } => {
             set_enclosure(&mut next, patch)?;
         }
+        Action::SetEnclosureGradient { gradient } => {
+            next.enclosure.gradient = normalize_optional_gradient(gradient.clone())?;
+        }
         Action::SetEnclosureArt { art } => {
             next.enclosure.art = Some(validate_art(art.clone())?);
         }
@@ -1347,17 +1403,17 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
             set_background(&mut next, patch)?;
         }
         Action::SetBackgroundGradient { gradient } => {
-            next.background.gradient = match gradient {
-                Some(gradient) => Some(normalize_gradient(gradient)?),
-                None => None,
-            };
+            ensure_background_editable(&next)?;
+            next.background.gradient = normalize_optional_gradient(gradient.clone())?;
         }
         Action::SetBackgroundImage { art } => {
+            ensure_background_editable(&next)?;
             let mut art = validate_art(art.clone())?;
             art.wrap_sides = false;
             next.background.image = Some(art);
         }
         Action::UpdateBackgroundImage { patch } => {
+            ensure_background_editable(&next)?;
             if let Some(mut art) = next.background.image.clone() {
                 if let Some(fit) = patch.fit {
                     art.fit = fit;
@@ -1372,6 +1428,7 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
             }
         }
         Action::ClearBackgroundImage => {
+            ensure_background_editable(&next)?;
             next.background.image = None;
         }
         Action::AddPart { kind } => {
@@ -1391,6 +1448,7 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 z: (n as f32) * 6.0,
                 size: 2.2,
                 color: hex(0x0a0806),
+                gradient: None,
                 rotation: 0.0,
                 font: 0,
                 visible: true,
@@ -1443,6 +1501,19 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         Action::UpdatePart { id, patch } => {
             update_part(&mut next, *id, patch)?;
         }
+        Action::SetPartGradient { id, slot, gradient } => {
+            ensure_part_editable(&next, *id)?;
+            let part = next
+                .parts
+                .iter_mut()
+                .find(|p| p.id == *id)
+                .ok_or_else(|| "Part not found".to_string())?;
+            let normalized = normalize_optional_gradient(gradient.clone())?;
+            match slot {
+                GradientSlot::Color => part.color_gradient = normalized,
+                GradientSlot::Aux => part.aux_gradient = normalized,
+            }
+        }
         Action::SetComponent { id, component } => {
             set_component(&mut next, *id, component)?;
         }
@@ -1481,6 +1552,8 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 finish: Finish::Brass,
                 color: hex(0x111111),
                 aux_color: hex(0xd8d0bd),
+                color_gradient: None,
+                aux_gradient: None,
                 on: false,
                 side: 0,
                 value: 0.5,
@@ -1542,6 +1615,8 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 finish: Finish::Brass,
                 color: hex(0x111111),
                 aux_color: hex(0xd8d0bd),
+                color_gradient: None,
+                aux_gradient: None,
                 on: false,
                 side: 0,
                 value: 0.5,
@@ -1578,6 +1653,15 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         }
         Action::UpdateLabel { id, patch } => {
             update_label(&mut next, *id, patch)?;
+        }
+        Action::SetLabelGradient { id, gradient } => {
+            ensure_label_editable(&next, *id)?;
+            let label = next
+                .labels
+                .iter_mut()
+                .find(|l| l.id == *id)
+                .ok_or_else(|| "Label not found".to_string())?;
+            label.gradient = normalize_optional_gradient(gradient.clone())?;
         }
         Action::AddLight { kind } => {
             add_light(&mut next, *kind);
@@ -1723,7 +1807,7 @@ pub fn pick(project: &Project, u: f32, v: f32) -> Option<Selection> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::default_project;
+    use crate::model::{default_project, BackgroundGradient};
     use serde_json::json;
 
     fn apply_ok(project: &Project, action: Action) -> Project {
@@ -2488,6 +2572,7 @@ mod tests {
                     color: Some([2.0, -1.0, 0.5]),
                     floor: Some(false),
                     shadow: Some(4.0),
+                    ..Default::default()
                 },
             },
         );
@@ -2577,6 +2662,113 @@ mod tests {
             &p,
             &Action::SetBackgroundGradient {
                 gradient: Some(BackgroundGradient {
+                    kind: crate::model::GradientKind::Linear,
+                    angle: 180.0,
+                    stops: vec![],
+                }),
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn gradients_apply_to_enclosure_parts_and_labels() {
+        let p = default_project();
+        let gradient: Gradient = serde_json::from_value(json!({
+            "kind": "linear",
+            "angle": -45,
+            "stops": [
+                { "position": 100, "color": [0.0, 0.0, 1.0] },
+                { "position": 0, "color": [1.0, 0.0, 0.0] }
+            ]
+        }))
+        .unwrap();
+
+        let enc = apply_ok(
+            &p,
+            Action::SetEnclosureGradient { gradient: Some(gradient.clone()) },
+        );
+        let stored = enc.enclosure.gradient.as_ref().unwrap();
+        assert_eq!(stored.angle, 315.0);
+        assert_eq!(stored.stops[0].position, 0.0);
+        assert_eq!(stored.stops[0].color, [1.0, 0.0, 0.0]);
+        let enc_cleared = apply_ok(
+            &enc,
+            Action::SetEnclosureGradient { gradient: None },
+        );
+        assert!(enc_cleared.enclosure.gradient.is_none());
+
+        let part_id = p.parts[0].id;
+        let part = apply_ok(
+            &p,
+            Action::SetPartGradient {
+                id: part_id,
+                slot: GradientSlot::Color,
+                gradient: Some(gradient.clone()),
+            },
+        );
+        assert_eq!(
+            part.parts[0].color_gradient.as_ref().unwrap().kind,
+            crate::model::GradientKind::Linear
+        );
+        let part_aux = apply_ok(
+            &part,
+            Action::SetPartGradient {
+                id: part_id,
+                slot: GradientSlot::Aux,
+                gradient: Some(gradient.clone()),
+            },
+        );
+        assert!(part_aux.parts[0].aux_gradient.is_some());
+        let part_cleared = apply_ok(
+            &part_aux,
+            Action::SetPartGradient {
+                id: part_id,
+                slot: GradientSlot::Color,
+                gradient: None,
+            },
+        );
+        assert!(part_cleared.parts[0].color_gradient.is_none());
+        assert!(part_cleared.parts[0].aux_gradient.is_some());
+
+        let label_id = p.labels[0].id;
+        let label = apply_ok(
+            &p,
+            Action::SetLabelGradient {
+                id: label_id,
+                gradient: Some(gradient.clone()),
+            },
+        );
+        assert!(label.labels[0].gradient.is_some());
+        let label_cleared = apply_ok(
+            &label,
+            Action::SetLabelGradient { id: label_id, gradient: None },
+        );
+        assert!(label_cleared.labels[0].gradient.is_none());
+
+        // Wire shape from the interface: camelCase action/type and slot values.
+        let parsed: Action = serde_json::from_value(json!({
+            "type": "setPartGradient",
+            "id": part_id,
+            "slot": "aux",
+            "gradient": gradient.clone(),
+        }))
+        .unwrap();
+        assert!(matches!(
+            parsed,
+            Action::SetPartGradient { slot: GradientSlot::Aux, .. }
+        ));
+        assert!(serde_json::from_value::<Action>(json!({
+            "type": "setLabelGradient",
+            "id": label_id,
+            "gradient": { "kind": "linear", "angle": 180, "stops": [] },
+        }))
+        .is_ok());
+        assert!(apply(
+            &p,
+            &Action::SetLabelGradient {
+                id: label_id,
+                gradient: Some(Gradient {
                     kind: crate::model::GradientKind::Linear,
                     angle: 180.0,
                     stops: vec![],
@@ -2948,6 +3140,60 @@ mod tests {
         assert_eq!(p2.parts.len(), p.parts.len() - 1);
         assert!(!layers::contains_ref(&p2.layers, &LayerRef::Part { id: 2 }));
         assert!(!layers::group_exists(&p2.layers, group_id));
+    }
+
+    #[test]
+    fn background_layer_visibility_and_lock_guard_edits() {
+        let p = default_project();
+        assert!(p.background.visible);
+        assert!(!p.background.locked);
+
+        let hidden = apply_ok(
+            &p,
+            Action::SetBackground {
+                patch: BackgroundPatch { visible: Some(false), ..Default::default() },
+            },
+        );
+        assert!(!hidden.background.visible);
+
+        let locked = apply_ok(
+            &p,
+            Action::SetBackground {
+                patch: BackgroundPatch { locked: Some(true), ..Default::default() },
+            },
+        );
+        assert!(locked.background.locked);
+        assert!(apply(
+            &locked,
+            &Action::SetBackground {
+                patch: BackgroundPatch { color: Some([1.0, 0.0, 0.0]), ..Default::default() },
+            },
+        )
+        .is_err());
+        assert!(apply(&locked, &Action::SetBackgroundGradient { gradient: None }).is_err());
+        assert!(apply(&locked, &Action::ClearBackgroundImage).is_err());
+
+        // Visibility can still be toggled while locked, and the layer can be unlocked.
+        let hidden_locked = apply_ok(
+            &locked,
+            Action::SetBackground {
+                patch: BackgroundPatch { visible: Some(false), ..Default::default() },
+            },
+        );
+        assert!(!hidden_locked.background.visible);
+        let unlocked = apply_ok(
+            &hidden_locked,
+            Action::SetBackground {
+                patch: BackgroundPatch { locked: Some(false), ..Default::default() },
+            },
+        );
+        assert!(apply(
+            &unlocked,
+            &Action::SetBackground {
+                patch: BackgroundPatch { color: Some([1.0, 0.0, 0.0]), ..Default::default() },
+            },
+        )
+        .is_ok());
     }
 
     #[test]
