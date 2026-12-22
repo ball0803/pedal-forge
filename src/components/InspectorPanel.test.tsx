@@ -581,3 +581,73 @@ describe("InspectorPanel group inspector", () => {
     expect(dispatch).toHaveBeenLastCalledWith({ type: "deleteLayerGroup", id: 7 });
   });
 });
+
+describe("InspectorPanel hardware finish grid", () => {
+  const dispatch = vi.fn<AppState["dispatch"]>();
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValue(undefined);
+    const project = makeProject();
+    project.parts = [
+      {
+        id: 1,
+        kind: "Toggle",
+        name: "Drive",
+        x: 0,
+        z: 0,
+        size: 18,
+        style: 0,
+        finish: "Brass",
+        color: [1, 1, 1],
+        aux_color: [0.9, 0.9, 0.9],
+        on: false,
+        side: 0,
+        value: 0.5,
+        component: "",
+        embed: 0,
+        scale: 1,
+        pointer_scale: 1,
+        cap_top_color: true,
+        color_metallic: 0,
+        color_roughness: 0.36,
+        aux_metallic: 0,
+        aux_roughness: 0.4,
+        rotation: 0,
+        asset_data: "",
+        asset_aspect: 1,
+        indicator_style: 0,
+        indicator_ticks: false,
+        indicator_minmax: false,
+        indicator_steps: 10,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    useAppStore.setState({
+      ...createInitialData(),
+      project,
+      selection: { kind: "part", id: 1 },
+      dispatch,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("shows the finish grid instead of a dropdown and dispatches the picked finish", () => {
+    render(<InspectorPanel />);
+    expect(screen.queryByRole("combobox", { name: "Hardware finish" })).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "Hardware finish" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(3);
+    const brass = within(group).getByRole("radio", { name: "Brass (aged gold)" });
+    expect((brass as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(within(group).getByRole("radio", { name: "Nickel (chrome)" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updatePart", id: 1, patch: { finish: "Nickel" } },
+      undefined,
+    );
+  });
+});

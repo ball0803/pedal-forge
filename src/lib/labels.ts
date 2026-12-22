@@ -107,6 +107,15 @@ export const FINISH_LABELS: Record<Finish, string> = {
 export const FINISH_OPTIONS: readonly { value: Finish; label: string }[] =
   FINISH_ORDER.map((finish) => ({ value: finish, label: FINISH_LABELS[finish] }));
 
+export const FINISH_LABEL = "Hardware finish";
+export const FINISH_HINT = "Metal finish applied to the hardware.";
+
+export const FINISH_CARD_TEXT: Record<Finish, { name: string; detail: string }> = {
+  Brass: { name: "Brass", detail: "aged gold" },
+  Nickel: { name: "Nickel", detail: "chrome" },
+  BlackOxide: { name: "Black oxide", detail: "" },
+};
+
 export const ENCLOSURE_MATERIALS: readonly EnclosureMaterial[] = [
   "Powder",
   "Brushed",

@@ -48,7 +48,6 @@ import {
   COMPONENT_EMBED_LABEL,
   COMPONENT_EMBED_UNIT,
   FONT_OPTIONS,
-  FINISH_OPTIONS,
   INDICATOR_STYLE_OPTIONS,
   INSPECTOR_EXPORT_DESKTOP_ONLY,
   INSPECTOR_EXPORT_LABEL,
@@ -127,6 +126,7 @@ import {
   Switch,
   TextField,
 } from "./ui";
+import { HardwareFinishGrid } from "./HardwareFinishGrid";
 import { HardwareModelGrid } from "./HardwareModelGrid";
 import {
   IconBox,
@@ -810,27 +810,10 @@ function PartInspector({ part }: { part: Part }) {
         )}
 
         {part.kind === "Toggle" && (
-          <>
-            {!hasComponent && (
-              <MaterialControls
-                label="Lever colour"
-                partId={id}
-                field="color"
-                color={part.color}
-                gradient={part.color_gradient}
-                onGradientChange={(gradient) => setGradient("color", gradient)}
-                metallic={part.color_metallic}
-                roughness={part.color_roughness}
-                update={update}
-              />
-            )}
-            <SelectField
-              label="Hardware finish"
-              value={part.finish}
-              options={FINISH_OPTIONS}
-              onChange={(finish) => update({ finish })}
-            />
-          </>
+          <HardwareFinishGrid
+            value={part.finish}
+            onChange={(finish) => update({ finish })}
+          />
         )}
 
         {part.kind === "Led" && (
@@ -849,10 +832,8 @@ function PartInspector({ part }: { part: Part }) {
               onGradientChange={(paint) => setGradient("aux", gradientFromPaint(paint))}
               onChange={(aux_color) => update({ aux_color }, `part:${id}:aux_color`)}
             />
-            <SelectField
-              label="Hardware finish"
+            <HardwareFinishGrid
               value={part.finish}
-              options={FINISH_OPTIONS}
               onChange={(finish) => update({ finish })}
             />
           </>
@@ -884,10 +865,8 @@ function PartInspector({ part }: { part: Part }) {
               roughness={part.aux_roughness}
               update={update}
             />
-            <SelectField
-              label="Hardware finish"
+            <HardwareFinishGrid
               value={part.finish}
-              options={FINISH_OPTIONS}
               onChange={(finish) => update({ finish })}
             />
           </>
@@ -917,20 +896,16 @@ function PartInspector({ part }: { part: Part }) {
               roughness={part.aux_roughness}
               update={update}
             />
-            <SelectField
-              label="Hardware finish"
+            <HardwareFinishGrid
               value={part.finish}
-              options={FINISH_OPTIONS}
               onChange={(finish) => update({ finish })}
             />
           </>
         )}
 
         {part.kind === "Jack" && (
-          <SelectField
-            label="Hardware finish"
+          <HardwareFinishGrid
             value={part.finish}
-            options={FINISH_OPTIONS}
             onChange={(finish) => update({ finish })}
           />
         )}
