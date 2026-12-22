@@ -151,6 +151,7 @@ function bootstrapPayload(overrides: Partial<Bootstrap> = {}): Bootstrap {
       { name: "1590B", w: 60.5, d: 112, h: 31, corner: 5 },
       { name: "125B", w: 65.5, d: 122, h: 35, corner: 6 },
     ],
+    templates: [],
     settings: {
       blender_path: null,
       export_dir: null,
@@ -953,6 +954,38 @@ describe("project files", () => {
       kind: "info",
       message: "Started a new default project",
     });
+  });
+
+  it("starts a project from a template and opens the picker from New project", () => {
+    const templateProject = { ...makeProject(), name: "overdrive" };
+    const template = {
+      id: "overdrive",
+      name: "Overdrive",
+      description: "A three-knob drive.",
+      project: templateProject,
+    };
+    useAppStore.setState({ dialog: "newProject" });
+    useAppStore.getState().newProject(template);
+    let state = useAppStore.getState();
+    expect(state.project?.name).toBe("overdrive");
+    expect(state.project).not.toBe(templateProject);
+    expect(state.project?.parts).toHaveLength(2);
+    expect(state.dialog).toBeNull();
+    expect(state.past).toHaveLength(0);
+    expect(state.future).toHaveLength(0);
+    expect(state.selection).toEqual({ kind: "enclosure" });
+    expect(state.zoom).toBe(1);
+    expect(state.savedSnapshot).toBeNull();
+    expect(state.savedPath).toBeNull();
+    expect(state.status).toEqual({
+      kind: "info",
+      message: "Started a new project from Overdrive",
+    });
+
+    useAppStore.getState().setZoom(1.5);
+    runCommand("file.new");
+    state = useAppStore.getState();
+    expect(state.dialog).toBe("newProject");
   });
 
   it("reports save failures as an error status without marking the project saved", async () => {

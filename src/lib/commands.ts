@@ -389,7 +389,7 @@ export function runCommand(id: CommandId): void {
   const state = useAppStore.getState();
   switch (id) {
     case "file.new":
-      state.newProject();
+      state.openDialog("newProject");
       break;
     case "file.open":
       void state.openProject();

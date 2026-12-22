@@ -67,6 +67,7 @@ function bootstrapPayload(): Bootstrap {
   return {
     project: makeProject(),
     presets: [{ name: "1590B", w: 60.5, d: 112, h: 31, corner: 5 }],
+    templates: [],
     settings: {
       blender_path: null,
       export_dir: null,

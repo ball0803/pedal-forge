@@ -13,6 +13,7 @@ pub mod preview;
 pub mod raster;
 pub mod settings;
 pub mod symbols;
+pub mod templates;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use actions::{Action, Selection};
 use model::{preset_infos, PresetInfo, Project};
 use preview::RenderRequest;
 use settings::Settings;
+use templates::PedalTemplate;
 
 // ----------------------------------------------------------------------------- IPC payloads
 
@@ -41,6 +43,7 @@ pub struct BlenderInfo {
 pub struct Bootstrap {
     pub project: Project,
     pub presets: Vec<PresetInfo>,
+    pub templates: Vec<PedalTemplate>,
     pub settings: Settings,
     pub blender: BlenderInfo,
     pub export_root: String,
@@ -141,6 +144,7 @@ pub fn bootstrap_payload(view3d: bool, is_desktop: bool) -> Bootstrap {
     Bootstrap {
         project: model::default_project(),
         presets: preset_infos(),
+        templates: templates::templates(),
         settings,
         blender,
         export_root,
@@ -700,11 +704,13 @@ mod tests {
         assert_eq!(v["view3d"], false);
         assert!(v["project"]["parts"].as_array().unwrap().len() == 8);
         assert!(v["presets"].as_array().unwrap().len() == 5);
+        assert!(!v["templates"].as_array().unwrap().is_empty());
         assert!(v["export_root"].is_string());
         assert!(v["blender"]["found"].is_boolean());
         // Round-trips through the TS-facing shape.
         let back: Bootstrap = serde_json::from_value(v).unwrap();
         assert_eq!(back.project, default_project());
+        assert_eq!(back.templates, templates::templates());
     }
 
     #[test]

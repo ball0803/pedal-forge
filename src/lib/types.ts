@@ -367,9 +367,18 @@ export interface BlenderInfo {
   error: string | null;
 }
 
+/** One built-in starting layout offered by the New project dialog. */
+export interface PedalTemplate {
+  id: string;
+  name: string;
+  description: string;
+  project: Project;
+}
+
 export interface Bootstrap {
   project: Project;
   presets: PresetInfo[];
+  templates: PedalTemplate[];
   settings: Settings;
   blender: BlenderInfo;
   export_root: string;

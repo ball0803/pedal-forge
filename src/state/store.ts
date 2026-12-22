@@ -15,6 +15,7 @@ import type {
   BlenderInfo,
   LayerTarget,
   Part,
+  PedalTemplate,
   PresetInfo,
   Project,
   Projection,
@@ -24,7 +25,13 @@ import type {
 } from "@/lib/types";
 
 export type BakeDone = Extract<BakeEvent, { type: "done" }>;
-export type DialogName = "export" | "settings" | "shortcuts" | "about" | "assetPicker";
+export type DialogName =
+  | "newProject"
+  | "export"
+  | "settings"
+  | "shortcuts"
+  | "about"
+  | "assetPicker";
 export type StatusKind = "info" | "success" | "error";
 
 export interface StatusMessage {
@@ -80,6 +87,7 @@ export function createInitialData() {
     project: null as Project | null,
     defaultProject: null as Project | null,
     presets: [] as PresetInfo[],
+    templates: [] as PedalTemplate[],
     settings: {
       blender_path: null,
       export_dir: null,
@@ -323,6 +331,7 @@ export interface AppState {
   project: Project | null;
   defaultProject: Project | null;
   presets: PresetInfo[];
+  templates: PedalTemplate[];
   settings: Settings;
   blender: BlenderInfo;
   exportRoot: string;
@@ -398,7 +407,8 @@ export interface AppState {
   openQuickAdd(quickAdd: QuickAddState): void;
   closeQuickAdd(): void;
   setPendingPlacement(point: StagePoint | null): void;
-  newProject(): void;
+  /** Starts a new project from a template, or the default pedal when omitted. */
+  newProject(template?: PedalTemplate): void;
   saveProject(): Promise<void>;
   openProject(): Promise<void>;
   updateSettings(
@@ -429,6 +439,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           project: clone(res.project),
           defaultProject: clone(res.project),
           presets: res.presets,
+          templates: res.templates ?? [],
           settings: res.settings,
           blender: res.blender,
           exportRoot: res.export_root,
@@ -465,6 +476,8 @@ export const useAppStore = create<AppState>()((set, get) => {
           blender: res.blender,
           exportRoot: res.export_root,
           presets: res.presets.length > 0 ? res.presets : current.presets,
+          templates:
+            (res.templates ?? []).length > 0 ? res.templates : current.templates,
         });
       } catch (error) {
         set({ status: { kind: "error", message: toErrorMessage(error) } });
@@ -691,13 +704,14 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({ pendingPlacement: point });
     },
 
-    newProject() {
+    newProject(template) {
       const state = get();
-      if (!state.defaultProject) {
+      const source = template ? template.project : state.defaultProject;
+      if (!source) {
         return;
       }
       update({
-        project: clone(state.defaultProject),
+        project: clone(source),
         past: [],
         future: [],
         selection: { kind: "enclosure" },
@@ -707,7 +721,13 @@ export const useAppStore = create<AppState>()((set, get) => {
         gestureBase: null,
         lastCoalesceKey: null,
         lastCoalesceAt: 0,
-        status: { kind: "info", message: "Started a new default project" },
+        dialog: null,
+        status: {
+          kind: "info",
+          message: template
+            ? `Started a new project from ${template.name}`
+            : "Started a new default project",
+        },
         quickAdd: null,
         pendingPlacement: null,
       });

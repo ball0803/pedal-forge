@@ -15,6 +15,7 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { AboutDialog } from "@/components/AboutDialog";
 import { AssetPickerDialog } from "@/components/AssetPickerDialog";
+import { NewProjectDialog } from "@/components/NewProjectDialog";
 import { QuickAddMenu } from "@/components/QuickAddMenu";
 import { Button } from "@/components/ui";
 import { IconSpinner, IconWarning, LogoMark } from "@/components/icons";
@@ -108,6 +109,7 @@ export function App() {
         </div>
       </main>
       <StatusBar />
+      {dialog === "newProject" && <NewProjectDialog />}
       {dialog === "export" && <ExportDialog />}
       {dialog === "settings" && <SettingsDialog />}
       {dialog === "shortcuts" && <ShortcutsDialog />}

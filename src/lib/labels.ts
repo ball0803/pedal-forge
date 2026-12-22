@@ -633,6 +633,19 @@ export const ABOUT_BLENDER_LABEL = "Blender";
 export const ABOUT_PREVIEW_LABEL = "Preview";
 export const ABOUT_NOT_CONFIGURED = "Not configured";
 
+/* New project template picker -------------------------------------------- */
+
+export const NEW_PROJECT_TITLE = "New project";
+export const NEW_PROJECT_SUBTITLE = "Choose a pedal template, or start from the blank default.";
+export const NEW_PROJECT_NOTE = "Every template stays fully editable.";
+export const NEW_PROJECT_CANCEL = "Cancel";
+export const NEW_PROJECT_LOADING = "Loading templates…";
+export const NEW_PROJECT_PREVIEW_LOADING = "Rendering preview…";
+export const NEW_PROJECT_PREVIEW_FAILED = "Preview unavailable";
+export const NEW_PROJECT_BLANK_NAME = "Blank · 1590B";
+export const NEW_PROJECT_BLANK_DESCRIPTION =
+  "The default Pedal Forge pedal — a clean 1590B base to customize.";
+
 /* Misc ------------------------------------------------------------------- */
 
 export const ADD_PART_TITLE = "Add part";
