@@ -647,6 +647,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ["Ctrl", "A"], label: "Quick-add part at the pointer" },
       { keys: ["Shift", "drag"], label: "Lock drag to horizontal or vertical axis" },
       { keys: ["Alt", "drag"], label: "Temporarily bypass snapping" },
+      { keys: ["Alt", "click"], label: "Select the exact layer inside a part group" },
     ],
   },
   {

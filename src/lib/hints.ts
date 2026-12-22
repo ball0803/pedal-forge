@@ -287,6 +287,7 @@ export function stageHintsFor({
     }
   }
   hints.push({ keys: ["Ctrl"], mouse: { active: "left" }, label: "Multi-select" });
+  hints.push({ keys: ["Alt"], mouse: { active: "left" }, label: "Select exact layer" });
   if (singleValuePart) {
     hints.push({ mouse: { active: "wheel", motion: "scroll" }, label: "Adjust" });
   }

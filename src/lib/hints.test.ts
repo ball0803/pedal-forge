@@ -171,6 +171,7 @@ describe("stageHintsFor", () => {
       { mouse: { active: "left" }, label: "Drag · move" },
       { mouse: { active: "left" }, label: "Box-select" },
       { keys: ["Ctrl"], mouse: { active: "left" }, label: "Multi-select" },
+      { keys: ["Alt"], mouse: { active: "left" }, label: "Select exact layer" },
       { mouse: { active: "right", motion: "orbit" }, label: "Orbit" },
       { keys: ["Ctrl"], mouse: { active: "wheel", motion: "scroll" }, label: "Zoom" },
     ]);
@@ -186,6 +187,7 @@ describe("stageHintsFor", () => {
     expect(labels(knobFast)).toEqual([
       "Move · resize · rotate",
       "Multi-select",
+      "Select exact layer",
       "Adjust",
       "Add part",
       "Zoom",
@@ -202,6 +204,7 @@ describe("stageHintsFor", () => {
     expect(labels(toggle3d)).toEqual([
       "Move · resize · rotate",
       "Multi-select",
+      "Select exact layer",
       "Toggle",
       "Orbit",
       "Zoom",
