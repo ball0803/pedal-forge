@@ -1785,55 +1785,70 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
     // rotating with the knob value and scaling with the component.
     if def.kind == PartKind::Knob && p.indicator_style > 0 {
         let mat = aux_mat(scene, p);
-        let rt = def.indicator_top_radius * s;
         let knob_zoff = def.meshes.iter().find(|m| m.rotates).map(|m| m.z_offset).unwrap_or(0.0);
-        let ztop = y_base + (knob_zoff + def.indicator_top_z) * s + 0.06;
         let (sn, cs) = knob_theta.sin_cos();
-        let map = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {
-            // local knob plane: lx right, ly up-screen (pointer +Y at rest), lz up
-            let rx = cs * lx - sn * ly;
-            let ry = sn * lx + cs * ly;
-            [p.x + rx, ztop + lz, p.z - ry]
-        };
-        match p.indicator_style {
-            1 => {
-                // Henson: small dot near the rim
-                let c = map(0.0, rt * 0.62, 0.0);
-                scene.cyl([c[0], ztop + 0.02, c[2]], 1, (rt * 0.16).max(0.45), 0.16, 20, mat, true);
-            }
-            2 => {
-                // Asato: rounded bar from near the centre to the rim
-                let bw = (rt * 0.13).max(0.5);
-                let y0 = rt * 0.10;
-                let y1 = rt * 0.72;
-                let z0 = 0.02;
-                let z1 = 0.16;
-                let q = [
-                    map(-bw, y0, z0), map(bw, y0, z0), map(bw, y1, z0), map(-bw, y1, z0),
-                    map(-bw, y0, z1), map(bw, y0, z1), map(bw, y1, z1), map(-bw, y1, z1),
-                ];
-                let faces: [(usize, usize, usize, usize); 6] = [
-                    (4, 5, 6, 7), (0, 3, 2, 1), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (0, 4, 7, 3),
-                ];
-                for (a, b, c, d) in faces {
-                    scene.quad_flat(q[a], q[b], q[c], q[d], mat);
+        if p.component == "grayhill-947705-017" {
+            // The Grayhill model's pointer is its raised triangle bump on the rim.
+            // Mark that bump directly instead of floating an arrow over the top.
+            let zb = y_base + (knob_zoff + 1.4732) * s + 0.04;
+            let map_bump = |lx: f32, ly: f32| -> [f32; 3] {
+                let rx = cs * lx - sn * ly;
+                let ry = sn * lx + cs * ly;
+                [p.x + rx, zb, p.z - ry]
+            };
+            let tip = map_bump(0.0, 4.7244 * s);
+            let l = map_bump(-1.1938 * s, 2.921 * s);
+            let r = map_bump(1.1938 * s, 2.921 * s);
+            scene.tri_flat(tip, l, r, mat);
+        } else {
+            let rt = def.indicator_top_radius * s;
+            let ztop = y_base + (knob_zoff + def.indicator_top_z) * s + 0.06;
+            let map = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {
+                // local knob plane: lx right, ly up-screen (pointer +Y at rest), lz up
+                let rx = cs * lx - sn * ly;
+                let ry = sn * lx + cs * ly;
+                [p.x + rx, ztop + lz, p.z - ry]
+            };
+            match p.indicator_style {
+                1 => {
+                    // Henson: small dot near the rim
+                    let c = map(0.0, rt * 0.62, 0.0);
+                    scene.cyl([c[0], ztop + 0.02, c[2]], 1, (rt * 0.16).max(0.45), 0.16, 20, mat, true);
                 }
-            }
-            _ => {
-                // Forge: tapered arrowhead pointing outwards
-                let tip = map(0.0, rt * 0.82, 0.0);
-                let l = map(-rt * 0.24, rt * 0.30, 0.0);
-                let r = map(rt * 0.24, rt * 0.30, 0.0);
-                let up = |v: [f32; 3]| -> [f32; 3] { [v[0], v[1] + 0.14, v[2]] };
-                let (t2, l2, r2) = (up(tip), up(l), up(r));
-                let down = |v: [f32; 3]| -> [f32; 3] { [v[0], v[1] + 0.02, v[2]] };
-                let (t0, l0, r0) = (down(tip), down(l), down(r));
-                for tri in [[t2, l2, r2], [t0, r0, l0]] {
-                    scene.tri_flat(tri[0], tri[1], tri[2], mat);
+                2 => {
+                    // Asato: slim rounded bar from near the centre to the rim
+                    let bw = (rt * 0.065).max(0.25);
+                    let y0 = rt * 0.10;
+                    let y1 = rt * 0.72;
+                    let z0 = 0.02;
+                    let z1 = 0.16;
+                    let q = [
+                        map(-bw, y0, z0), map(bw, y0, z0), map(bw, y1, z0), map(-bw, y1, z0),
+                        map(-bw, y0, z1), map(bw, y0, z1), map(bw, y1, z1), map(-bw, y1, z1),
+                    ];
+                    let faces: [(usize, usize, usize, usize); 6] = [
+                        (4, 5, 6, 7), (0, 3, 2, 1), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (0, 4, 7, 3),
+                    ];
+                    for (a, b, c, d) in faces {
+                        scene.quad_flat(q[a], q[b], q[c], q[d], mat);
+                    }
                 }
-                scene.quad_flat(t2, l2, l0, t0, mat);
-                scene.quad_flat(l2, r2, r0, l0, mat);
-                scene.quad_flat(r2, t2, t0, r0, mat);
+                _ => {
+                    // Forge: tapered arrowhead pointing outwards
+                    let tip = map(0.0, rt * 0.82, 0.0);
+                    let l = map(-rt * 0.24, rt * 0.30, 0.0);
+                    let r = map(rt * 0.24, rt * 0.30, 0.0);
+                    let up = |v: [f32; 3]| -> [f32; 3] { [v[0], v[1] + 0.14, v[2]] };
+                    let (t2, l2, r2) = (up(tip), up(l), up(r));
+                    let down = |v: [f32; 3]| -> [f32; 3] { [v[0], v[1] + 0.02, v[2]] };
+                    let (t0, l0, r0) = (down(tip), down(l), down(r));
+                    for tri in [[t2, l2, r2], [t0, r0, l0]] {
+                        scene.tri_flat(tri[0], tri[1], tri[2], mat);
+                    }
+                    scene.quad_flat(t2, l2, l0, t0, mat);
+                    scene.quad_flat(l2, r2, r0, l0, mat);
+                    scene.quad_flat(r2, t2, t0, r0, mat);
+                }
             }
         }
     }

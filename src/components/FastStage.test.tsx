@@ -628,6 +628,62 @@ describe("FastStage", () => {
     expect(threePdt?.querySelector(".fast-footswitch-ring")).not.toBeNull();
   });
 
+  it("draws the Grayhill indicator as a triangle on the model's rim bump", () => {
+    const project = makeProject();
+    const grayhill = makeKnob(1, {
+      component: "grayhill-947705-017",
+      indicator_style: 3,
+      value: 0.5,
+    });
+    project.parts = [grayhill];
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+    const indicator = view.container.querySelector(
+      '[data-component-model="grayhill-947705-017"] .fast-knob-indicator',
+    );
+    expect(indicator).not.toBeNull();
+    const polygon = indicator?.querySelector("polygon");
+    expect(polygon).not.toBeNull();
+    const points = polygon!
+      .getAttribute("points")!
+      .split(" ")
+      .map((pair) => pair.split(",").map(Number));
+    expect(points).toHaveLength(3);
+    const ppm = topPpm(project.enclosure);
+    const [tip, left, right] = points;
+    // At value 0.5 the pointer faces up: the tip sits above the base corners.
+    expect(tip[1]).toBeLessThan(left[1]);
+    expect(tip[1]).toBeLessThan(right[1]);
+    expect(left[1]).toBeCloseTo(right[1], 4);
+    expect(tip[0]).toBeCloseTo((left[0] + right[0]) / 2, 4);
+    // Footprint matches the CAD bump plateau (base ±1.1938 mm, tip 4.7244 mm).
+    expect(right[0] - left[0]).toBeCloseTo(2 * 1.1938 * ppm, 1);
+    expect(left[1] - tip[1]).toBeCloseTo((4.7244 - 2.921) * ppm, 1);
+  });
+
+  it("keeps the Asato bar indicator slim", () => {
+    const project = makeProject();
+    project.parts = [
+      makeKnob(1, {
+        component: "nkk-mrk112-a",
+        indicator_style: 2,
+        value: 0.5,
+      }),
+    ];
+    useAppStore.setState({ project });
+    const view = render(<FastStage />);
+    const line = view.container.querySelector(
+      '[data-component-model="nkk-mrk112-a"] .fast-knob-indicator line',
+    );
+    expect(line).not.toBeNull();
+    const ppm = topPpm(project.enclosure);
+    const rt = 5.4 * ppm;
+    expect(Number(line!.getAttribute("stroke-width"))).toBeCloseTo(
+      Math.max(0.9, 2 * rt * 0.065),
+      3,
+    );
+  });
+
   it("gives every remaining standard hardware model its own fast-view drawing", () => {
     const project = makeProject();
     const models: readonly {

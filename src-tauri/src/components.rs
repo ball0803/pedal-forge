@@ -150,7 +150,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
         kind: PartKind::Knob,
         diameter: 9.4,
         default_embed: 0.0,
-        default_indicator: 0,
+        default_indicator: 3,
         indicator_top_z: 5.33,
         indicator_top_radius: 4.4,
         meshes: &[mesh("knob_grayhill.pfb", CompRole::BodyColor, 0.0, true, false)],
@@ -173,8 +173,8 @@ pub const COMPONENTS: &[ComponentDef] = &[
         diameter: 27.0,
         default_embed: 0.0,
         default_indicator: 0,
-        indicator_top_z: 0.0,
-        indicator_top_radius: 0.0,
+        indicator_top_z: 23.47,
+        indicator_top_radius: 5.4,
         meshes: &[mesh("knob_rotary.pfb", CompRole::BodyColor, 0.0, true, false)],
     },
     ComponentDef {
@@ -435,6 +435,16 @@ pub fn component_def(id: &str) -> Option<&'static ComponentDef> {
     COMPONENTS.iter().find(|c| c.id == id)
 }
 
+/// The Grayhill knob has a physical triangle pointer bump, so it only offers
+/// the triangle (Forge arrow) indicator mark. Any non-zero style maps to it.
+pub fn constrain_indicator_style(component: &str, style: u8) -> u8 {
+    if component == "grayhill-947705-017" && style != 0 {
+        3
+    } else {
+        style
+    }
+}
+
 pub fn components_for(kind: PartKind) -> Vec<&'static ComponentDef> {
     COMPONENTS.iter().filter(|c| c.kind == kind).collect()
 }
@@ -578,6 +588,18 @@ mod tests {
             assert!(def.meshes.iter().any(|m| m.press && matches!(m.role, CompRole::Metal)));
         }
         assert_eq!(components_for(PartKind::Knob).len(), 3);
+        // Grayhill only offers the triangle indicator, drawn on its rim bump.
+        let grayhill = component_def("grayhill-947705-017").unwrap();
+        assert_eq!(grayhill.default_indicator, 3);
+        assert_eq!(constrain_indicator_style("grayhill-947705-017", 0), 0);
+        assert_eq!(constrain_indicator_style("grayhill-947705-017", 1), 3);
+        assert_eq!(constrain_indicator_style("grayhill-947705-017", 2), 3);
+        assert_eq!(constrain_indicator_style("grayhill-947705-017", 3), 3);
+        assert_eq!(constrain_indicator_style("nkk-mrk112-a", 2), 2);
+        // The rotary knob indicator sits above its wing top instead of inside.
+        let rotary = component_def("rotary-switch-knob").unwrap();
+        assert!(rotary.indicator_top_z > 20.0);
+        assert!(rotary.indicator_top_radius > 0.0);
         assert_eq!(components_for(PartKind::Footswitch).len(), 4);
         assert_eq!(components_for(PartKind::Slider).len(), 4);
         assert_eq!(components_for(PartKind::Led).len(), 7);

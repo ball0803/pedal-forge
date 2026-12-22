@@ -512,8 +512,28 @@ function renderKnobIndicator(
   if (!part.component || style <= 0) {
     return null;
   }
-  const rt = 5.4 * partScale(part) * ppm;
   const angle = ((135 + 270 * clamp(part.value, 0, 1)) * Math.PI) / 180;
+  if (part.component === "grayhill-947705-017") {
+    // The Grayhill model's pointer is its raised triangle bump on the rim.
+    // Draw the indicator on that bump footprint rather than at the centre.
+    const s = partScale(part) * ppm;
+    const sa = Math.sin(angle);
+    const ca = Math.cos(angle);
+    const at = (lx: number, ly: number): string => {
+      const ox = (-sa * lx + ca * ly) * s;
+      const oy = (ca * lx + sa * ly) * s;
+      return `${(px + ox).toFixed(2)},${(py + oy).toFixed(2)}`;
+    };
+    return (
+      <g className="fast-knob-indicator">
+        <polygon
+          points={`${at(0, 4.7244)} ${at(-1.1938, 2.921)} ${at(1.1938, 2.921)}`}
+          fill={aux}
+        />
+      </g>
+    );
+  }
+  const rt = 5.4 * partScale(part) * ppm;
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
   if (style === 1) {
@@ -538,7 +558,7 @@ function renderKnobIndicator(
           x2={px + dx * rt * 0.72}
           y2={py + dy * rt * 0.72}
           stroke={aux}
-          strokeWidth={Math.max(1.5, 2 * rt * 0.13)}
+          strokeWidth={Math.max(0.9, 2 * rt * 0.065)}
           strokeLinecap="round"
         />
       </g>

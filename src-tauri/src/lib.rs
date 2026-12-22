@@ -574,6 +574,8 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
                 part.embed = def.default_embed;
             }
         }
+        part.indicator_style =
+            crate::components::constrain_indicator_style(&part.component, part.indicator_style);
     }
     for (i, label) in project.labels.iter_mut().enumerate() {
         let what = format!("labels[{i}]");

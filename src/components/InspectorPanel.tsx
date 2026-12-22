@@ -46,7 +46,7 @@ import {
   COMPONENT_EMBED_UNIT,
   FONT_OPTIONS,
   FONT_WEIGHT_OPTIONS,
-  INDICATOR_STYLE_OPTIONS,
+  indicatorStyleOptions,
   INSPECTOR_EXPORT_DESKTOP_ONLY,
   INSPECTOR_EXPORT_LABEL,
   INSPECTOR_GROUP_CONTENTS,
@@ -590,7 +590,7 @@ function PartInspector({ part }: { part: Part }) {
               <SelectField
                 label="Indicator"
                 value={part.indicator_style}
-                options={INDICATOR_STYLE_OPTIONS}
+                options={indicatorStyleOptions(part.component)}
                 onChange={(indicator_style) => update({ indicator_style })}
               />
             )}

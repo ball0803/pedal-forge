@@ -1034,6 +1034,7 @@ fn update_part(project: &mut Project, id: u64, patch: &PartPatch) -> Result<(), 
     if let Some(v) = patch.indicator_steps {
         part.indicator_steps = finite(v, "indicator steps")?.clamp(2.0, 20.0).round() as u8;
     }
+    part.indicator_style = components::constrain_indicator_style(&part.component, part.indicator_style);
 
     clamp_part(&enc, part);
     Ok(())
@@ -3111,6 +3112,12 @@ mod tests {
 
         // component knob effective diameter scales with part.scale
         let p3 = apply_ok(&p, Action::SetComponent { id: 1, component: "grayhill-947705-017".into() });
+        assert_eq!(p3.parts.iter().find(|x| x.id == 1).unwrap().indicator_style, 3);
+        let p_gray_dot = apply_ok(&p3, Action::UpdatePart {
+            id: 1,
+            patch: PartPatch { indicator_style: Some(1.0), ..Default::default() },
+        });
+        assert_eq!(p_gray_dot.parts.iter().find(|x| x.id == 1).unwrap().indicator_style, 3);
         let p4 = apply_ok(&p3, Action::UpdatePart {
             id: 1,
             patch: PartPatch { scale: Some(1.5), ..Default::default() },

@@ -1209,33 +1209,44 @@ def build_component(p, top, comps_dir):
         style = int(p.get("indicator_style", 0))
         if style > 0 and knob_pivot is not None:
             mat = indicator_material(p)
-            rt = max(0.8, p.get("knob_top_radius", 4.5) * s)
-            topz = max(0.5, p.get("knob_top_z", 5.0) * s) + 0.06
-            if style == 1:
-                # Henson dot near the rim
-                objs.append(cyl("knob_ind_dot", max(0.45, rt * 0.16), 0.16, 0.0, rt * 0.62, topz + 0.08,
-                                mat, parent=knob_pivot, verts=24, bevel=0.04))
-            elif style == 2:
-                # Asato bar from near the centre to the rim
-                bw = max(0.5, rt * 0.13)
-                y0, y1 = rt * 0.10, rt * 0.72
-                pv = []
-                for sx in (-1, 1):
-                    for sy in (y0, y1):
-                        for sz in (0.02, 0.16):
-                            pv.append((sx * bw, sy, topz + sz))
-                pf = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
-                objs.append(mesh_object("knob_ind_bar", pv, pf, mat, parent=knob_pivot, smooth=True,
-                                        bevel=max(0.08, rt * 0.04)))
-            else:
-                # Forge arrowhead
-                tip = (0.0, rt * 0.82)
-                lft = (-rt * 0.24, rt * 0.30)
-                rgt = (rt * 0.24, rt * 0.30)
-                pv = [(tip[0], tip[1], topz + 0.14), (lft[0], lft[1], topz + 0.14), (rgt[0], rgt[1], topz + 0.14),
-                      (tip[0], tip[1], topz + 0.02), (lft[0], lft[1], topz + 0.02), (rgt[0], rgt[1], topz + 0.02)]
+            if p.get("component") == "grayhill-947705-017":
+                # Grayhill's pointer is the raised triangle bump on the model rim.
+                topz = 1.4732 * s + 0.06
+                tip = (0.0, 4.7244 * s)
+                lft = (-1.1938 * s, 2.921 * s)
+                rgt = (1.1938 * s, 2.921 * s)
+                pv = [(tip[0], tip[1], topz), (lft[0], lft[1], topz), (rgt[0], rgt[1], topz),
+                      (tip[0], tip[1], topz - 0.03), (lft[0], lft[1], topz - 0.03), (rgt[0], rgt[1], topz - 0.03)]
                 pf = [(0, 1, 2), (3, 5, 4), (0, 3, 4, 1), (1, 4, 5, 2), (2, 5, 3, 0)]
-                objs.append(mesh_object("knob_ind_arrow", pv, pf, mat, parent=knob_pivot, smooth=False))
+                objs.append(mesh_object("knob_ind_grayhill", pv, pf, mat, parent=knob_pivot, smooth=False))
+            else:
+                rt = max(0.8, p.get("knob_top_radius", 4.5) * s)
+                topz = max(0.5, p.get("knob_top_z", 5.0) * s) + 0.06
+                if style == 1:
+                    # Henson dot near the rim
+                    objs.append(cyl("knob_ind_dot", max(0.45, rt * 0.16), 0.16, 0.0, rt * 0.62, topz + 0.08,
+                                    mat, parent=knob_pivot, verts=24, bevel=0.04))
+                elif style == 2:
+                    # Asato: slim bar from near the centre to the rim
+                    bw = max(0.25, rt * 0.065)
+                    y0, y1 = rt * 0.10, rt * 0.72
+                    pv = []
+                    for sx in (-1, 1):
+                        for sy in (y0, y1):
+                            for sz in (0.02, 0.16):
+                                pv.append((sx * bw, sy, topz + sz))
+                    pf = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+                    objs.append(mesh_object("knob_ind_bar", pv, pf, mat, parent=knob_pivot, smooth=True,
+                                            bevel=max(0.04, rt * 0.02)))
+                else:
+                    # Forge arrowhead
+                    tip = (0.0, rt * 0.82)
+                    lft = (-rt * 0.24, rt * 0.30)
+                    rgt = (rt * 0.24, rt * 0.30)
+                    pv = [(tip[0], tip[1], topz + 0.14), (lft[0], lft[1], topz + 0.14), (rgt[0], rgt[1], topz + 0.14),
+                          (tip[0], tip[1], topz + 0.02), (lft[0], lft[1], topz + 0.02), (rgt[0], rgt[1], topz + 0.02)]
+                    pf = [(0, 1, 2), (3, 5, 4), (0, 3, 4, 1), (1, 4, 5, 2), (2, 5, 3, 0)]
+                    objs.append(mesh_object("knob_ind_arrow", pv, pf, mat, parent=knob_pivot, smooth=False))
         return root, {"objs": objs, "rot": rot}
     if kind == "toggle":
         if tilt_pivot is None:

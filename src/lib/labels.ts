@@ -94,6 +94,24 @@ export const INDICATOR_STYLE_OPTIONS: readonly {
   { value: 3, label: "Forge · arrow" },
 ];
 
+/** Grayhill 947705-017 has a fixed triangle pointer bump on the model. */
+export const GRAYHILL_COMPONENT = "grayhill-947705-017";
+export const GRAYHILL_INDICATOR_STYLE_OPTIONS: readonly {
+  value: number;
+  label: string;
+}[] = [
+  { value: 0, label: "None" },
+  { value: 3, label: "Triangle" },
+];
+
+export function indicatorStyleOptions(
+  component: string,
+): readonly { value: number; label: string }[] {
+  return component === GRAYHILL_COMPONENT
+    ? GRAYHILL_INDICATOR_STYLE_OPTIONS
+    : INDICATOR_STYLE_OPTIONS;
+}
+
 /* Hardware options ------------------------------------------------------- */
 
 export const FINISH_ORDER: readonly Finish[] = ["Brass", "Nickel", "BlackOxide"];

@@ -33,12 +33,12 @@ fn demo_project(args: &[String]) -> Project {
                 project = next;
             }
         }
-        // Indicator demos: Henson dot on the Grayhill knob; Asato bar on the MRK knob
-        // (set by SetComponent); ticks + MIN/MAX scale on all three knobs.
+        // Indicator demos: triangle on the Grayhill knob's model bump; Asato bar on
+        // the MRK knob (set by SetComponent); ticks + MIN/MAX scale on all three knobs.
         project = patch(
             project,
             1,
-            pedal_forge_lib::actions::PartPatch { indicator_style: Some(1.0), ..Default::default() },
+            pedal_forge_lib::actions::PartPatch { indicator_style: Some(3.0), ..Default::default() },
         );
         for id in [1u64, 2, 3] {
             project = patch(
