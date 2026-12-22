@@ -13,6 +13,19 @@ export type ViewMode = "fast" | "3d";
 /** Camera projection for the 3D preview and the Cycles export renders. */
 export type Projection = "perspective" | "orthographic";
 
+/** Cycles sampling preset shared by every PNG in an export bundle. */
+export type RenderQuality = "draft" | "standard" | "high";
+
+/** Default hero render camera, matching the 3D preview's default orbit. */
+export const DEFAULT_RENDER_YAW = 0;
+export const DEFAULT_RENDER_PITCH = 72;
+export const DEFAULT_RENDER_WIDTH = 1200;
+export const DEFAULT_RENDER_HEIGHT = 900;
+export const DEFAULT_RENDER_QUALITY: RenderQuality = "standard";
+/** Bounds for the hero PNG, matching the Rust core and the Blender script. */
+export const RENDER_SIZE_MIN = 256;
+export const RENDER_SIZE_MAX = 4096;
+
 export type PartKind = "Knob" | "Toggle" | "Led" | "Footswitch" | "Jack" | "Asset" | "Slider";
 export type Finish = "Brass" | "Nickel" | "BlackOxide";
 export type EnclosureMaterial =
@@ -323,6 +336,16 @@ export interface Settings {
   export_dir: string | null;
   /** Projection used by the Cycles export cameras. */
   render_projection: Projection;
+  /** Hero render camera yaw, in degrees. */
+  render_yaw: number;
+  /** Hero render camera elevation, in degrees (-90..90). */
+  render_pitch: number;
+  /** Hero PNG width in pixels. */
+  render_width: number;
+  /** Hero PNG height in pixels. */
+  render_height: number;
+  /** Cycles sampling quality for every PNG pass. */
+  render_quality: RenderQuality;
 }
 
 export interface BlenderInfo {

@@ -927,10 +927,12 @@ export interface ModalProps {
   title: string;
   subtitle?: string;
   icon?: ReactNode;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
   dismissible?: boolean;
   onClose: () => void;
   children: ReactNode;
+  /** Fixed action bar pinned below the scrollable body. */
+  footer?: ReactNode;
   bodyRef?: RefObject<HTMLDivElement | null>;
 }
 
@@ -942,6 +944,7 @@ export function Modal({
   dismissible = true,
   onClose,
   children,
+  footer,
   bodyRef,
 }: ModalProps) {
   const titleId = useId();
@@ -1046,6 +1049,7 @@ export function Modal({
         <div className="modal-body" ref={bodyRef}>
           {children}
         </div>
+        {footer !== undefined && <div className="modal-footer">{footer}</div>}
       </div>
     </div>,
     document.body,

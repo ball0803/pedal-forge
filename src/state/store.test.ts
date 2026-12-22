@@ -151,7 +151,16 @@ function bootstrapPayload(overrides: Partial<Bootstrap> = {}): Bootstrap {
       { name: "1590B", w: 60.5, d: 112, h: 31, corner: 5 },
       { name: "125B", w: 65.5, d: 122, h: 35, corner: 6 },
     ],
-    settings: { blender_path: null, export_dir: null, render_projection: "orthographic" },
+    settings: {
+      blender_path: null,
+      export_dir: null,
+      render_projection: "orthographic",
+      render_yaw: 0,
+      render_pitch: 72,
+      render_width: 1200,
+      render_height: 900,
+      render_quality: "standard",
+    },
     blender: { found: true, path: "/usr/bin/blender", error: null },
     export_root: "/home/test/PedalForge/exports",
     view3d: true,
@@ -354,6 +363,11 @@ describe("bootstrap", () => {
       blender_path: null,
       export_dir: null,
       render_projection: "orthographic",
+      render_yaw: 0,
+      render_pitch: 72,
+      render_width: 1200,
+      render_height: 900,
+      render_quality: "standard",
     });
     expect(state.blender).toEqual({ found: true, path: "/usr/bin/blender", error: null });
     expect(state.exportRoot).toBe("/home/test/PedalForge/exports");
@@ -948,6 +962,11 @@ describe("preferences", () => {
           blender_path: "/opt/blender",
           export_dir: "/data/exports",
           render_projection: "orthographic",
+          render_yaw: 0,
+          render_pitch: 72,
+          render_width: 1200,
+          render_height: 900,
+          render_quality: "standard",
         },
         blender: { found: true, path: "/opt/blender", error: null },
         export_root: "/data/exports",
@@ -957,18 +976,33 @@ describe("preferences", () => {
       blender_path: "/opt/blender",
       export_dir: null,
       render_projection: "orthographic",
+      render_yaw: 0,
+      render_pitch: 72,
+      render_width: 1200,
+      render_height: 900,
+      render_quality: "standard",
     });
     const state = useAppStore.getState();
     expect(mocked.saveSettings).toHaveBeenCalledWith({
       blender_path: "/opt/blender",
       export_dir: null,
       render_projection: "orthographic",
+      render_yaw: 0,
+      render_pitch: 72,
+      render_width: 1200,
+      render_height: 900,
+      render_quality: "standard",
     });
     expect(state.project?.name).toBe("Work in progress");
     expect(state.settings).toEqual({
       blender_path: "/opt/blender",
       export_dir: "/data/exports",
       render_projection: "orthographic",
+      render_yaw: 0,
+      render_pitch: 72,
+      render_width: 1200,
+      render_height: 900,
+      render_quality: "standard",
     });
     expect(state.blender).toEqual({ found: true, path: "/opt/blender", error: null });
     expect(state.exportRoot).toBe("/data/exports");
@@ -983,6 +1017,11 @@ describe("preferences", () => {
       blender_path: null,
       export_dir: null,
       render_projection: "perspective",
+      render_yaw: 0,
+      render_pitch: 72,
+      render_width: 1200,
+      render_height: 900,
+      render_quality: "standard",
     });
     const state = useAppStore.getState();
     expect(state.dialog).toBe("settings");
@@ -999,6 +1038,11 @@ describe("preferences", () => {
           blender_path: null,
           export_dir: "/elsewhere",
           render_projection: "perspective",
+          render_yaw: 0,
+          render_pitch: 72,
+          render_width: 1200,
+          render_height: 900,
+          render_quality: "standard",
         },
         blender: { found: false, path: null, error: "Blender 4.5+ was not found" },
         export_root: "/elsewhere",

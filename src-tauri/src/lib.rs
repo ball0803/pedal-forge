@@ -268,7 +268,7 @@ fn start_bake(
     let override_path = override_path_from_settings(&settings);
     let blender = cycles::preflight(override_path.as_deref())?;
     let export_root = settings::export_root(&settings);
-    let projection = settings.render_projection;
+    let render_options = settings::RenderOptions::from_settings(&settings);
 
     let snapshot = project;
     bake.running = true;
@@ -308,7 +308,7 @@ fn start_bake(
             };
             let hooks = cycles::BakeHooks {
                 blender: blender.clone(),
-                projection,
+                options: render_options,
                 progress: &mut progress,
                 cancelled: &cancelled,
                 on_started: &mut on_started,

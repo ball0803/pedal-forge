@@ -25,13 +25,142 @@ impl RenderProjection {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+/// Cycles sampling preset shared by every PNG in an export bundle.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderQuality {
+    Draft,
+    #[default]
+    Standard,
+    High,
+}
+
+impl RenderQuality {
+    /// Lowercase wire name shared with the interface and the Blender spec.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RenderQuality::Draft => "draft",
+            RenderQuality::Standard => "standard",
+            RenderQuality::High => "high",
+        }
+    }
+}
+
+/// Bounds for the hero PNG. Keeps a typo from asking Blender for a 1 px or
+/// 50k px render.
+pub const RENDER_SIZE_MIN: u32 = 256;
+pub const RENDER_SIZE_MAX: u32 = 4096;
+pub const RENDER_DEFAULT_WIDTH: u32 = 1200;
+pub const RENDER_DEFAULT_HEIGHT: u32 = 900;
+
+/// Wraps a yaw angle into (-180, 180], matching the 3D preview orbit.
+fn wrap_yaw(yaw: f32) -> f32 {
+    let (default_yaw, _) = crate::raster::default_orbit();
+    if !yaw.is_finite() {
+        return default_yaw;
+    }
+    let mut wrapped = (yaw + 180.0).rem_euclid(360.0) - 180.0;
+    if wrapped == -180.0 {
+        wrapped = 180.0;
+    }
+    wrapped
+}
+
+fn clamp_pitch(pitch: f32) -> f32 {
+    let (_, default_pitch) = crate::raster::default_orbit();
+    if pitch.is_finite() {
+        pitch.clamp(crate::raster::ORBIT_PITCH_MIN, crate::raster::ORBIT_PITCH_MAX)
+    } else {
+        default_pitch
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub blender_path: Option<String>,
     pub export_dir: Option<String>,
     /// Camera projection for the Cycles export (faceplate, sprites, hero).
     pub render_projection: RenderProjection,
+    /// Hero render camera yaw, in degrees.
+    pub render_yaw: f32,
+    /// Hero render camera elevation, in degrees (-90..90).
+    pub render_pitch: f32,
+    /// Hero PNG width in pixels.
+    pub render_width: u32,
+    /// Hero PNG height in pixels.
+    pub render_height: u32,
+    /// Cycles sampling quality for the PNG passes.
+    pub render_quality: RenderQuality,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let (yaw, pitch) = crate::raster::default_orbit();
+        Settings {
+            blender_path: None,
+            export_dir: None,
+            render_projection: RenderProjection::Orthographic,
+            render_yaw: yaw,
+            render_pitch: pitch,
+            render_width: RENDER_DEFAULT_WIDTH,
+            render_height: RENDER_DEFAULT_HEIGHT,
+            render_quality: RenderQuality::Standard,
+        }
+    }
+}
+
+/// Sanitized render options handed to the Cycles spec and Blender script.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderOptions {
+    pub projection: RenderProjection,
+    pub hero_yaw: f32,
+    pub hero_pitch: f32,
+    pub hero_width: u32,
+    pub hero_height: u32,
+    pub quality: RenderQuality,
+}
+
+impl RenderOptions {
+    /// Reads the persisted render options, clamping every value to the safe range.
+    pub fn from_settings(settings: &Settings) -> Self {
+        RenderOptions {
+            projection: settings.render_projection,
+            hero_yaw: wrap_yaw(settings.render_yaw),
+            hero_pitch: clamp_pitch(settings.render_pitch),
+            hero_width: settings.render_width.clamp(RENDER_SIZE_MIN, RENDER_SIZE_MAX),
+            hero_height: settings.render_height.clamp(RENDER_SIZE_MIN, RENDER_SIZE_MAX),
+            quality: settings.render_quality,
+        }
+    }
+
+    /// Defaults, with only the projection overridden (keeps the older API shape).
+    pub fn with_projection(projection: RenderProjection) -> Self {
+        RenderOptions {
+            projection,
+            ..RenderOptions::default()
+        }
+    }
+
+    /// Scalar applied to faceplate, sprite and filmstrip pixel sizes relative
+    /// to the 1200×900 baseline hero size.
+    pub fn asset_scale(&self) -> f32 {
+        self.hero_width as f32 / RENDER_DEFAULT_WIDTH as f32
+    }
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        let (yaw, pitch) = crate::raster::default_orbit();
+        RenderOptions {
+            projection: RenderProjection::Orthographic,
+            hero_yaw: yaw,
+            hero_pitch: pitch,
+            hero_width: RENDER_DEFAULT_WIDTH,
+            hero_height: RENDER_DEFAULT_HEIGHT,
+            quality: RenderQuality::Standard,
+        }
+    }
 }
 
 /// Home directory, falling back to `.` when `HOME` is unset.
@@ -97,7 +226,8 @@ pub fn export_root(settings: &Settings) -> PathBuf {
     config_dir().join("exports")
 }
 
-/// Turns blank strings into `None` so the interface treats them as unset.
+/// Turns blank strings into `None` so the interface treats them as unset and
+/// clamps the render options to their safe ranges.
 pub fn normalize(mut settings: Settings) -> Settings {
     settings.blender_path = settings
         .blender_path
@@ -107,6 +237,11 @@ pub fn normalize(mut settings: Settings) -> Settings {
         .export_dir
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let render = RenderOptions::from_settings(&settings);
+    settings.render_yaw = render.hero_yaw;
+    settings.render_pitch = render.hero_pitch;
+    settings.render_width = render.hero_width;
+    settings.render_height = render.hero_height;
     settings
 }
 
@@ -147,6 +282,81 @@ mod tests {
         // Older settings files without the field default to orthographic.
         let legacy: Settings = serde_json::from_str(r#"{"export_dir":"/tmp/out"}"#).unwrap();
         assert_eq!(legacy.render_projection, RenderProjection::Orthographic);
+    }
+
+    #[test]
+    fn render_option_defaults_and_wire_names() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.render_yaw, 0.0);
+        assert_eq!(defaults.render_pitch, 72.0);
+        assert_eq!(defaults.render_width, RENDER_DEFAULT_WIDTH);
+        assert_eq!(defaults.render_height, RENDER_DEFAULT_HEIGHT);
+        assert_eq!(defaults.render_quality, RenderQuality::Standard);
+        assert_eq!(RenderQuality::Draft.as_str(), "draft");
+        assert_eq!(RenderQuality::Standard.as_str(), "standard");
+        assert_eq!(RenderQuality::High.as_str(), "high");
+
+        let parsed: Settings = serde_json::from_str(
+            r#"{"render_projection":"perspective","render_yaw":45.0,"render_pitch":30.0,"render_width":2400,"render_height":1800,"render_quality":"high"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.render_yaw, 45.0);
+        assert_eq!(parsed.render_pitch, 30.0);
+        assert_eq!(parsed.render_width, 2400);
+        assert_eq!(parsed.render_height, 1800);
+        assert_eq!(parsed.render_quality, RenderQuality::High);
+
+        // Older settings files keep the default camera, size and quality.
+        let legacy: Settings = serde_json::from_str(r#"{"export_dir":"/tmp/out"}"#).unwrap();
+        assert_eq!(legacy.render_yaw, 0.0);
+        assert_eq!(legacy.render_pitch, 72.0);
+        assert_eq!(legacy.render_width, RENDER_DEFAULT_WIDTH);
+        assert_eq!(legacy.render_height, RENDER_DEFAULT_HEIGHT);
+        assert_eq!(legacy.render_quality, RenderQuality::Standard);
+    }
+
+    #[test]
+    fn normalize_clamps_render_options() {
+        let extreme = normalize(Settings {
+            render_yaw: 540.0,
+            render_pitch: 140.0,
+            render_width: 10,
+            render_height: 99999,
+            ..Default::default()
+        });
+        assert_eq!(extreme.render_yaw, 180.0);
+        assert_eq!(extreme.render_pitch, 90.0);
+        assert_eq!(extreme.render_width, RENDER_SIZE_MIN);
+        assert_eq!(extreme.render_height, RENDER_SIZE_MAX);
+
+        let wrapped = normalize(Settings { render_yaw: -270.0, ..Default::default() });
+        assert_eq!(wrapped.render_yaw, 90.0);
+
+        let non_finite = normalize(Settings {
+            render_yaw: f32::NAN,
+            render_pitch: f32::INFINITY,
+            ..Default::default()
+        });
+        assert_eq!(non_finite.render_yaw, 0.0);
+        assert_eq!(non_finite.render_pitch, 72.0);
+
+        let options = RenderOptions::from_settings(&Settings {
+            render_projection: RenderProjection::Perspective,
+            render_yaw: -45.0,
+            render_pitch: -90.0,
+            render_width: 3600,
+            render_height: 2700,
+            render_quality: RenderQuality::Draft,
+            ..Default::default()
+        });
+        assert_eq!(options.projection, RenderProjection::Perspective);
+        assert_eq!(options.hero_yaw, -45.0);
+        assert_eq!(options.hero_pitch, -90.0);
+        assert_eq!(options.hero_width, 3600);
+        assert_eq!(options.hero_height, 2700);
+        assert_eq!(options.quality, RenderQuality::Draft);
+        assert!((options.asset_scale() - 3.0).abs() < 1e-5);
+        assert!((RenderOptions::default().asset_scale() - 1.0).abs() < 1e-5);
     }
 
     #[test]

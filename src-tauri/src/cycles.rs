@@ -253,13 +253,23 @@ pub fn sprite_metrics(
 }
 
 pub fn spec_json(project: &Project) -> serde_json::Value {
-    spec_json_with_projection(project, crate::settings::RenderProjection::Orthographic)
+    spec_json_with_options(project, crate::settings::RenderOptions::default())
 }
 
 pub fn spec_json_with_projection(
     project: &Project,
     projection: crate::settings::RenderProjection,
 ) -> serde_json::Value {
+    spec_json_with_options(project, crate::settings::RenderOptions::with_projection(projection))
+}
+
+/// Full Cycles scene spec: projection plus the hero camera, size and quality
+/// options. Faceplate and sprite windows always use the canonical 3/4 camera.
+pub fn spec_json_with_options(
+    project: &Project,
+    options: crate::settings::RenderOptions,
+) -> serde_json::Value {
+    let projection = options.projection;
     let visible = crate::layers::visible_project(project);
     let project = &visible;
     let ids = part_ids(project);
@@ -420,6 +430,16 @@ pub fn spec_json_with_projection(
     serde_json::json!({
         "name": project.name,
         "projection": projection.as_str(),
+        "hero_camera": {
+            "yaw": options.hero_yaw,
+            "pitch": options.hero_pitch,
+        },
+        "hero": {
+            "width": options.hero_width,
+            "height": options.hero_height,
+        },
+        "asset_scale": options.asset_scale(),
+        "quality": options.quality.as_str(),
         "enclosure": {
             "w": project.enclosure.w, "d": project.enclosure.d, "h": project.enclosure.h,
             "corner": project.enclosure.corner, "material": mat,
@@ -589,7 +609,7 @@ pub struct CyclesResult {
 /// Callbacks for a cancellable bake, supplied by the application.
 pub struct BakeHooks<'a> {
     pub blender: PathBuf,
-    pub projection: crate::settings::RenderProjection,
+    pub options: crate::settings::RenderOptions,
     pub progress: &'a mut dyn FnMut(String),
     pub cancelled: &'a dyn Fn() -> bool,
     pub on_started: &'a mut dyn FnMut(u32), // child pid
@@ -657,7 +677,8 @@ pub fn bake_cycles_with(
     let visible = crate::layers::visible_project(project);
     let project = &visible;
     let blender = hooks.blender.clone();
-    let projection = hooks.projection;
+    let options = hooks.options;
+    let projection = options.projection;
     let res_dir = resource_dir();
     let script = res_dir.join("blender").join("bake_pedal.py");
     let fonts = res_dir.join("assets").join("fonts");
@@ -671,7 +692,7 @@ pub fn bake_cycles_with(
     let spec_path = out_dir.join("spec.json");
     fs::write(
         &spec_path,
-        serde_json::to_string_pretty(&spec_json_with_projection(project, projection))
+        serde_json::to_string_pretty(&spec_json_with_options(project, options))
             .map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
@@ -873,12 +894,17 @@ pub fn bake_cycles_with(
             })
         })
         .collect();
+    let asset_scale = options.asset_scale();
     let layout = serde_json::json!({
         "version": 3,
         "name": project.name,
         "renderer": "Cycles (Blender 4.5, GPU path tracing)",
         "projection": projection.as_str(),
-        "canvas": { "width": 1024, "height": 750, "scale": 2 },
+        "hero_camera": { "yaw": options.hero_yaw, "pitch": options.hero_pitch },
+        "hero": { "width": options.hero_width, "height": options.hero_height },
+        "asset_scale": asset_scale,
+        "quality": options.quality.as_str(),
+        "canvas": { "width": 1024, "height": 750, "scale": 2.0 * asset_scale },
         "enclosure": {
             "preset": project.enclosure.preset,
             "width": project.enclosure.w, "depth": project.enclosure.d, "height": project.enclosure.h,
@@ -933,6 +959,21 @@ pub fn bake_cycles_with_projection(
     projection: crate::settings::RenderProjection,
     progress: &mut dyn FnMut(String),
 ) -> Result<CyclesResult, String> {
+    bake_cycles_with_options(
+        project,
+        out_root,
+        crate::settings::RenderOptions::with_projection(projection),
+        progress,
+    )
+}
+
+/// Runs a full bake with explicit render options (hero camera, size and quality).
+pub fn bake_cycles_with_options(
+    project: &Project,
+    out_root: &Path,
+    options: crate::settings::RenderOptions,
+    progress: &mut dyn FnMut(String),
+) -> Result<CyclesResult, String> {
     let blender = find_blender().ok_or_else(|| {
         "Blender not found. Install Blender (its Cycles renderer is used for final renders) or set PEDAL_FORGE_BLENDER.".to_string()
     })?;
@@ -941,7 +982,7 @@ pub fn bake_cycles_with_projection(
     let mut noop_finished = || {};
     let hooks = BakeHooks {
         blender,
-        projection,
+        options,
         progress,
         cancelled: &never,
         on_started: &mut noop_started,
@@ -1042,6 +1083,42 @@ mod tests {
             knob_o["sprite_y"].as_f64().unwrap() != knob_p["sprite_y"].as_f64().unwrap()
                 || knob_o["frame_logical"].as_f64().unwrap() != knob_p["frame_logical"].as_f64().unwrap()
         );
+    }
+
+    #[test]
+    fn spec_carries_hero_options_and_defaults() {
+        use crate::settings::{RenderOptions, RenderProjection, RenderQuality, Settings};
+        let p = default_project();
+        let defaults = spec_json(&p);
+        assert_eq!(defaults["hero_camera"]["yaw"], 0.0);
+        assert_eq!(defaults["hero_camera"]["pitch"], 72.0);
+        assert_eq!(defaults["hero"]["width"], 1200);
+        assert_eq!(defaults["hero"]["height"], 900);
+        assert_eq!(defaults["asset_scale"], 1.0);
+        assert_eq!(defaults["quality"], "standard");
+
+        let options = RenderOptions::from_settings(&Settings {
+            render_projection: RenderProjection::Orthographic,
+            render_yaw: -45.0,
+            render_pitch: 30.0,
+            render_width: 2400,
+            render_height: 1800,
+            render_quality: RenderQuality::High,
+            ..Default::default()
+        });
+        let custom = spec_json_with_options(&p, options);
+        assert_eq!(custom["projection"], "orthographic");
+        assert_eq!(custom["hero_camera"]["yaw"], -45.0);
+        assert_eq!(custom["hero_camera"]["pitch"], 30.0);
+        assert_eq!(custom["hero"]["width"], 2400);
+        assert_eq!(custom["hero"]["height"], 1800);
+        assert_eq!(custom["asset_scale"], 2.0);
+        assert_eq!(custom["quality"], "high");
+        // Hero options must not move the canonical sprite windows.
+        let knob_default = defaults["parts"].as_array().unwrap().iter().find(|x| x["kind"] == "Knob").unwrap();
+        let knob_custom = custom["parts"].as_array().unwrap().iter().find(|x| x["kind"] == "Knob").unwrap();
+        assert_eq!(knob_default["sprite_x"], knob_custom["sprite_x"]);
+        assert_eq!(knob_default["sprite_y"], knob_custom["sprite_y"]);
     }
 
     #[test]

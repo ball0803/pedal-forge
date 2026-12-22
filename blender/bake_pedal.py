@@ -6,10 +6,10 @@ Usage:
 Builds the pedal from real-world dimensions (mm, scaled to Blender units) with detailed
 hardware meshes (mini toggle, 3PDT-style footswitch, 1/4" panel jack, knurled knobs),
 Principled BSDF materials and a studio HDRI, then renders with Cycles on the GPU:
-  - faceplate.png (2048x1500 RGBA, transparent, dynamic parts hidden)
-  - sprites/<id>-off.png & -on.png
-  - frames/<id>/0000..0100.png (knob filmstrip frames, assembled by the Rust app)
-  - pedal-hero.png (1200x900 render, perspective or orthographic per the spec)
+  - faceplate.png (2048x1500 RGBA at 1x, scaled by asset_scale; transparent, dynamic parts hidden)
+  - sprites/<id>-off.png & -on.png (scaled by asset_scale)
+  - frames/<id>/0000..0100.png (knob filmstrip frames, scaled by asset_scale, assembled by the Rust app)
+  - pedal-hero.png (1200x900 default; size, orbit and quality come from the spec)
 """
 import bpy
 import bmesh
@@ -22,10 +22,20 @@ import tempfile
 import sys
 import time
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 S = 0.01  # 1 Blender unit = 10 mm → pedal ~ 0.06 x 0.11 x 0.031 m
 GLOW_RADIUS_FACTOR = 4.2  # LED halo outer radius / lens core radius (matches preview)
+
+# Cycles sample budget per quality preset. Standard matches the original bake.
+QUALITY_SAMPLES = {
+    "draft": {"hero": 32, "faceplate": 24, "sprite": 24, "frame": 12},
+    "standard": {"hero": 128, "faceplate": 96, "sprite": 64, "frame": 28},
+    "high": {"hero": 256, "faceplate": 192, "sprite": 128, "frame": 56},
+}
+
+HERO_SIZE_MIN = 64
+HERO_SIZE_MAX = 8192
 
 # ----------------------------------------------------------------------------- args
 
@@ -2229,19 +2239,28 @@ def render_to(scene, path):
 # ----------------------------------------------------------------------------- main
 
 
-def configure_asset_camera(cam, w, d, h, aspect, projection="perspective"):
+def configure_asset_camera(cam, w, d, h, aspect, projection="perspective", yaw_deg=0.0, pitch_deg=72.0):
     """Angled reference camera shared by the preview and every exported asset:
-    yaw 0 deg (from the footswitch side), pitch 72 deg, 30 deg vertical FOV
-    (perspective) or matching orthographic extent. Returns the full horizontal
-    orthographic extent in Blender units (0 for perspective)."""
+    yaw 0 deg (from the footswitch side), pitch 72 deg by default, 30 deg vertical
+    FOV (perspective) or matching orthographic extent. The hero render can pass
+    explicit orbit angles; faceplate and sprites keep the canonical defaults.
+    Returns the full horizontal orthographic extent in Blender units (0 for perspective)."""
     radius = 0.5 * math.sqrt(w * w + d * d + h * h)
     dist = radius / math.sin(math.radians(15.0)) * 1.08 + 26.0
-    pitch = math.radians(72.0)
-    direction = Vector((0.0, -math.cos(pitch), math.sin(pitch))).normalized()
+    yaw = math.radians(float(yaw_deg))
+    pitch = math.radians(max(-90.0, min(90.0, float(pitch_deg))))
+    cp = math.cos(pitch)
+    sp = math.sin(pitch)
+    # Matches the Rust preview camera: Rust (x, y up, z footswitch) maps to
+    # Blender (x, -z, y), so the orbit direction is (cp*sin(yaw), -cp*cos(yaw), sp).
+    direction = Vector((cp * math.sin(yaw), -cp * math.cos(yaw), sp)).normalized()
     target = Vector((0.0, 0.0, h * 0.36 * S))
     origin = target + direction * (dist * S)
     cam.location = origin
-    cam.rotation_euler = (target - origin).to_track_quat("-Z", "Y").to_euler()
+    right = Vector((math.cos(yaw), math.sin(yaw), 0.0))
+    fwd = -direction
+    up = right.cross(fwd)
+    cam.rotation_euler = Matrix((right, up, -fwd)).transposed().to_euler()
     cam.data.sensor_width = 36.0
     cam.data.sensor_fit = "HORIZONTAL"
     cam.data.shift_x = 0.0
@@ -2296,11 +2315,29 @@ def main():
     projection = spec.get("projection", "orthographic")
     if projection not in ("perspective", "orthographic"):
         projection = "orthographic"
+    quality = spec.get("quality", "standard")
+    samples = QUALITY_SAMPLES.get(quality, QUALITY_SAMPLES["standard"])
+    asset_scale = float(spec.get("asset_scale", 1.0))
+    if not math.isfinite(asset_scale) or asset_scale <= 0.0:
+        asset_scale = 1.0
+    asset_scale = max(0.1, min(8.0, asset_scale))
+    hero_cfg = spec.get("hero") or {}
+    hero_w = max(HERO_SIZE_MIN, min(HERO_SIZE_MAX, int(hero_cfg.get("width", 1200))))
+    hero_h = max(HERO_SIZE_MIN, min(HERO_SIZE_MAX, int(hero_cfg.get("height", 900))))
+    hero_cam = spec.get("hero_camera") or {}
+    hero_yaw = float(hero_cam.get("yaw", 0.0))
+    hero_pitch = float(hero_cam.get("pitch", 72.0))
+    if not math.isfinite(hero_yaw):
+        hero_yaw = 0.0
+    if not math.isfinite(hero_pitch):
+        hero_pitch = 72.0
+    face_w = max(64, int(round(2048 * asset_scale)))
+    face_h = max(64, int(round(1500 * asset_scale)))
 
     # ---------------- faceplate (angled camera, same as the preview) ----------------
-    setup_cycles(scene, samples=96, hdri=args["hdri"], transparent=True, width=2048, height=1500)
+    setup_cycles(scene, samples=samples["faceplate"], hdri=args["hdri"], transparent=True, width=face_w, height=face_h)
     cam = make_camera(scene, "cam_angled")
-    ortho_scale = configure_asset_camera(cam, w, d, h, 2048.0 / 1500.0, projection)
+    ortho_scale = configure_asset_camera(cam, w, d, h, face_w / float(face_h), projection)
     dyn = [i for i, pm in enumerate(parts_meta) if pm["kind"] in ("Knob", "Toggle", "Led", "Footswitch", "Slider")]
     set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
     # Hide dynamic parts from the camera, keep jacks and assets. The hidden
@@ -2308,7 +2345,10 @@ def main():
     # matches the hero render's lighting.
     for idx in dyn:
         set_camera_visibility(groups[idx], False)
-    log("Rendering faceplate (%s, Cycles, 2048x1500)…" % projection)
+    log(
+        "Rendering faceplate (%s, Cycles, %d samples, %dx%d, scale %.2fx)…"
+        % (projection, samples["faceplate"], face_w, face_h, asset_scale)
+    )
     render_to(scene, os.path.join(out, "faceplate.png"))
     log("faceplate done (%.1fs)" % (time.time() - t0))
 
@@ -2323,11 +2363,11 @@ def main():
         frame_logical = int(p.get("frame_logical", 64))
         cx = float(p.get("sprite_x", 512.0))
         cy = float(p.get("sprite_y", 375.0))
-        frame_px = frame_logical * 2
+        frame_px = max(16, int(round(frame_logical * 2 * asset_scale)))
         configure_sprite_camera(cam, frame_logical, cx, cy, projection, ortho_scale)
         set_visible(enc_objs, labels_objs, groups, visible_indices={idx}, show_labels=False, show_static=False)
         if kind == "Knob":
-            setup_cycles(scene, samples=28, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["frame"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx].get("data", {})
             rot_objs = data.get("rot") or [parts_meta[idx]["root"]]
             fdir = os.path.join(out, "frames", part_id)
@@ -2343,7 +2383,7 @@ def main():
                 ob.rotation_euler = (0, 0, 0)
             log("knob %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
         elif kind == "Slider":
-            setup_cycles(scene, samples=28, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["frame"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx].get("data", {})
             slide = data.get("slide")
             travel = data.get("slide_travel", 0.0)
@@ -2359,7 +2399,7 @@ def main():
                 slide.location = (0.0, travel * (max(0.0, min(1.0, p.get("value", 0.5))) - 0.5), 0.0)
             log("slider %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
         elif kind == "Toggle":
-            setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]
             pivot = data["pivot"]
             for on, suffix in ((False, "off"), (True, "on")):
@@ -2367,7 +2407,7 @@ def main():
                 render_to(scene, os.path.join(out, "sprites", "%s-%s.png" % (part_id, suffix)))
             pivot.rotation_euler = (0, 0.34, 0)
         elif kind == "Footswitch":
-            setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]
             cap = data["cap"]
             ring_objs = data.get("ring_objs", [])
@@ -2385,7 +2425,7 @@ def main():
                 ob.data.materials.clear()
                 ob.data.materials.append(data["ring_off_mat"])
         elif kind == "Led":
-            setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]
             glow = data.get("glow")
             for on, suffix in ((False, "off"), (True, "on")):
@@ -2410,10 +2450,13 @@ def main():
     if floor is not None:
         set_camera_visibility([floor], True)
         apply_floor_shadow_strength(scene, floor, background)
-    setup_cycles(scene, samples=128, hdri=args["hdri"], transparent=not bg_visible, width=1200, height=900)
-    configure_asset_camera(cam, w, d, h, 1200.0 / 900.0, projection)
+    setup_cycles(scene, samples=samples["hero"], hdri=args["hdri"], transparent=not bg_visible, width=hero_w, height=hero_h)
+    configure_asset_camera(cam, w, d, h, hero_w / hero_h, projection, hero_yaw, hero_pitch)
     set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)
-    log("Rendering hero 1200x900 (%s, Cycles, 128 samples)…" % projection)
+    log(
+        "Rendering hero %dx%d (%s, Cycles, %d samples, %s, yaw %.0f / pitch %.0f)…"
+        % (hero_w, hero_h, projection, samples["hero"], quality, hero_yaw, hero_pitch)
+    )
     render_to(scene, os.path.join(out, "pedal-hero.png"))
     log("hero done — total %.1fs" % (time.time() - t0))
 

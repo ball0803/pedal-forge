@@ -85,7 +85,7 @@ desktop-only and say so in the interface.
 - **Scene lights (Blender-style)** — add a light from the palette, then edit it in the inspector like a Blender light object: **Type** (Point, Sun, Spot, Area), on/off, colour, **Power** in W (or **Strength** for Sun), **Radius** / **Size**, **Spot angle** and **Spot blend** for spots, and world **Position** (X, Y, Z in mm) plus **Yaw / Pitch** aiming. Light gizmos draw on the stage in 3D and Fast views (dashed point ring, sun rays, spot cone, area square, direction ray and aim handle): drag the gizmo to move the light over the floor plane, or drag its aim handle to rotate yaw/pitch. Scene lights are additive to the studio rig, affect the live CPU preview, and become real Blender lights in every Cycles export.
 - **Inspector** — context-sensitive editor for the selected part, label, scene light or enclosure: precise number fields (commit on Enter/blur, arrows step, Escape reverts), sliders, colour pickers, switches. Colour pickers for the enclosure, part colours and labels accept solid or linear/radial gradient paint (the picker's Solid / Linear / Radial modes); the scene light colour stays solid-only because a light emitter has a single colour. The **label** inspector edits multiline text plus full typography in a compact design-tool layout: a collapsed **Font** dropdown inside the inspector that expands into a searchable preview list where every face renders its own `AaBbCc…` sample with face metadata (13 curated built-in families: Barlow Condensed SemiBold, Anton, Montserrat, Fredoka, Playfair Display, EB Garamond, Alfa Slab One, Rye, Space Mono, Kaushan Script, Righteous, Orbitron, Stardos Stencil), a **Weight** menu (Auto plus 100–900) beside **Size**, **Line height** and **Letter spacing** (em) fields, a **Bold / Italic / Underline / Strikethrough** toggle row, icon **Alignment** buttons (Left / Center / Right anchored at the label point), **Case** (Normal / UPPERCASE / lowercase / Capitalize), rotation, position and a **Fill** section with solid/gradient ink. A label can also use **any uploaded font** (TTF, OTF, WOFF or WOFF2): **Upload font…** imports it into the managed `~/PedalForge/fonts/` store, loads it into the live overlay through the FontFace API, shows it at the top of the inspector font list with its own sample, and passes its path to the Cycles export; **Replace font…** and **Remove custom font** switch it back to a built-in face. All label typography fields survive save/load, undo/redo, duplicate and export.
 - **Status bar** — contextual shortcut hints, status message, preview time, part/label counts, Blender status, export folder shortcut.
-- **Export dialog** — Blender preflight, destination path, **render projection** switch (Perspective / Orthographic, persisted in Preferences), live progress log, cancel, result file list with sizes, copy log on failure.
+- **Export dialog** — Blender preflight, destination path with **Choose folder…** (folder picker) and **Use default**, **render projection** switch (Perspective / Orthographic, persisted in Preferences), **hero render orientation** (a tiny draggable outline preview that orbits like the 3D preview, plus Yaw / Pitch number fields, with **Reset** and **Use current view**), **export image size** presets (600×450, 1200×900, 2400×1800, 3600×2700 → 0.5×/1×/2×/3× for every PNG) plus custom width/height in pixels (256–4096; assets scale by width ÷ 1200), and **render quality** (Draft / Standard / High Cycles samples for every PNG pass), live progress log, cancel, result file list with sizes, copy log on failure. Render options persist in `settings.json` and are applied to the next export.
 
 Keyboard: arrows nudge the selection (Shift = 2 mm), `Delete` removes, `Esc`
 deselects, `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo, `Ctrl+D` duplicates a part,
@@ -101,7 +101,8 @@ folder, render projection) and `exports/<project-slug>/`.
 ## Assets exported
 
 Given a project named `velvet-drive`, the bundle under
-`~/PedalForge/exports/velvet-drive/` (or the folder chosen in Preferences)
+`~/PedalForge/exports/velvet-drive/` (or the folder chosen in the Export dialog
+or Preferences)
 contains:
 
 All exported renders use the same angled front-elevated camera as the app
@@ -115,11 +116,17 @@ seamlessly onto the angled faceplate. Every pass keeps the rest of the scene
 present for lighting, shadows and reflections (only the requested objects are
 visible to the camera), so metallic parts pick up the enclosure and nearby
 hardware just like the hero render while each sprite stays transparent around
-the part.
+the part. The **hero render** (`pedal-hero.png`) can use its own orientation
+(drag the tiny outline preview to orbit or type Yaw / Pitch, with **Reset** and
+**Use current view** to copy the 3D preview orbit), pixel size and Cycles
+quality preset (Draft / Standard / High). The **export image size** also scales the faceplate, sprites
+and filmstrips by the same factor (width ÷ 1200); those assets keep the
+canonical angled camera and use the selected quality's sample counts.
 
-- `faceplate.png` — 2048×1500 transparent RGBA faceplate in the angled view
-  with labels, enclosure, jacks, assets and knob scale marks; dynamic parts
-  hidden (they are drawn on top as sprites).
+- `faceplate.png` — 2048×1500 at 1× (scaled by the export image size factor)
+  transparent RGBA faceplate in the angled view with labels, enclosure, jacks,
+  assets and knob scale marks; dynamic parts hidden (they are drawn on top as
+  sprites).
 - `sprites/<knob>.png` — vertical 101-frame filmstrip of the knob (0°–270°
   sweep), rendered from the same angled camera and windowed around the knob's
   projected position.
@@ -127,8 +134,10 @@ the part.
   same angled camera windowed around each part.
 - `sprites/<slider>.png` — vertical 101-frame filmstrip of a slider's cap
   travelling along its faceplate groove (0–100% value), same angled camera.
-- `pedal-hero.png` — 1200×900 full render from the same angled camera. Both
-  renders include the wrapped enclosure artwork when present.
+- `pedal-hero.png` — full render from the same angled camera by default
+  (1200×900), configurable in the Export dialog for pixel size, orientation and
+  quality; the other PNGs scale with its width (width ÷ 1200). Both renders
+  include the wrapped enclosure artwork when present.
 - `pedal.json` — layout with projected canvas coordinates (1024×750 logical),
   frame sizes, defaults and the `projection` used; sprite `x`/`y` is the
   projected part centre and `frame` is the logical square window size.

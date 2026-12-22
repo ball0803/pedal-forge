@@ -4,6 +4,9 @@ import { ipc, slugify } from "@/lib/ipc";
 import { useAppStore } from "@/state/store";
 import { commandHint } from "@/lib/commands";
 import {
+  DEFAULT_ORBIT,
+  ORBIT_PITCH_MAX,
+  ORBIT_PITCH_MIN,
   formatBytes,
   formatElapsed,
   joinPath,
@@ -24,13 +27,35 @@ import {
   EXPORT_EMPTY_LOG,
   EXPORT_FAILED_TITLE,
   EXPORT_FILES_SUMMARY,
+  EXPORT_FOLDER_CHOOSE,
+  EXPORT_FOLDER_CHOOSE_HINT,
+  EXPORT_FOLDER_DEFAULT,
+  EXPORT_FOLDER_DEFAULT_HINT,
   EXPORT_FOLDER_LABEL,
   EXPORT_FOLDER_NOTE,
   EXPORT_INTRO,
   EXPORT_NO_FILES,
   EXPORT_OPEN_PREFERENCES,
+  EXPORT_ORIENTATION_LABEL,
+  EXPORT_ORIENTATION_NOTE,
+  EXPORT_ORIENTATION_RESET,
+  EXPORT_ORIENTATION_RESET_HINT,
+  EXPORT_ORIENTATION_USE_VIEW,
+  EXPORT_ORIENTATION_USE_VIEW_HINT,
+  EXPORT_PITCH_LABEL,
   EXPORT_PROJECTION_LABEL,
-  EXPORT_PROJECTION_NOTE,
+  EXPORT_QUALITY_DRAFT,
+  EXPORT_QUALITY_HIGH,
+  EXPORT_QUALITY_LABEL,
+  EXPORT_QUALITY_NOTE,
+  EXPORT_QUALITY_STANDARD,
+  EXPORT_SIZE_HEIGHT_LABEL,
+  EXPORT_SIZE_LABEL,
+  EXPORT_SIZE_NOTE,
+  EXPORT_SIZE_PRESETS,
+  EXPORT_SIZE_UNIT,
+  EXPORT_SIZE_WIDTH_LABEL,
+  EXPORT_YAW_LABEL,
   SETTINGS_PROJECTION_ORTHOGRAPHIC,
   SETTINGS_PROJECTION_PERSPECTIVE,
   EXPORT_RETRY,
@@ -45,8 +70,22 @@ import {
   DESKTOP_ONLY_EXPORT,
   OPEN_EXPORT_FOLDER,
 } from "@/lib/labels";
-import type { BakeFile, Preflight, Projection } from "@/lib/types";
-import { Button, Modal, Segmented } from "./ui";
+import {
+  DEFAULT_RENDER_HEIGHT,
+  DEFAULT_RENDER_PITCH,
+  DEFAULT_RENDER_QUALITY,
+  DEFAULT_RENDER_WIDTH,
+  DEFAULT_RENDER_YAW,
+  RENDER_SIZE_MAX,
+  RENDER_SIZE_MIN,
+  type BakeFile,
+  type Preflight,
+  type Projection,
+  type RenderQuality,
+  type Settings,
+} from "@/lib/types";
+import { Button, Modal, NumberField, Segmented } from "./ui";
+import { ExportOrientationPreview } from "./ExportOrientationPreview";
 import {
   IconArchive,
   IconCheck,
@@ -162,6 +201,17 @@ function ExportFileList({ files }: { files: BakeFile[] }) {
   );
 }
 
+const QUALITY_OPTIONS: readonly { value: RenderQuality; label: string }[] = [
+  { value: "draft", label: EXPORT_QUALITY_DRAFT },
+  { value: "standard", label: EXPORT_QUALITY_STANDARD },
+  { value: "high", label: EXPORT_QUALITY_HIGH },
+];
+
+const SIZE_PRESET_OPTIONS = EXPORT_SIZE_PRESETS.map((preset) => ({
+  value: preset.value,
+  label: preset.label,
+}));
+
 export function ExportDialog() {
   const project = useAppStore((s) => s.project);
   const isDesktop = useAppStore((s) => s.isDesktop);
@@ -169,20 +219,23 @@ export function ExportDialog() {
   const blender = useAppStore((s) => s.blender);
   const bake = useAppStore((s) => s.bake);
   const settings = useAppStore((s) => s.settings);
+  const orbit = useAppStore((s) => s.orbit);
   const closeDialog = useAppStore((s) => s.closeDialog);
+
   const renderProjection: Projection = settings.render_projection ?? "orthographic";
-  const changeProjection = (next: Projection): void => {
-    if (next === renderProjection) {
-      return;
-    }
-    const current = useAppStore.getState().settings;
-    void useAppStore
-      .getState()
-      .updateSettings(
-        { ...current, render_projection: next },
-        { closeDialog: false, silent: true },
-      );
-  };
+  const renderYaw = settings.render_yaw ?? DEFAULT_RENDER_YAW;
+  const renderPitch = settings.render_pitch ?? DEFAULT_RENDER_PITCH;
+  const renderWidth = settings.render_width ?? DEFAULT_RENDER_WIDTH;
+  const renderHeight = settings.render_height ?? DEFAULT_RENDER_HEIGHT;
+  const renderQuality: RenderQuality = settings.render_quality ?? DEFAULT_RENDER_QUALITY;
+  const activeSizePreset =
+    EXPORT_SIZE_PRESETS.find(
+      (preset) => preset.width === renderWidth && preset.height === renderHeight,
+    )?.value ?? "custom";
+
+  const desiredSettingsRef = useRef<Settings>(settings);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = useRef(0);
 
   const [preflight, setPreflight] = useState<Preflight | null>(null);
   const [checking, setChecking] = useState(isDesktop);
@@ -192,6 +245,59 @@ export function ExportDialog() {
   const [cancelling, setCancelling] = useState(false);
   const logRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  /* Keep the queued-save base in sync with settings changed elsewhere. */
+  useEffect(() => {
+    if (pendingSavesRef.current === 0) {
+      desiredSettingsRef.current = settings;
+    }
+  }, [settings]);
+
+  /* Serializes settings writes and merges each edit into the latest draft, so
+     rapid option changes cannot overwrite one another. */
+  const persistSettings = (patch: Partial<Settings>): void => {
+    const next: Settings = { ...desiredSettingsRef.current, ...patch };
+    desiredSettingsRef.current = next;
+    pendingSavesRef.current += 1;
+    saveChainRef.current = saveChainRef.current
+      .catch(() => undefined)
+      .then(() =>
+        useAppStore
+          .getState()
+          .updateSettings(next, { closeDialog: false, silent: true }),
+      )
+      .finally(() => {
+        pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+      });
+  };
+
+  const changeProjection = (next: Projection): void => {
+    if (next === renderProjection) {
+      return;
+    }
+    persistSettings({ render_projection: next });
+  };
+  const changeYaw = (next: number): void => persistSettings({ render_yaw: next });
+  const changePitch = (next: number): void => persistSettings({ render_pitch: next });
+  const resetOrientation = (): void =>
+    persistSettings({
+      render_yaw: DEFAULT_ORBIT.yaw,
+      render_pitch: DEFAULT_ORBIT.pitch,
+    });
+  const usePreviewView = (): void =>
+    persistSettings({ render_yaw: orbit.yaw, render_pitch: orbit.pitch });
+  const changeWidth = (next: number): void =>
+    persistSettings({ render_width: Math.round(next) });
+  const changeHeight = (next: number): void =>
+    persistSettings({ render_height: Math.round(next) });
+  const changeSizePreset = (value: string): void => {
+    const preset = EXPORT_SIZE_PRESETS.find((candidate) => candidate.value === value);
+    if (preset) {
+      persistSettings({ render_width: preset.width, render_height: preset.height });
+    }
+  };
+  const changeQuality = (next: RenderQuality): void =>
+    persistSettings({ render_quality: next });
 
   /* Refresh Blender discovery and the destination when the dialog opens. */
   useEffect(() => {
@@ -291,17 +397,29 @@ export function ExportDialog() {
   };
 
   const retry = (): void => {
-    void useAppStore.getState().startBake();
+    const start = (): void => {
+      void useAppStore.getState().startBake();
+    };
+    if (pendingSavesRef.current === 0) {
+      start();
+      return;
+    }
+    // Make sure the export options written just before Start export have
+    // reached disk; the bake reads them from settings on the Rust side.
+    void saveChainRef
+      .current.catch(() => undefined)
+      .finally(start);
   };
 
-  const modal = (children: ReactNode): ReactNode => (
+  const modal = (children: ReactNode, footer?: ReactNode): ReactNode => (
     <Modal
       title={EXPORT_TITLE}
       subtitle={`${EXPORT_SUBTITLE} · ${project.name}`}
       icon={<IconSpark size={18} />}
-      size="lg"
+      size="xl"
       dismissible
       onClose={closeDialog}
+      footer={footer}
     >
       {children}
     </Modal>
@@ -309,7 +427,7 @@ export function ExportDialog() {
 
   if (!isDesktop) {
     return modal(
-      <>
+      <div className="export-layout">
         <p className="dialog-intro">{EXPORT_INTRO}</p>
         <div className="banner banner--info" role="note">
           <IconInfo size={16} />
@@ -318,17 +436,31 @@ export function ExportDialog() {
             <div className="banner-detail selectable">{DESKTOP_ONLY_EXPORT} It is not available in the browser preview.</div>
           </div>
         </div>
-        <div className="modal-actions">
-          <Button variant="primary" onClick={closeDialog}>
-            {EXPORT_CLOSE}
-          </Button>
-        </div>
-      </>,
+      </div>,
+      <Button variant="primary" onClick={closeDialog}>
+        {EXPORT_CLOSE}
+      </Button>,
     );
   }
 
-  const root = preflight?.export_root ?? exportRoot;
+  const root = exportRoot || preflight?.export_root || "";
   const destination = root ? joinPath(root, slugify(project.name)) : "Resolving export folder…";
+  const chooseFolder = (): void => {
+    if (bake.running) {
+      return;
+    }
+    void ipc
+      .chooseExportFolder(root || undefined)
+      .then((selected) => {
+        if (selected) {
+          persistSettings({ export_dir: selected });
+        }
+      })
+      .catch((error: unknown) => {
+        useAppStore.getState().setStatus("error", toErrorMessage(error));
+      });
+  };
+  const useDefaultFolder = (): void => persistSettings({ export_dir: null });
   const blenderInfo = preflight?.blender ?? blender;
   const blenderError =
     preflightError ?? preflight?.error ?? blenderInfo.error ?? EXPORT_BLENDER_HINT;
@@ -343,7 +475,8 @@ export function ExportDialog() {
           : null;
 
   const done = bake.done;
-  let stateBody: ReactNode;
+  let stateBody: ReactNode = null;
+  let footer: ReactNode;
 
   if (bake.running) {
     const log = bake.log.slice(-200);
@@ -375,20 +508,22 @@ export function ExportDialog() {
           )}
         </div>
         <p className="export-note selectable">{EXPORT_RUNNING_NOTE}</p>
-        <div className="modal-actions">
-          <Button variant="ghost" onClick={closeDialog}>
-            {EXPORT_CLOSE}
-          </Button>
-          <Button
-            variant="danger"
-            icon={<IconX size={15} />}
-            disabled={cancelling}
-            onClick={handleCancel}
-          >
-            {cancelling ? EXPORT_CANCELLING : EXPORT_CANCEL}
-          </Button>
-        </div>
       </div>
+    );
+    footer = (
+      <>
+        <Button variant="ghost" onClick={closeDialog}>
+          {EXPORT_CLOSE}
+        </Button>
+        <Button
+          variant="danger"
+          icon={<IconX size={15} />}
+          disabled={cancelling}
+          onClick={handleCancel}
+        >
+          {cancelling ? EXPORT_CANCELLING : EXPORT_CANCEL}
+        </Button>
+      </>
     );
   } else if (done?.cancelled) {
     stateBody = (
@@ -399,15 +534,17 @@ export function ExportDialog() {
             <div className="banner-title">{EXPORT_CANCELLED_TITLE}</div>
           </div>
         </div>
-        <div className="modal-actions">
-          <Button variant="ghost" onClick={closeDialog}>
-            {EXPORT_CLOSE}
-          </Button>
-          <Button variant="primary" icon={<IconSpark size={15} />} onClick={retry}>
-            {EXPORT_RETRY}
-          </Button>
-        </div>
       </div>
+    );
+    footer = (
+      <>
+        <Button variant="ghost" onClick={closeDialog}>
+          {EXPORT_CLOSE}
+        </Button>
+        <Button variant="primary" icon={<IconSpark size={15} />} onClick={retry}>
+          {EXPORT_RETRY}
+        </Button>
+      </>
     );
   } else if (done?.ok) {
     stateBody = (
@@ -420,25 +557,27 @@ export function ExportDialog() {
           </div>
         </div>
         <ExportFileList files={done.files} />
-        <div className="modal-actions">
-          <Button variant="ghost" onClick={closeDialog}>
-            {EXPORT_CLOSE}
-          </Button>
-          <Button
-            variant="primary"
-            icon={<IconFolder size={15} />}
-            disabled={!done.out_dir}
-            title={done.out_dir ? `Open ${done.out_dir}` : undefined}
-            onClick={() => {
-              if (done.out_dir) {
-                void useAppStore.getState().openFolder(done.out_dir);
-              }
-            }}
-          >
-            {OPEN_EXPORT_FOLDER}
-          </Button>
-        </div>
       </div>
+    );
+    footer = (
+      <>
+        <Button variant="ghost" onClick={closeDialog}>
+          {EXPORT_CLOSE}
+        </Button>
+        <Button
+          variant="primary"
+          icon={<IconFolder size={15} />}
+          disabled={!done.out_dir}
+          title={done.out_dir ? `Open ${done.out_dir}` : undefined}
+          onClick={() => {
+            if (done.out_dir) {
+              void useAppStore.getState().openFolder(done.out_dir);
+            }
+          }}
+        >
+          {OPEN_EXPORT_FOLDER}
+        </Button>
+      </>
     );
   } else if (done) {
     const errorText =
@@ -455,97 +594,250 @@ export function ExportDialog() {
           </div>
         </div>
         <pre className="export-error selectable">{errorText}</pre>
-        <div className="modal-actions modal-actions--split">
-          <Button variant="ghost" icon={<IconCopy size={15} />} onClick={handleCopy}>
-            {copied ? EXPORT_COPIED : EXPORT_COPY_LOG}
+      </div>
+    );
+    footer = (
+      <div className="export-footer-split">
+        <Button variant="ghost" icon={<IconCopy size={15} />} onClick={handleCopy}>
+          {copied ? EXPORT_COPIED : EXPORT_COPY_LOG}
+        </Button>
+        <div className="modal-actions-group">
+          <Button variant="ghost" onClick={closeDialog}>
+            {EXPORT_CLOSE}
           </Button>
-          <div className="modal-actions-group">
-            <Button variant="ghost" onClick={closeDialog}>
-              {EXPORT_CLOSE}
-            </Button>
-            <Button variant="primary" icon={<IconSpark size={15} />} onClick={retry}>
-              {EXPORT_RETRY}
-            </Button>
-          </div>
+          <Button variant="primary" icon={<IconSpark size={15} />} onClick={retry}>
+            {EXPORT_RETRY}
+          </Button>
         </div>
       </div>
     );
   } else {
-    stateBody = (
-      <div className="export-idle">
-        {bake.error ? (
-          <div className="banner banner--danger" role="alert">
-            <IconWarning size={16} />
-            <div className="banner-text">
-              <div className="banner-title">{EXPORT_FAILED_TITLE}</div>
-              <div className="banner-detail selectable">{bake.error}</div>
-            </div>
-          </div>
-        ) : (
-          preflight &&
-          !preflight.ok &&
-          blenderInfo.found &&
-          preflight.error && (
-            <div className="banner banner--danger" role="alert">
-              <IconWarning size={16} />
-              <div className="banner-text">
-                <div className="banner-title">{EXPORT_FAILED_TITLE}</div>
-                <div className="banner-detail selectable">{preflight.error}</div>
-              </div>
-            </div>
-          )
-        )}
-        <div className="modal-actions">
-          <Button variant="ghost" onClick={closeDialog}>
-            {EXPORT_CLOSE}
-          </Button>
-          <Button
-            variant="primary"
-            icon={<IconSpark size={15} />}
-            disabled={blockedReason !== null}
-            title={blockedReason ?? commandHint("file.export")}
-            onClick={retry}
-          >
-            {EXPORT_START}
-          </Button>
+    const errorBanner = bake.error ? (
+      <div className="banner banner--danger" role="alert">
+        <IconWarning size={16} />
+        <div className="banner-text">
+          <div className="banner-title">{EXPORT_FAILED_TITLE}</div>
+          <div className="banner-detail selectable">{bake.error}</div>
         </div>
       </div>
+    ) : preflight && !preflight.ok && blenderInfo.found && preflight.error ? (
+      <div className="banner banner--danger" role="alert">
+        <IconWarning size={16} />
+        <div className="banner-text">
+          <div className="banner-title">{EXPORT_FAILED_TITLE}</div>
+          <div className="banner-detail selectable">{preflight.error}</div>
+        </div>
+      </div>
+    ) : null;
+    stateBody = errorBanner ? <div className="export-idle">{errorBanner}</div> : null;
+    footer = (
+      <>
+        <Button variant="ghost" onClick={closeDialog}>
+          {EXPORT_CLOSE}
+        </Button>
+        <Button
+          variant="primary"
+          icon={<IconSpark size={15} />}
+          disabled={blockedReason !== null}
+          title={blockedReason ?? commandHint("file.export")}
+          onClick={retry}
+        >
+          {EXPORT_START}
+        </Button>
+      </>
     );
   }
 
   return modal(
-    <>
+    <div className="export-layout">
       <p className="dialog-intro">{EXPORT_INTRO}</p>
+      <div className="export-settings">
+        <div className="export-dest">
+          <div className="export-folder-head">
+            <span className="field-label">{EXPORT_FOLDER_LABEL}</span>
+            <div className="export-folder-actions">
+              {settings.export_dir && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={bake.running}
+                  title={EXPORT_FOLDER_DEFAULT_HINT}
+                  onClick={useDefaultFolder}
+                >
+                  {EXPORT_FOLDER_DEFAULT}
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<IconFolder size={14} />}
+                disabled={bake.running}
+                title={EXPORT_FOLDER_CHOOSE_HINT}
+                onClick={chooseFolder}
+              >
+                {EXPORT_FOLDER_CHOOSE}
+              </Button>
+            </div>
+          </div>
+          <code className="export-dest-path selectable" title={destination}>
+            {destination}
+          </code>
+          <span className="export-dest-note selectable">{EXPORT_FOLDER_NOTE}</span>
+        </div>
 
+        <div className="export-dest">
+          <span className="field-label">{EXPORT_ORIENTATION_LABEL}</span>
+        <div className="export-orientation-row">
+          <ExportOrientationPreview
+            project={project}
+            yaw={renderYaw}
+            pitch={renderPitch}
+            orthographic={renderProjection === "orthographic"}
+            disabled={bake.running}
+            onCommit={(yaw, pitch) =>
+              persistSettings({ render_yaw: yaw, render_pitch: pitch })
+            }
+          />
+          <div className="export-orientation-side">
+            <div className="export-options-row">
+              <div className="export-options-field">
+                <span className="export-options-caption">{EXPORT_YAW_LABEL}</span>
+                <NumberField
+                  ariaLabel={`${EXPORT_ORIENTATION_LABEL} ${EXPORT_YAW_LABEL}`}
+                  value={renderYaw}
+                  min={-180}
+                  max={180}
+                  step={1}
+                  decimals={1}
+                  suffix="°"
+                  disabled={bake.running}
+                  onCommit={changeYaw}
+                />
+              </div>
+              <div className="export-options-field">
+                <span className="export-options-caption">{EXPORT_PITCH_LABEL}</span>
+                <NumberField
+                  ariaLabel={`${EXPORT_ORIENTATION_LABEL} ${EXPORT_PITCH_LABEL}`}
+                  value={renderPitch}
+                  min={ORBIT_PITCH_MIN}
+                  max={ORBIT_PITCH_MAX}
+                  step={1}
+                  decimals={1}
+                  suffix="°"
+                  disabled={bake.running}
+                  onCommit={changePitch}
+                />
+              </div>
+              <div className="export-options-actions export-orientation-actions">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={bake.running}
+                  title={EXPORT_ORIENTATION_RESET_HINT}
+                  onClick={resetOrientation}
+                >
+                  {EXPORT_ORIENTATION_RESET}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={bake.running}
+                  title={EXPORT_ORIENTATION_USE_VIEW_HINT}
+                  onClick={usePreviewView}
+                >
+                  {EXPORT_ORIENTATION_USE_VIEW}
+                </Button>
+              </div>
+            </div>
+            <div className="export-projection-row">
+              <span className="export-options-caption">{EXPORT_PROJECTION_LABEL}</span>
+              <Segmented<Projection>
+                block
+                ariaLabel={EXPORT_PROJECTION_LABEL}
+                value={renderProjection}
+                options={[
+                  {
+                    value: "perspective",
+                    label: SETTINGS_PROJECTION_PERSPECTIVE,
+                    disabled: bake.running,
+                  },
+                  {
+                    value: "orthographic",
+                    label: SETTINGS_PROJECTION_ORTHOGRAPHIC,
+                    disabled: bake.running,
+                  },
+                ]}
+                onChange={changeProjection}
+              />
+            </div>
+          </div>
+        </div>
+        <span className="export-dest-note selectable">{EXPORT_ORIENTATION_NOTE}</span>
+      </div>
+
+      <div className="export-options-grid">
       <div className="export-dest">
-        <span className="field-label">{EXPORT_FOLDER_LABEL}</span>
-        <code className="export-dest-path selectable" title={destination}>
-          {destination}
-        </code>
-        <span className="export-dest-note selectable">{EXPORT_FOLDER_NOTE}</span>
+        <span className="field-label">{EXPORT_SIZE_LABEL}</span>
+        <Segmented<string>
+          block
+          ariaLabel={EXPORT_SIZE_LABEL}
+          value={activeSizePreset}
+          options={SIZE_PRESET_OPTIONS.map((option) => ({
+            ...option,
+            disabled: bake.running,
+          }))}
+          onChange={changeSizePreset}
+        />
+        <div className="export-options-row">
+          <div className="export-options-field">
+            <span className="export-options-caption">{EXPORT_SIZE_WIDTH_LABEL}</span>
+            <NumberField
+              ariaLabel={`${EXPORT_SIZE_LABEL} ${EXPORT_SIZE_WIDTH_LABEL}`}
+              value={renderWidth}
+              min={RENDER_SIZE_MIN}
+              max={RENDER_SIZE_MAX}
+              step={50}
+              decimals={0}
+              suffix={EXPORT_SIZE_UNIT}
+              disabled={bake.running}
+              onCommit={changeWidth}
+            />
+          </div>
+          <span className="export-options-times" aria-hidden="true">
+            ×
+          </span>
+          <div className="export-options-field">
+            <span className="export-options-caption">{EXPORT_SIZE_HEIGHT_LABEL}</span>
+            <NumberField
+              ariaLabel={`${EXPORT_SIZE_LABEL} ${EXPORT_SIZE_HEIGHT_LABEL}`}
+              value={renderHeight}
+              min={RENDER_SIZE_MIN}
+              max={RENDER_SIZE_MAX}
+              step={50}
+              decimals={0}
+              suffix={EXPORT_SIZE_UNIT}
+              disabled={bake.running}
+              onCommit={changeHeight}
+            />
+          </div>
+        </div>
+        <span className="export-dest-note selectable">{EXPORT_SIZE_NOTE}</span>
       </div>
 
       <div className="export-dest">
-        <span className="field-label">{EXPORT_PROJECTION_LABEL}</span>
-        <Segmented<Projection>
+        <span className="field-label">{EXPORT_QUALITY_LABEL}</span>
+        <Segmented<RenderQuality>
           block
-          ariaLabel={EXPORT_PROJECTION_LABEL}
-          value={renderProjection}
-          options={[
-            {
-              value: "perspective",
-              label: SETTINGS_PROJECTION_PERSPECTIVE,
-              disabled: bake.running,
-            },
-            {
-              value: "orthographic",
-              label: SETTINGS_PROJECTION_ORTHOGRAPHIC,
-              disabled: bake.running,
-            },
-          ]}
-          onChange={changeProjection}
+          ariaLabel={EXPORT_QUALITY_LABEL}
+          value={renderQuality}
+          options={QUALITY_OPTIONS.map((option) => ({
+            ...option,
+            disabled: bake.running,
+          }))}
+          onChange={changeQuality}
         />
-        <span className="export-dest-note selectable">{EXPORT_PROJECTION_NOTE}</span>
+        <span className="export-dest-note selectable">{EXPORT_QUALITY_NOTE}</span>
+      </div>
       </div>
 
       <div className="export-blender">
@@ -587,8 +879,10 @@ export function ExportDialog() {
           </>
         )}
       </div>
+      </div>
 
       {stateBody}
-    </>,
+    </div>,
+    footer,
   );
 }

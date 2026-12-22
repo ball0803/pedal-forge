@@ -1768,12 +1768,17 @@ pre {
   width: min(100%, 620px);
 }
 
+.modal--xl {
+  width: min(100%, 720px);
+}
+
 .modal:focus {
   box-shadow: var(--shadow-lg);
 }
 
 .modal-head {
   display: flex;
+  flex: none;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-5);
@@ -1831,9 +1836,23 @@ pre {
 .modal-body {
   padding: 20px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.modal-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--panel-header);
 }
 
 .modal-actions {

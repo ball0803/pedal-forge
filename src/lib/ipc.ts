@@ -155,6 +155,20 @@ export const ipc = {
     return bridgeJson<Bootstrap>("/save_settings", { settings });
   },
 
+  /** Lets the user pick the folder that receives export bundles. */
+  async chooseExportFolder(defaultPath?: string): Promise<string | null> {
+    if (!isTauri) {
+      return null;
+    }
+    const selected = await openDialog({
+      title: "Choose export folder",
+      directory: true,
+      multiple: false,
+      defaultPath,
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
   /** Built-in symbol library for the Asset picker. */
   async symbols(): Promise<SymbolInfo[]> {
     if (isTauri) {

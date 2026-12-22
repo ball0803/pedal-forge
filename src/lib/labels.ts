@@ -481,7 +481,12 @@ export const EXPORT_BROWSER_NOTICE =
   "Path-traced export runs in the desktop application. It is not available in the browser preview.";
 export const EXPORT_FOLDER_LABEL = "Export folder";
 export const EXPORT_FOLDER_NOTE =
-  "The folder is replaced with the new bundle when the export finishes.";
+  "A project-named bundle folder is created inside the selected folder and replaced when the export finishes.";
+export const EXPORT_FOLDER_CHOOSE = "Choose folder…";
+export const EXPORT_FOLDER_CHOOSE_HINT = "Choose where the export bundle is created";
+export const EXPORT_FOLDER_DEFAULT = "Use default";
+export const EXPORT_FOLDER_DEFAULT_HINT =
+  "Return to the default PedalForge exports folder";
 export const EXPORT_RUNNING_NOTE =
   "You can close this dialog — the export keeps running.";
 export const EXPORT_STARTING = "Starting Blender…";
@@ -524,8 +529,35 @@ export const SETTINGS_PROJECTION_HINT =
 export const SETTINGS_PROJECTION_PERSPECTIVE = "Perspective";
 export const SETTINGS_PROJECTION_ORTHOGRAPHIC = "Orthographic";
 export const EXPORT_PROJECTION_LABEL = "Render projection";
-export const EXPORT_PROJECTION_NOTE =
-  "Applies to the Cycles faceplate, sprites and hero render.";
+export const EXPORT_ORIENTATION_LABEL = "Render orientation";
+export const EXPORT_ORIENTATION_NOTE =
+  "Drag the outline or type Yaw/Pitch to orbit the hero camera; faceplate, sprites and filmstrips keep the canonical 3/4 view. Projection applies to every Cycles shot.";
+export const EXPORT_ORIENTATION_RESET = "Reset";
+export const EXPORT_ORIENTATION_RESET_HINT =
+  "Return the hero render camera to the default angled view";
+export const EXPORT_ORIENTATION_USE_VIEW = "Use current view";
+export const EXPORT_ORIENTATION_USE_VIEW_HINT =
+  "Copy the current 3D preview orbit into the hero render";
+export const EXPORT_YAW_LABEL = "Yaw";
+export const EXPORT_PITCH_LABEL = "Pitch";
+export const EXPORT_SIZE_LABEL = "Export image size";
+export const EXPORT_SIZE_NOTE =
+  "Pixel dimensions of pedal-hero.png; the faceplate, sprites and filmstrips scale by the same factor (presets: 0.5×, 1×, 2×, 3×; custom sizes use width ÷ 1200).";
+export const EXPORT_SIZE_WIDTH_LABEL = "Width";
+export const EXPORT_SIZE_HEIGHT_LABEL = "Height";
+export const EXPORT_SIZE_UNIT = "px";
+export const EXPORT_SIZE_PRESETS = [
+  { value: "draft", width: 600, height: 450, label: "600×450" },
+  { value: "standard", width: 1200, height: 900, label: "1200×900" },
+  { value: "high", width: 2400, height: 1800, label: "2400×1800" },
+  { value: "print", width: 3600, height: 2700, label: "3600×2700" },
+] as const;
+export const EXPORT_QUALITY_LABEL = "Render quality";
+export const EXPORT_QUALITY_NOTE =
+  "Cycles samples for every PNG pass. Draft is fastest; High is cleanest.";
+export const EXPORT_QUALITY_DRAFT = "Draft";
+export const EXPORT_QUALITY_STANDARD = "Standard";
+export const EXPORT_QUALITY_HIGH = "High";
 export const SETTINGS_SAVED = "Preferences saved";
 export const SETTINGS_CANCEL = "Cancel";
 export const SETTINGS_SAVE = "Save";

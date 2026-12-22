@@ -51,6 +51,7 @@ export function SettingsDialog() {
     void useAppStore
       .getState()
       .updateSettings({
+        ...settings,
         blender_path: blenderPath.trim() || null,
         export_dir: exportDir.trim() || null,
         render_projection: projection,
