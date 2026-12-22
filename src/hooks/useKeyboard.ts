@@ -49,6 +49,20 @@ function isTextEntry(target: EventTarget | null): boolean {
   return false;
 }
 
+/* A pointer press whose default is prevented (stage drags, canvas controls)
+   never moves focus, so a focused text field would keep swallowing every
+   shortcut. Blur it when the press lands outside, matching normal focus. */
+function blurTextEntryOnPress(target: EventTarget | null): void {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !isTextEntry(active)) {
+    return;
+  }
+  if (target instanceof Node && active.contains(target)) {
+    return;
+  }
+  active.blur();
+}
+
 function isRangeInput(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement && target.type === "range";
 }
@@ -207,6 +221,11 @@ export function useKeyboard(): void {
     const onPointerMove = (event: PointerEvent): void => {
       pointer.x = event.clientX;
       pointer.y = event.clientY;
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      blurTextEntryOnPress(event.target);
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isTextEntry(event.target)) {
@@ -496,11 +515,11 @@ export function useKeyboard(): void {
     };
 
     window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("pointerdown", onPointerMove, { passive: true });
+    window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerdown", onPointerMove);
+      window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);

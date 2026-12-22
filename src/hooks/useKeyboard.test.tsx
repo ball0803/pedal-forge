@@ -102,4 +102,27 @@ describe("global shortcuts", () => {
     fireEvent.keyDown(window, { key: "Tab" });
     expect(useAppStore.getState().viewMode).toBe("3d");
   });
+
+  it("blurs a focused text field when a press lands outside it on a prevented target", () => {
+    render(<Harness />);
+    const input = document.createElement("input");
+    input.type = "text";
+    const stage = document.createElement("div");
+    stage.addEventListener("pointerdown", (event) => event.preventDefault());
+    document.body.append(input, stage);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    // Pressing inside the field is ordinary caret placement; it stays focused.
+    fireEvent.pointerDown(input);
+    expect(document.activeElement).toBe(input);
+
+    // A press on the canvas/stage must drop focus so shortcuts work again.
+    fireEvent.pointerDown(stage);
+    expect(document.activeElement).not.toBe(input);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab" });
+    expect(useAppStore.getState().viewMode).toBe("fast");
+    input.remove();
+    stage.remove();
+  });
 });
