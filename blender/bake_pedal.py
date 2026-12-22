@@ -25,6 +25,7 @@ import numpy as np
 from mathutils import Vector
 
 S = 0.01  # 1 Blender unit = 10 mm → pedal ~ 0.06 x 0.11 x 0.031 m
+GLOW_RADIUS_FACTOR = 4.2  # LED halo outer radius / lens core radius (matches preview)
 
 # ----------------------------------------------------------------------------- args
 
@@ -644,15 +645,9 @@ def build_knob(p, top):
 def build_toggle(p, top):
     x, y = p["x"], -p["z"]
     style = p.get("style", 0)
+    # The built-in toggle is all hardware finish, lever included.
     hw = MATS.hardware(p["finish"])
-    lever_col = p["color"]
-    lm = max(0.0, min(1.0, p.get("color_metallic", 0.0)))
-    lr = max(0.0, min(1.0, p.get("color_roughness", 0.28)))
-    lever_mat = MATS.simple(
-        "lever_%s_%s_%s" % (lever_col, lm, lr), lever_col,
-        metallic=lm, roughness=lr, coat=0.2 * (1.0 - lm),
-        gradient=p.get("color_gradient"), gradient_frame=p.get("gradient_frame"),
-    )
+    lever_mat = hw
     root = empty("toggle_" + p["name"], x, y, top)
     objs = []
     # Circular stepped base matching the built-in blueprint: washer disc, round
@@ -727,6 +722,76 @@ def build_footswitch(p, top):
     }
 
 
+def make_led_glow_material(name, color, outer_radius):
+    """Camera-only soft circular halo matching the preview radial falloff."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    for node in list(nt.nodes):
+        nt.nodes.remove(node)
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    # Object coordinates are the quad's local XY plane (±outer_radius, z=0),
+    # which stays robust for a flat two-dimensional mesh (unlike Generated,
+    # whose degenerate Z axis is ambiguous).
+    length = nt.nodes.new("ShaderNodeVectorMath")
+    length.operation = "LENGTH"
+    nt.links.new(tc.outputs["Object"], length.inputs[0])
+    t = _math_node(nt, "DIVIDE", length.outputs["Value"], outer_radius)
+    t = _math_node(nt, "MINIMUM", t, 1.0)
+    falloff = _math_node(nt, "SUBTRACT", 1.0, t)
+    falloff = _math_node(nt, "POWER", falloff, 2.2)
+    # Fade in from the lens centre so the emissive lens stays crisp, matching
+    # the preview's smoothstep(0, 0.35, t) core mask.
+    u = _math_node(nt, "MINIMUM", _math_node(nt, "DIVIDE", t, 0.35), 1.0)
+    core = _math_node(
+        nt,
+        "MULTIPLY",
+        _math_node(nt, "MULTIPLY", u, u),
+        _math_node(nt, "SUBTRACT", 3.0, _math_node(nt, "MULTIPLY", u, 2.0)),
+    )
+    alpha = _math_node(nt, "MULTIPLY", _math_node(nt, "MULTIPLY", falloff, core), 0.9)
+    transparent = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emission = nt.nodes.new("ShaderNodeEmission")
+    lin = srgb_to_linear(color)
+    emission.inputs["Color"].default_value = (lin[0], lin[1], lin[2], 1.0)
+    emission.inputs["Strength"].default_value = 2.4
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(alpha, mix.inputs["Fac"])
+    nt.links.new(transparent.outputs["BSDF"], mix.inputs[1])
+    nt.links.new(emission.outputs["Emission"], mix.inputs[2])
+    nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def build_led_glow(p, core_radius, center_height):
+    """Camera-facing glow billboard parented to ROOT so part rotation cannot tilt it."""
+    outer_radius = max(0.1, core_radius * GLOW_RADIUS_FACTOR)
+    verts = [
+        (-outer_radius, -outer_radius, 0.0),
+        (outer_radius, -outer_radius, 0.0),
+        (outer_radius, outer_radius, 0.0),
+        (-outer_radius, outer_radius, 0.0),
+    ]
+    mat = make_led_glow_material(
+        "led_glow_%s_%s" % (p.get("name", "led"), p["color"]), p["color"], outer_radius
+    )
+    glow = mesh_object(
+        "led_glow_" + p["name"], verts, [(0, 1, 2, 3)], mat,
+        parent=ROOT, smooth=False,
+    )
+    cam_pitch = math.radians(72.0)
+    cam_dir = Vector((0.0, -math.cos(cam_pitch), math.sin(cam_pitch))).normalized()
+    glow.location = (p["x"], -p["z"], center_height)
+    glow.rotation_mode = "QUATERNION"
+    glow.rotation_quaternion = Vector((0.0, 0.0, 1.0)).rotation_difference(cam_dir)
+    is_off = not bool(p.get("on", False))
+    glow["pf_glow"] = True
+    glow["pf_off"] = is_off
+    glow.hide_render = is_off
+    return glow
+
+
 def build_led(p, top):
     x, y = p["x"], -p["z"]
     r0 = max(2.5, p["size"] * 0.5)
@@ -738,11 +803,9 @@ def build_led(p, top):
         metallic=0.0, roughness=0.16, coat=0.7,
         gradient=p.get("aux_gradient"), gradient_frame=gframe,
     )
-    deep = tuple(c * 0.32 for c in p["color"])
-    on_grad = _transform_gradient(p.get("color_gradient"), lambda c: [c[0] * 0.32, c[1] * 0.32, c[2] * 0.32])
-    lens_on = make_material("led_on_" + str(p["color"]), deep, metallic=0.0, roughness=0.5, coat=0.0,
-                            emission=deep, emission_strength=1.8,
-                            gradient=on_grad, gradient_frame=gframe)
+    lens_on = make_material("led_on_" + str(p["color"]), p["color"], metallic=0.0, roughness=0.5, coat=0.0,
+                            emission=p["color"], emission_strength=2.4,
+                            gradient=p.get("color_gradient"), gradient_frame=gframe)
     root = empty("led_" + p["name"], x, y, top)
     objs = []
     objs.append(cyl("led_base", 4.3 * s, 1.1 * s, 0, 0, 0.55 * s, bezel, parent=root, verts=64, bevel=0.2 * s))
@@ -760,7 +823,9 @@ def build_led(p, top):
     dome.scale = (1, 1, 0.62)
     shade_smooth(dome)
     objs.extend([lens, dome])
-    return root, {"objs": objs, "lens": [lens, dome], "off_mat": lens_off, "on_mat": lens_on}
+    glow = build_led_glow(p, 3.25 * s, top + 3.5 * s)
+    objs.append(glow)
+    return root, {"objs": objs, "lens": [lens, dome], "off_mat": lens_off, "on_mat": lens_on, "glow": glow}
 
 
 def build_jack(p, enc):
@@ -1034,20 +1099,15 @@ def build_component(p, top, comps_dir):
         if role == "Accent":
             if kind == "led":
                 if on:
-                    deep = tuple(c * 0.32 for c in color)
-                    deep_grad = _transform_gradient(cg, lambda c: [c[0] * 0.32, c[1] * 0.32, c[2] * 0.32])
-                    return make_material("comp_led_on_" + str(color), deep, metallic=0.0, roughness=0.5, coat=0.0,
-                                         emission=deep, emission_strength=1.8,
-                                         gradient=deep_grad, gradient_frame=gframe)
+                    return make_material("comp_led_on_" + str(color), color, metallic=0.0, roughness=0.5, coat=0.0,
+                                         emission=color, emission_strength=2.4,
+                                         gradient=cg, gradient_frame=gframe)
                 return MATS.simple(
                     "comp_led_off_" + str(aux), aux, metallic=0.0, roughness=0.16, coat=0.7,
                     gradient=ag, gradient_frame=gframe,
                 )
-            if on:
-                # lighting the ring keeps its base colour and only adds emission
-                return make_material("comp_accent_on_%s_%s_%s" % (aux, am, ar), aux, metallic=am, roughness=ar,
-                                     coat=0.25 * (1.0 - am), emission=aux, emission_strength=1.8,
-                                     gradient=ag, gradient_frame=gframe)
+            # Footswitch LED ring (and slider pointers): pressing only moves the cap;
+            # keep the accent material identical in both states.
             return MATS.simple("comp_accent_off_%s_%s_%s" % (aux, am, ar), aux, metallic=am, roughness=ar,
                                coat=0.25 * (1.0 - am), gradient=ag, gradient_frame=gframe)
         return hw
@@ -1126,6 +1186,14 @@ def build_component(p, top, comps_dir):
                 ring_objs.append(ob)
         objs.append(ob)
 
+    # The MTS-102-A2 CAD base has an open bushing bore; plug it just below the rim
+    # with a dark mat so the faceplate colour does not show through around the lever.
+    if kind == "toggle" and p.get("component") == "mts-102-a2":
+        bore_mat = MATS.simple("comp_toggle_bore", (0.015, 0.015, 0.018),
+                              metallic=0.0, roughness=0.7)
+        objs.append(cyl("mts_bore_plug", 2.3 * s, 0.25 * s, 0.0, 0.0, 4.825 * s,
+                        bore_mat, parent=root, verts=48))
+
     if kind == "knob":
         style = int(p.get("indicator_style", 0))
         if style > 0 and knob_pivot is not None:
@@ -1174,7 +1242,22 @@ def build_component(p, top, comps_dir):
     if kind == "led":
         lens_on = role_mat("Accent", on=True)
         lens_off = role_mat("Accent", on=False)
-        return root, {"objs": objs, "lens": ring_objs, "on_mat": lens_on, "off_mat": lens_off}
+        lens_top = 0.0
+        for ob in ring_objs:
+            if ob.type == "MESH" and len(ob.data.vertices) > 0:
+                max_z = max(v.co.z for v in ob.data.vertices)
+                lens_top = max(lens_top, max_z * ob.scale.z + ob.location.z)
+        lens_radius = max(0.1, p.get("size", 5.0) * 0.5)
+        center_height = (top - embed) + max(0.8, lens_top * 0.75)
+        glow = build_led_glow(p, lens_radius, center_height)
+        objs.append(glow)
+        return root, {
+            "objs": objs,
+            "lens": ring_objs,
+            "on_mat": lens_on,
+            "off_mat": lens_off,
+            "glow": glow,
+        }
     if kind == "footswitch":
         press_travel = p.get("press_travel", 2.0) * s
         press_scale = p.get("press_scale", 0.94)
@@ -1944,6 +2027,16 @@ def set_camera_visibility(objs, camera_visible):
     transparent exports only contain the requested objects.
     """
     for o in objs:
+        if o.get("pf_glow", False):
+            is_off = bool(o.get("pf_off", False))
+            o.hide_render = is_off
+            o.visible_camera = camera_visible and not is_off
+            for prop in RAY_VISIBILITY_PROPERTIES:
+                try:
+                    setattr(o, prop, False)
+                except Exception:
+                    pass
+            continue
         o.hide_render = False
         o.visible_camera = camera_visible
         for prop in RAY_VISIBILITY_PROPERTIES:
@@ -2131,16 +2224,23 @@ def main():
         elif kind == "Led":
             setup_cycles(scene, samples=64, hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]
+            glow = data.get("glow")
             for on, suffix in ((False, "off"), (True, "on")):
                 mat = data["on_mat"] if on else data["off_mat"]
                 for ob in data["lens"]:
                     ob.data.materials.clear()
                     ob.data.materials.append(mat)
-                # halo: area disc behind? keep pure emission
+                if glow is not None:
+                    glow["pf_off"] = not on
+                    glow.hide_render = not on
                 render_to(scene, os.path.join(out, "sprites", "%s-%s.png" % (part_id, suffix)))
             for ob in data["lens"]:
                 ob.data.materials.clear()
                 ob.data.materials.append(data["off_mat"])
+            if glow is not None:
+                is_on = bool(p.get("on", False))
+                glow["pf_off"] = not is_on
+                glow.hide_render = not is_on
         log("sprites for %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
 
     # ---------------- hero ----------------

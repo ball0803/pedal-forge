@@ -2104,7 +2104,7 @@ export function FastStage() {
                 y1={py}
                 x2={leverEndX}
                 y2={py}
-                stroke={color}
+                stroke={finish}
                 strokeWidth={Math.max(1.1, 1.5 * s * ppm)}
                 strokeLinecap="round"
               />
@@ -2112,7 +2112,7 @@ export function FastStage() {
                 cx={leverEndX}
                 cy={py}
                 r={ballR}
-                fill={color}
+                fill={finish}
                 stroke="rgba(0,0,0,0.55)"
                 strokeWidth={Math.max(0.75, ballR * 0.18)}
               />
@@ -2131,6 +2131,19 @@ export function FastStage() {
         const def = part.component ? componentDef(part.component) : undefined;
         const R = (def ? def.diameter * partScale(part) * 0.5 : Math.max(part.size, 4) * 0.5) * ppm;
         const lensFill = part.on ? color : aux;
+        const glowId = `fast-led-glow-${part.id}`;
+        if (part.on && !gradientIds.has(glowId)) {
+          gradientIds.add(glowId);
+          gradientDefs.push(
+            <radialGradient key={glowId} id={glowId} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor={rgbCss(part.color)} stopOpacity={0.85} />
+              <stop offset="25%" stopColor={rgbCss(part.color)} stopOpacity={0.55} />
+              <stop offset="50%" stopColor={rgbCss(part.color)} stopOpacity={0.28} />
+              <stop offset="75%" stopColor={rgbCss(part.color)} stopOpacity={0.08} />
+              <stop offset="100%" stopColor={rgbCss(part.color)} stopOpacity={0} />
+            </radialGradient>,
+          );
+        }
         return (
           <g
             key={part.id}
@@ -2138,7 +2151,9 @@ export function FastStage() {
             data-part-kind={part.kind}
             data-component-model={part.component || undefined}
           >
-            {part.on && <circle cx={px} cy={py} r={R * 1.7} fill={color} opacity={0.22} />}
+            {part.on && (
+              <circle cx={px} cy={py} r={R * 4.2} fill={`url(#${glowId})`} />
+            )}
             <circle
               cx={px}
               cy={py}
@@ -2187,15 +2202,6 @@ export function FastStage() {
               data-part-kind={part.kind}
               data-component-model={part.component}
             >
-              {part.on && (
-                <circle
-                  cx={px}
-                  cy={py}
-                  r={ringR * 1.18}
-                  fill={aux}
-                  opacity={0.22}
-                />
-              )}
               <ellipse
                 cx={px}
                 cy={py + ringR * 0.2}

@@ -122,6 +122,125 @@ impl ArtLayer {
     }
 }
 
+/// Outer radius of the halo drawn around a lit LED, as a multiple of the lens
+/// radius. Shared with the Cycles halo billboard in `bake_pedal.py`.
+const LED_GLOW_RADIUS_FACTOR: f32 = 4.2;
+/// Peak screen-space opacity of the LED halo at the lens centre.
+const LED_GLOW_STRENGTH: f32 = 0.9;
+
+/// A lit LED's screen-space glow source, prepared from the project model.
+#[derive(Clone, Copy)]
+struct LedGlow {
+    center: [f32; 3],
+    radius_mm: f32,
+    /// sRGB 0..1.
+    color: [f32; 3],
+}
+
+/// Collects the lit LEDs that should cast a circular glow in the preview.
+fn led_glows(project: &Project) -> Vec<LedGlow> {
+    let flags = crate::layers::effective_flags(project);
+    let top = project.enclosure.h;
+    let mut glows = Vec::new();
+    for p in &project.parts {
+        if p.kind != PartKind::Led || !p.on || flags.hidden_parts.contains(&p.id) {
+            continue;
+        }
+        let def = if p.component.is_empty() {
+            None
+        } else {
+            components::component_def(&p.component)
+        };
+        let (center, radius_mm) = if let Some(def) = def {
+            let s = components::part_scale(p);
+            let r = (components::part_size(p) * 0.5).max(0.5);
+            let h = components::component_top_z(def) * s;
+            ([p.x, top - p.embed + (h * 0.65).max(0.5), p.z], r)
+        } else {
+            let r0 = (p.size * 0.5).max(2.5);
+            let s = r0 / 4.0;
+            ([p.x, top + 3.5 * s, p.z], 3.25 * s)
+        };
+        let color = p
+            .color_gradient
+            .as_ref()
+            .and_then(PreparedGradient::from_model)
+            .map(|g| g.sample_object(&part_gradient_frame(p), [p.x, top, p.z]))
+            .unwrap_or(p.color);
+        glows.push(LedGlow { center, radius_mm, color });
+    }
+    glows
+}
+
+/// Adds each lit LED's soft radial halo to the finished framebuffer. The glow
+/// is a screen-space pass so it reads as light blooming around the lens in
+/// every camera projection instead of a flat disc painted onto the panel.
+fn apply_led_glows(
+    glows: &[LedGlow],
+    cam: &PreviewCam,
+    project_point: impl Fn(f32, f32, f32) -> [f32; 3],
+    w: usize,
+    h: usize,
+    fb: &mut [u8],
+) {
+    if glows.is_empty() || w == 0 || h == 0 {
+        return;
+    }
+    let wf = w as f32;
+    let hf = h as f32;
+    for glow in glows {
+        let c = project_point(glow.center[0], glow.center[1], glow.center[2]);
+        if !c.iter().all(|v| v.is_finite()) || c[2] <= 1.0 {
+            continue;
+        }
+        let edge = project_point(
+            glow.center[0] + cam.right[0] * glow.radius_mm,
+            glow.center[1] + cam.right[1] * glow.radius_mm,
+            glow.center[2] + cam.right[2] * glow.radius_mm,
+        );
+        let radius_px = ((edge[0] - c[0]).powi(2) + (edge[1] - c[1]).powi(2)).sqrt();
+        if !radius_px.is_finite() || radius_px <= 0.0 {
+            continue;
+        }
+        let outer = radius_px * LED_GLOW_RADIUS_FACTOR;
+        let left = (c[0] - outer).floor();
+        let right = (c[0] + outer).ceil();
+        let top_y = (c[1] - outer).floor();
+        let bottom_y = (c[1] + outer).ceil();
+        if right < 0.0 || bottom_y < 0.0 || left > wf - 1.0 || top_y > hf - 1.0 {
+            continue;
+        }
+        let x0 = left.max(0.0) as usize;
+        let x1 = right.min(wf - 1.0) as usize;
+        let y0 = top_y.max(0.0) as usize;
+        let y1 = bottom_y.min(hf - 1.0) as usize;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let dx = x as f32 + 0.5 - c[0];
+                let dy = y as f32 + 0.5 - c[1];
+                let t = (dx * dx + dy * dy).sqrt() / outer;
+                if t >= 1.0 {
+                    continue;
+                }
+                // Fade in from the lens centre so the emissive lens and its
+                // hotspot stay visible, then decay softly to the outer radius.
+                let core = smoothstep(0.0, 0.35, t);
+                let falloff = (1.0 - t).powf(2.2) * LED_GLOW_STRENGTH * core;
+                let a = falloff.clamp(0.0, 1.0);
+                let i = (y * w + x) * 4;
+                let alpha = fb[i + 3];
+                for channel in 0..3 {
+                    let color = glow.color[channel].clamp(0.0, 1.0);
+                    let base = fb[i + channel] as f32 / 255.0;
+                    let out = base * (1.0 - a) + color * a;
+                    fb[i + channel] = srgb_to_byte(out);
+                }
+                fb[i + 3] = alpha.max(srgb_to_byte(a));
+            }
+        }
+    }
+}
+
 /// A scene light prepared for the analytic preview shader.
 #[derive(Clone, Copy)]
 pub struct PreviewLight {
@@ -1339,18 +1458,9 @@ fn build_knob(scene: &mut Scene, p: &Part, top: f32) {
 }
 
 fn build_toggle(scene: &mut Scene, p: &Part, top: f32) {
+    // The built-in toggle is all hardware finish, lever included.
     let hw = hardware_mat(scene, p.finish);
-    let gframe = part_gradient_frame(p);
-    let lever_mat = scene.mat_painted(
-        Mat {
-            base: srgb_to_linear(p.color),
-            metallic: p.color_metallic.clamp(0.0, 1.0),
-            rough: p.color_roughness.clamp(0.0, 1.0),
-            emissive: None,
-            gradient: None,
-        },
-        p.color_gradient.as_ref().map(|g| (g, gframe)),
-    );
+    let lever_mat = hw;
     let x = p.x;
     let z = p.z;
     // Circular stepped base matching the built-in blueprint: washer disc, round
@@ -1584,13 +1694,16 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
             if p.on { cg } else { ag },
         )
     } else {
+        // Footswitch LED ring (and slider pointers): pressing only moves the cap;
+        // keep the accent material identical in both states so lighting does not
+        // make the ring look darker when the part is on.
         let accent_base = srgb_to_linear(p.aux_color);
         scene.mat_painted(
             Mat {
                 base: accent_base,
                 metallic: p.aux_metallic.clamp(0.0, 1.0),
                 rough: p.aux_roughness.clamp(0.0, 1.0),
-                emissive: if p.on { Some((accent_base, 1.2)) } else { None },
+                emissive: None,
                 gradient: None,
             },
             ag,
@@ -1659,6 +1772,26 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
             let wn = [place(t.n[0], true), place(t.n[1], true), place(t.n[2], true)];
             scene.tri_smooth(wp, wn, mat);
         }
+    }
+    // The MTS-102-A2 CAD base has an open bushing bore; plug it just below the rim
+    // with a dark mat so the faceplate colour does not show through around the lever.
+    if p.component == "mts-102-a2" {
+        let bore = scene.mat(Mat {
+            base: srgb_to_linear([0.015, 0.015, 0.018]),
+            metallic: 0.0,
+            rough: 0.7,
+            emissive: None,
+            gradient: None,
+        });
+        scene.cyl(
+            [p.x, y_base + 4.70 * s, p.z],
+            1,
+            2.3 * s,
+            0.25 * s,
+            32,
+            bore,
+            true,
+        );
     }
     // Knob indicator mark (Henson dot / Asato bar / Forge arrow) drawn on the knob top,
     // rotating with the knob value and scaling with the component.
@@ -2929,6 +3062,15 @@ fn render_cam_into(
         });
     }
 
+    let glows = led_glows(project);
+    apply_led_glows(
+        &glows,
+        &cam,
+        |cx, cy, cz| px(cx, cy, cz).0,
+        w,
+        h,
+        fb,
+    );
 }
 
 #[cfg(test)]
@@ -3041,6 +3183,101 @@ mod tests {
     fn rgb_at(px: &[u8], w: usize, x: usize, y: usize) -> [u8; 3] {
         let i = (y * w + x) * 4;
         [px[i], px[i + 1], px[i + 2]]
+    }
+
+    #[test]
+    fn lit_led_draws_a_soft_radial_glow_in_the_preview() {
+        let mut on = default_project();
+        on.background.floor = false;
+        on.background.gradient = None;
+        on.background.image = None;
+        on.background.color = [0.02, 0.02, 0.03];
+        let led = on
+            .parts
+            .iter()
+            .find(|p| p.kind == PartKind::Led && p.on)
+            .expect("default project has a lit LED")
+            .clone();
+        let mut off = on.clone();
+        for part in off.parts.iter_mut() {
+            if part.id == led.id {
+                part.on = false;
+            }
+        }
+        let r0 = (led.size * 0.5).max(2.5);
+        let s = r0 / 4.0;
+        let lens_r = 3.25 * s;
+        let center = [led.x, on.enclosure.h + 3.5 * s, led.z];
+
+        let w = 256usize;
+        let h = 188usize;
+        // Top view is deterministic: the LED sits straight below its model centre.
+        let cam = make_cam(&on, false);
+        let (u, v, _) = cam.project(center).unwrap();
+        let cx = u * w as f32;
+        let cy = v * h as f32;
+        let scale_px = w as f32 * cam.ppm / 1024.0;
+        let (on_px, _) = render(&on, w, h, false);
+        let (off_px, _) = render(&off, w, h, false);
+        // Sample at 2.2× the lens radius: outside the bezel (1.32×), inside the halo (4.2×).
+        for (dx, dy) in [(1.0_f32, 0.0_f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+            let r = lens_r * 2.2 * scale_px;
+            let x = (cx + dx * r).round() as usize;
+            let y = (cy + dy * r).round() as usize;
+            let a = rgb_at(&on_px, w, x, y);
+            let b = rgb_at(&off_px, w, x, y);
+            let distance = (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs();
+            assert!(
+                distance > 20,
+                "the lit LED should add a halo at ({x}, {y}): on {a:?} vs off {b:?}"
+            );
+            // Glow takes the LED colour, so red rises far more than blue here.
+            assert!(
+                a[0] as i32 - b[0] as i32 > a[2] as i32 - b[2] as i32,
+                "the halo should be tinted by the LED colour: on {a:?} vs off {b:?}"
+            );
+        }
+        // Far outside the halo radius (4.2× lens) the pixels are untouched.
+        let far_r = lens_r * 7.0 * scale_px;
+        let fx = (cx + far_r).round().min((w - 1) as f32) as usize;
+        let fy = cy.round() as usize;
+        assert_eq!(
+            rgb_at(&on_px, w, fx, fy),
+            rgb_at(&off_px, w, fx, fy),
+            "the halo should fade out beyond its outer radius"
+        );
+
+        // The same glow pass runs for the angled 3D preview: the on/off delta
+        // in an annulus outside the bezel must be positive.
+        let cam3d = make_cam(&on, true);
+        let (w3, h3) = (256usize, 188usize);
+        let (u3, v3, _) = cam3d.project(center).unwrap();
+        let (on3, _) = render(&on, w3, h3, true);
+        let (off3, _) = render(&off, w3, h3, true);
+        let mut red_delta = 0i64;
+        let mut changed = 0usize;
+        let radius_px = lens_r * 2.5 * w3 as f32 * cam3d.ppm / 1024.0;
+        for k in 0..16 {
+            let a = std::f32::consts::TAU * k as f32 / 16.0;
+            let x = ((u3 * w3 as f32) + a.cos() * radius_px).round();
+            let y = ((v3 * h3 as f32) + a.sin() * radius_px).round();
+            if x < 0.0 || y < 0.0 || x >= w3 as f32 || y >= h3 as f32 {
+                continue;
+            }
+            let (x, y) = (x as usize, y as usize);
+            let a = rgb_at(&on3, w3, x, y);
+            let b = rgb_at(&off3, w3, x, y);
+            if a != b {
+                changed += 1;
+            }
+            red_delta += a[0] as i64 - b[0] as i64;
+        }
+        assert!(
+            changed > 0 && red_delta > 0,
+            "the angled 3D preview should show the LED halo too (changed {changed}, red delta {red_delta})"
+        );
     }
 
     #[test]

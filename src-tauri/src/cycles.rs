@@ -199,13 +199,18 @@ pub fn sprite_metrics(
             (part.x, part.z, 14.2 * scale, top)
         }
         PartKind::Led => {
-            if let Some(def) = comp {
-                let r = def.diameter * scale * 0.5 * 1.15;
-                let top = crate::components::component_top_z(def) * scale + 0.5;
-                (part.x, part.z, r, top)
+            // The on sprite includes the soft radial halo (4.2 × lens radius),
+            // so the window has to contain the whole glow rather than just the
+            // lens and bezel.
+            let (lens_r, height) = if let Some(def) = comp {
+                let r = def.diameter * scale * 0.5;
+                (r, crate::components::component_top_z(def) * scale + 0.5)
             } else {
-                (part.x, part.z, part.size * 0.66, part.size * 1.45)
-            }
+                let r0 = (part.size * 0.5).max(2.5);
+                (r0 * 0.8125, part.size * 1.45)
+            };
+            let r = lens_r * 4.2 * 1.05;
+            (part.x, part.z, r, height)
         }
         PartKind::Slider => return None,
         _ => return None,

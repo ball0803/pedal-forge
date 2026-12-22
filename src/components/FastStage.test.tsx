@@ -301,6 +301,47 @@ describe("FastStage", () => {
     expect(view.container.querySelector("#fast-bg-radial")).toBeNull();
   });
 
+  it("renders a soft radial glow around a lit LED and none when unlit", () => {
+    const ledProject = (on: boolean): Project => {
+      const project = makeProject();
+      project.parts = [
+        makeKnob(1, {
+          kind: "Led",
+          name: "LED",
+          size: 5,
+          color: [1, 0.25, 0.1],
+          on,
+        }),
+      ];
+      project.labels = [];
+      return project;
+    };
+
+    useAppStore.setState({ project: ledProject(true) });
+    const lit = render(<FastStage />);
+    const glow = lit.container.querySelector(
+      '[data-part-kind="Led"] circle[fill="url(#fast-led-glow-1)"]',
+    );
+    expect(glow).not.toBeNull();
+    const gradient = lit.container.querySelector("radialGradient#fast-led-glow-1");
+    expect(gradient).not.toBeNull();
+    const stops = Array.from(gradient?.querySelectorAll("stop") ?? []);
+    expect(stops.length).toBeGreaterThan(0);
+    for (const stop of stops) {
+      expect(stop.getAttribute("stop-color")).toBe("rgb(255, 64, 26)");
+    }
+    expect(stops[0].getAttribute("offset")).toBe("0%");
+    expect(stops[stops.length - 1].getAttribute("offset")).toBe("100%");
+
+    cleanup();
+    useAppStore.setState({ project: ledProject(false) });
+    const unlit = render(<FastStage />);
+    expect(
+      unlit.container.querySelector('[data-part-kind="Led"] circle[fill^="url(#fast-led-glow-"]'),
+    ).toBeNull();
+    expect(unlit.container.querySelector("#fast-led-glow-1")).toBeNull();
+  });
+
   it("renders a radial gradient backdrop with frame-space ellipse mapping", () => {
     const project = makeProject();
     project.background = {
