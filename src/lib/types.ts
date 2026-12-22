@@ -102,7 +102,7 @@ export interface Part {
   aux_roughness: number;
   /** Rotation in degrees (Asset symbols). */
   rotation: number;
-  /** Embedded PNG data URL for Asset symbols/icons. */
+  /** Embedded SVG (or legacy PNG) data URL for Asset symbols/icons. */
   asset_data: string;
   /** Natural aspect ratio (width / height) of the embedded image. */
   asset_aspect: number;

@@ -196,11 +196,14 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   **IN** / **OUT**, arrows, input/output jack icons, power, 9V, ground,
   battery, diode, waveform) grouped by category, plus an **Import SVG / PNG
   from file…** button for custom icons (native file picker on desktop, upload
-  through the dev bridge in the browser). Images are rasterized (SVG via
-  resvg) to an embedded PNG data URL, placed on the faceplate with position,
-  **Height** (2–40 mm, width follows the image aspect) and **Rotation**
-  controls, appear live in the preview overlay and are baked into the faceplate
-  and hero renders. Exports include `assets/<id>.png` and an `asset` entry in
+  through the dev bridge in the browser). SVGs stay embedded as SVG data URLs
+  so they remain crisp at any size; a **Colour** picker in the inspector
+  recolours them live across the fast stage, preview overlays and Cycles
+  exports (PNG imports remain supported as raster images). Assets are placed on
+  the faceplate with position, **Height** (2–40 mm, width follows the image
+  aspect) and **Rotation** controls, appear live in the preview overlay and are
+  baked into the faceplate and hero renders. Exports include `assets/<id>.png`
+  (SVG assets are rasterized with the chosen colour) and an `asset` entry in
   `pedal.json` (x, y, width, height, rotation, image).
 - **Knobs**: Ø10–28 mm with fluted (22-flute), diamond-knurl or smooth bodies,
   two-tone cap and pointer bar. The pointer bar sits on a slightly lifted cap
@@ -326,7 +329,7 @@ src-tauri/
     model.rs          project/part/enclosure/label data model + default pedal
     art.rs            imported PNG store/decode + shared UV placement transform
     components.rs     standard CAD component registry + `.pfb` mesh loader
-    asset.rs          SVG/PNG asset import (resvg PNG decode, embedded data URLs)
+    asset.rs          SVG/PNG asset import (SVG stays SVG, recolour + PNG rasterise for export)
     font.rs           custom label font store/validation + data URLs (TTF/OTF/WOFF/WOFF2)
     symbols.rs        built-in symbol library (SVG) for the Asset picker
     actions.rs        pure reducer (add/duplicate/delete/move/update/setComponent/preset) + pick

@@ -287,7 +287,7 @@ fn build_assets(project: &Project, cam: &raster::PreviewCam, depth: &[f32], w: u
             w_rel,
             h_rel,
             rotation: part.rotation,
-            data_url: part.asset_data.clone(),
+            data_url: crate::asset::colored_asset_data_url(&part.asset_data, part.color),
             visible,
         });
     }

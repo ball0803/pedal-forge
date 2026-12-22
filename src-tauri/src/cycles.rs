@@ -333,6 +333,14 @@ pub fn spec_json_with_options(
                 })
                 .unwrap_or_default();
             let frame = part_gradient_frame(p);
+            // Blender loads the asset as a raster image, so rasterize SVG assets
+            // (with the part colour applied) before handing the scene spec over.
+            let asset_data = if p.kind == PartKind::Asset && !p.asset_data.is_empty() {
+                crate::asset::asset_png_data_url(&p.asset_data, p.color)
+                    .unwrap_or_else(|_| p.asset_data.clone())
+            } else {
+                p.asset_data.clone()
+            };
             let mut obj = serde_json::json!({
                 "id": ids[i], "kind": kind, "name": p.name,
                 "x": p.x, "z": p.z, "size": crate::components::part_size(p), "style": p.style,
@@ -351,7 +359,7 @@ pub fn spec_json_with_options(
                 "cap_top_color": p.cap_top_color,
                 "color_metallic": p.color_metallic, "color_roughness": p.color_roughness,
                 "aux_metallic": p.aux_metallic, "aux_roughness": p.aux_roughness,
-                "rotation": p.rotation, "asset_data": p.asset_data, "asset_aspect": p.asset_aspect,
+                "rotation": p.rotation, "asset_data": asset_data, "asset_aspect": p.asset_aspect,
                 "indicator_style": p.indicator_style, "indicator_ticks": p.indicator_ticks,
                 "indicator_minmax": p.indicator_minmax, "indicator_steps": p.indicator_steps,
                 "knob_top_z": comp.map(|d| d.indicator_top_z).unwrap_or(0.0),
@@ -877,7 +885,7 @@ pub fn bake_cycles_with(
                 }));
             }
             PartKind::Asset => {
-                let bytes = crate::asset::decode_data_url(&part.asset_data)?;
+                let bytes = crate::asset::asset_png_bytes(&part.asset_data, part.color)?;
                 let assets_dir = out_dir.join("assets");
                 fs::create_dir_all(&assets_dir).map_err(|e| e.to_string())?;
                 let rel = format!("assets/{}.png", id);

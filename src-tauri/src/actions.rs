@@ -3454,7 +3454,7 @@ mod tests {
         let p2 = apply_ok(&p, Action::AddAsset { path: path.to_string_lossy().into_owned(), x: None, z: None });
         let asset = p2.parts.last().unwrap();
         assert_eq!(asset.kind, PartKind::Asset);
-        assert!(asset.asset_data.starts_with("data:image/png;base64,"));
+        assert!(asset.asset_data.starts_with("data:image/svg+xml;base64,"));
         assert!((asset.asset_aspect - 2.0).abs() < 0.01);
         let spec = crate::cycles::spec_json(&p2);
         let a = spec["parts"].as_array().unwrap().last().unwrap();
@@ -3486,12 +3486,12 @@ mod tests {
         assert!(apply(&p, &Action::AddAsset { path: "/definitely/missing.svg".into(), x: None, z: None }).is_err());
         assert!(apply(&p, &Action::ReplaceAsset { id: 1, path: path.to_string_lossy().into_owned() }).is_err());
 
-        // Built-in symbol library: adding a symbol creates an Asset part with embedded PNG.
+        // Built-in symbol library: adding a symbol creates an Asset part with embedded SVG.
         let p_sym = apply_ok(&p, Action::AddSymbol { id: "plus".into(), x: None, z: None });
         let sym = p_sym.parts.last().unwrap();
         assert_eq!(sym.kind, PartKind::Asset);
         assert!(sym.name.contains("Plus"));
-        assert!(sym.asset_data.starts_with("data:image/png;base64,"));
+        assert!(sym.asset_data.starts_with("data:image/svg+xml;base64,"));
         assert!((sym.asset_aspect - 1.0).abs() < 0.01);
         assert!(apply(&p, &Action::AddSymbol { id: "nope".into(), x: None, z: None }).is_err());
 
@@ -3543,7 +3543,7 @@ mod tests {
         let bytes2 = crate::preview::render_preview(&req2).unwrap();
         let (meta2, _) = crate::preview::decode_preview(&bytes2).unwrap();
         assert_eq!(meta2.assets.len(), 1);
-        assert!(meta2.assets[0].data_url.starts_with("data:image/png;base64,"));
+        assert!(meta2.assets[0].data_url.starts_with("data:image/svg+xml;base64,"));
         assert!(meta2.assets[0].w_rel > 0.0 && meta2.assets[0].h_rel > 0.0);
     }
 

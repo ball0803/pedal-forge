@@ -916,6 +916,14 @@ function PartInspector({ part }: { part: Part }) {
           </>
         )}
 
+        {part.kind === "Asset" && (
+          <ColorField
+            label="Colour"
+            value={part.color}
+            onChange={(color) => update({ color }, `part:${id}:color`)}
+          />
+        )}
+
         {part.kind === "Jack" && (
           <HardwareFinishGrid
             value={part.finish}

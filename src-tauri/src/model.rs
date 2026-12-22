@@ -156,7 +156,7 @@ pub struct Part {
     /// Rotation in degrees (used by Asset symbols).
     #[serde(default)]
     pub rotation: f32,
-    /// Embedded PNG data URL for Asset symbols/icons.
+    /// Embedded SVG (or legacy PNG) data URL for Asset symbols/icons.
     #[serde(default)]
     pub asset_data: String,
     /// Natural aspect ratio (width / height) of the embedded asset image.

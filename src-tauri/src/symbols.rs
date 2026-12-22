@@ -152,15 +152,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_is_unique_and_rasterizes() {
+    fn library_is_unique_and_embeds_svg() {
         let mut ids = std::collections::HashSet::new();
         for d in SYMBOLS {
             assert!(ids.insert(d.id), "duplicate symbol id {}", d.id);
             let svg = symbol_svg(d);
             let loaded = crate::asset::svg_to_loaded_asset(d.id, &svg)
                 .unwrap_or_else(|e| panic!("symbol {} failed: {e}", d.id));
-            assert_eq!((loaded.width, loaded.height), (128, 128));
-            assert!(loaded.data_url.starts_with("data:image/png;base64,"));
+            assert_eq!((loaded.width, loaded.height), (64, 64));
+            assert!(loaded.data_url.starts_with("data:image/svg+xml;base64,"));
+            let text = crate::asset::decode_data_url_text(&loaded.data_url).unwrap();
+            assert!(text.contains("<path") && text.contains("<svg"));
         }
         assert!(symbol_def("plus").is_some());
         assert!(symbol_def("nope").is_none());

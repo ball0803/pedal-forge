@@ -70,6 +70,7 @@ import {
   sliderHalfExtents,
 } from "@/lib/components";
 import { labelTextAlign, labelTypographyStyle } from "@/lib/labelStyle";
+import { tintAssetDataUrl } from "@/lib/asset";
 import {
   snapLabelMove,
   snapPartMove,
@@ -4012,7 +4013,7 @@ export function FastStage() {
             data-component-model={part.component || undefined}
           >
             <image
-              href={part.asset_data}
+              href={tintAssetDataUrl(part.asset_data, part.color)}
               x={px - w / 2}
               y={py - h / 2}
               width={w}
