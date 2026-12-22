@@ -1163,6 +1163,57 @@ describe("view state", () => {
     expect(useAppStore.getState().previewMs).toBe(34);
   });
 
+  it("resets a finished export when the dialog closes or reopens", () => {
+    const finished = {
+      running: false,
+      log: ["done"],
+      done: {
+        type: "done" as const,
+        ok: true,
+        out_dir: "/exports/screamer",
+        summary: "12 files · 48 MB",
+        zip_path: null,
+        files: [],
+        error: null,
+        cancelled: false,
+      },
+      error: null,
+      cancelled: false,
+      startedAt: 123,
+    };
+    useAppStore.setState({ dialog: "export", bake: finished });
+    useAppStore.getState().closeDialog();
+    expect(useAppStore.getState().bake).toEqual({
+      running: false,
+      log: [],
+      done: null,
+      error: null,
+      cancelled: false,
+      startedAt: null,
+    });
+
+    // Reopening after a run that finished while the dialog was closed resets too.
+    useAppStore.setState({ bake: finished });
+    useAppStore.getState().openDialog("export");
+    expect(useAppStore.getState().bake.done).toBeNull();
+  });
+
+  it("keeps a running export when the dialog closes or reopens", () => {
+    const running = {
+      running: true,
+      log: ["Rendering"],
+      done: null,
+      error: null,
+      cancelled: false,
+      startedAt: 456,
+    };
+    useAppStore.setState({ dialog: "export", bake: running });
+    useAppStore.getState().closeDialog();
+    expect(useAppStore.getState().bake).toEqual(running);
+    useAppStore.getState().openDialog("export");
+    expect(useAppStore.getState().bake).toEqual(running);
+  });
+
   it("opens folders through the bridge and reports failures", async () => {
     await useAppStore.getState().openFolder("/home/test/PedalForge/exports");
     expect(mocked.openFolder).toHaveBeenCalledWith("/home/test/PedalForge/exports");

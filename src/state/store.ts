@@ -658,15 +658,24 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
     openDialog(dialog) {
+      const state = get();
       set({
         dialog,
         quickAdd: null,
         ...(dialog === "assetPicker" ? {} : { pendingPlacement: null }),
+        // Reopening Export after a finished run starts a fresh run instead of
+        // showing the stale completion screen. A bake still in progress is kept.
+        ...(dialog === "export" && !state.bake.running ? { bake: idleBake() } : {}),
       });
     },
 
     closeDialog() {
-      set({ dialog: null, pendingPlacement: null });
+      const state = get();
+      set({
+        dialog: null,
+        pendingPlacement: null,
+        ...(state.dialog === "export" && !state.bake.running ? { bake: idleBake() } : {}),
+      });
     },
 
     openQuickAdd(quickAdd) {
