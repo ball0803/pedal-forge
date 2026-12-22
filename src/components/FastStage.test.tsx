@@ -233,15 +233,15 @@ describe("FastStage", () => {
     } as DOMRect);
     const view = render(<FastStage />);
 
-    expect(view.container.querySelector("[data-grid-ruler]")).not.toBeNull();
-    act(() => {
-      useAppStore.setState({ gridRulerEnabled: false });
-    });
     expect(view.container.querySelector("[data-grid-ruler]")).toBeNull();
     act(() => {
       useAppStore.setState({ gridRulerEnabled: true });
     });
     expect(view.container.querySelector("[data-grid-ruler]")).not.toBeNull();
+    act(() => {
+      useAppStore.setState({ gridRulerEnabled: false });
+    });
+    expect(view.container.querySelector("[data-grid-ruler]")).toBeNull();
   });
 
   it("renders a single-colour backdrop shared by the studio floor", () => {

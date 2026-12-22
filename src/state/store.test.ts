@@ -466,13 +466,13 @@ describe("view modes", () => {
   });
 
   it("toggles the preview grid ruler without touching history", () => {
-    expect(useAppStore.getState().gridRulerEnabled).toBe(true);
-
-    runCommand("view.gridRuler");
     expect(useAppStore.getState().gridRulerEnabled).toBe(false);
 
     runCommand("view.gridRuler");
     expect(useAppStore.getState().gridRulerEnabled).toBe(true);
+
+    runCommand("view.gridRuler");
+    expect(useAppStore.getState().gridRulerEnabled).toBe(false);
 
     const state = useAppStore.getState();
     expect(state.past).toHaveLength(0);

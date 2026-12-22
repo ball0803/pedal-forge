@@ -311,6 +311,11 @@ describe("CanvasStage 3D preview pointer controls", () => {
     const view = render(<CanvasStage />);
     await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
 
+    expect(view.container.querySelector("[data-grid-ruler]")).toBeNull();
+
+    act(() => {
+      useAppStore.setState({ gridRulerEnabled: true });
+    });
     const group = view.container.querySelector("[data-grid-ruler]");
     expect(group).not.toBeNull();
     expect(view.container.querySelector(".stage-grid-ruler")).not.toBeNull();

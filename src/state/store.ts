@@ -112,7 +112,7 @@ export function createInitialData() {
     zoom: 1,
     snapEnabled: true,
     /** Millimetre grid and preview dock rulers overlaid on the preview stage. */
-    gridRulerEnabled: true,
+    gridRulerEnabled: false,
     orbit: { ...DEFAULT_ORBIT } as Orbit,
     status: { kind: "info", message: "" } as StatusMessage,
     previewMs: null as number | null,
