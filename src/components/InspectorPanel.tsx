@@ -57,7 +57,6 @@ import {
   INSPECTOR_MULTI_HINT,
   INSPECTOR_MULTI_TITLE,
   INSPECTOR_PART_HINT,
-  INSPECTOR_PRESET_CUSTOM,
   INSPECTOR_TITLE,
   JACK_SIDE_OPTIONS,
   KIND_LABELS,
@@ -74,7 +73,6 @@ import {
   LIGHT_KIND_LABELS,
   LIGHT_KIND_OPTIONS,
   MATERIAL_FIXED_COLOR_HINT,
-  MATERIAL_OPTIONS,
   MATERIAL_USES_COLOR,
   SECTION_APPEARANCE,
   SECTION_BACKDROP,
@@ -121,6 +119,8 @@ import {
   Switch,
   TextField,
 } from "./ui";
+import { EnclosureMaterialGrid } from "./EnclosureMaterialGrid";
+import { EnclosurePresetGrid } from "./EnclosurePresetGrid";
 import { HardwareFinishGrid } from "./HardwareFinishGrid";
 import { HardwareModelGrid } from "./HardwareModelGrid";
 import { MaterialPresetGrid } from "./MaterialPresetGrid";
@@ -1457,17 +1457,6 @@ function EnclosureInspector() {
       );
   };
 
-  const presetOptions: { value: string; label: string; disabled?: boolean }[] = presets.map(
-    (preset) => ({ value: preset.name, label: preset.name }),
-  );
-  const presetKnown = presets.some((preset) => preset.name === enclosure.preset);
-  if (!presetKnown) {
-    presetOptions.push({
-      value: enclosure.preset,
-      label: enclosure.preset === INSPECTOR_PRESET_CUSTOM ? INSPECTOR_PRESET_CUSTOM : enclosure.preset,
-      disabled: true,
-    });
-  }
   const usesColor = MATERIAL_USES_COLOR[enclosure.material];
 
   return (
@@ -1483,20 +1472,17 @@ function EnclosureInspector() {
       </div>
 
       <Section title={SECTION_ENCLOSURE}>
-        <SelectField
-          label="Preset"
+        <EnclosurePresetGrid
+          presets={presets}
           value={enclosure.preset}
-          options={presetOptions}
           onChange={(preset) => {
             if (preset !== enclosure.preset) {
               void useAppStore.getState().dispatch({ type: "applyPreset", preset });
             }
           }}
         />
-        <SelectField
-          label="Material"
+        <EnclosureMaterialGrid
           value={enclosure.material}
-          options={MATERIAL_OPTIONS}
           onChange={(material) => setEnclosure({ material })}
         />
         <ColorField

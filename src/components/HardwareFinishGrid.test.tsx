@@ -22,7 +22,7 @@ describe("HardwareFinishGrid", () => {
     }
   });
 
-  it("renders each finish as a shaded metallic render instead of a flat colour", () => {
+  it("renders each finish as a photoreal rendered swatch image", () => {
     render(<HardwareFinishGrid value="Nickel" onChange={() => undefined} />);
 
     const group = screen.getByRole("radiogroup", { name: "Hardware finish" });
@@ -30,11 +30,12 @@ describe("HardwareFinishGrid", () => {
       const radio = within(group).getByRole("radio", { name: FINISH_LABELS[finish] });
       const card = radio.closest("label") as HTMLElement;
       expect(card).not.toBeNull();
-      const swatch = card.querySelector(".finish-swatch");
-      expect(swatch?.getAttribute("data-finish")).toBe(finish);
-      // Layered shading, reflections and highlights — not a single flat fill.
-      expect(swatch?.querySelectorAll("linearGradient, radialGradient").length).toBeGreaterThanOrEqual(3);
-      expect(swatch?.querySelectorAll("circle, ellipse").length).toBeGreaterThanOrEqual(4);
+      const swatch = card.querySelector(".finish-swatch") as HTMLImageElement;
+      expect(swatch).not.toBeNull();
+      expect(swatch.tagName).toBe("IMG");
+      expect(swatch.getAttribute("data-finish")).toBe(finish);
+      expect(swatch.getAttribute("src")).toMatch(/^\/finishes\/.+\.webp$/);
+      expect(swatch.getAttribute("alt")).toBe("");
     }
 
     const active = group.querySelector(".finish-card.is-active") as HTMLElement;

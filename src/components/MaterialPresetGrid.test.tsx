@@ -45,7 +45,7 @@ describe("MaterialPresetGrid", () => {
     expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
   });
 
-  it("renders each preset as a shaded material render with its name underneath", () => {
+  it("renders each preset as a photoreal rendered swatch image with its name underneath", () => {
     render(<MaterialPresetGrid label="Body colour" value="chrome" onChange={() => undefined} />);
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
 
@@ -54,12 +54,12 @@ describe("MaterialPresetGrid", () => {
       const radio = within(group).getByRole("radio", { name: preset.label });
       const card = radio.closest("label") as HTMLElement;
       expect(card).not.toBeNull();
-      const swatch = card.querySelector(".preset-swatch");
-      expect(swatch?.getAttribute("data-preset")).toBe(preset.id);
-      // Layered shading, reflections and highlights — not a single flat fill.
-      expect(
-        swatch?.querySelectorAll("linearGradient, radialGradient").length,
-      ).toBeGreaterThanOrEqual(3);
+      const swatch = card.querySelector(".preset-swatch") as HTMLImageElement;
+      expect(swatch).not.toBeNull();
+      expect(swatch.tagName).toBe("IMG");
+      expect(swatch.getAttribute("data-preset")).toBe(preset.id);
+      expect(swatch.getAttribute("src")).toBe(`/presets/${preset.id}.webp`);
+      expect(swatch.getAttribute("alt")).toBe("");
       const art = card.querySelector(".preset-card-art") as HTMLElement;
       const text = card.querySelector(".preset-card-text") as HTMLElement;
       expect(within(text).getByText(preset.label)).toBeTruthy();

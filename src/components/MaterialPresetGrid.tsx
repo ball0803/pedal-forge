@@ -1,17 +1,16 @@
 import { useId, useState } from "react";
 import clsx from "clsx";
 import { MATERIAL_PRESETS } from "@/lib/materials";
-import { materialRender } from "@/lib/materialRender";
-import { MaterialSwatch } from "./MaterialSwatch";
 import { Button } from "./ui";
 
 /** Presets shown before the grid collapses behind a Show more button. */
 const COLLAPSED_COUNT = 6;
 
 /**
- * Colour preset picker: a grid of rendered material swatches, each labelled
- * with the preset name underneath. The preview ball uses the preset's base
- * colour, metallic and roughness so metals, paints and plastics look distinct.
+ * Colour preset picker: a grid of photoreal rendered material swatches, each
+ * labelled with the preset name underneath. The Cycles renders in
+ * `public/presets/<id>.webp` are baked from the preset's base colour,
+ * metallic and roughness so metals, paints and plastics look distinct.
  */
 export function MaterialPresetGrid({
   label,
@@ -55,10 +54,15 @@ export function MaterialPresetGrid({
                 aria-label={preset.label}
               />
               <span className="preset-card-art" aria-hidden="true">
-                <MaterialSwatch
-                  render={materialRender(preset.color, preset.metallic, preset.roughness)}
-                  className="preset-swatch"
-                  dataPreset={preset.id}
+                <img
+                  className="preset-swatch preset-card-image"
+                  src={`/presets/${preset.id}.webp`}
+                  data-preset={preset.id}
+                  alt=""
+                  width={640}
+                  height={480}
+                  draggable={false}
+                  decoding="async"
                 />
               </span>
               <span className="preset-card-text">

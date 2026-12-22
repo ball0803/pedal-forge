@@ -140,6 +140,22 @@ export const MATERIAL_OPTIONS: readonly { value: EnclosureMaterial; label: strin
     label: MATERIAL_LABELS[material],
   }));
 
+export const MATERIAL_LABEL = "Material";
+export const MATERIAL_HINT = "Enclosure surface finish.";
+
+export const ENCLOSURE_PRESET_LABEL = "Preset";
+export const ENCLOSURE_PRESET_HINT = "Enclosure size preset, drawn at true relative scale.";
+
+/** Short card copy shown under each rendered enclosure material swatch. */
+export const MATERIAL_CARD_TEXT: Record<EnclosureMaterial, { name: string; detail: string }> = {
+  Powder: { name: "Powder coat", detail: "painted" },
+  Brushed: { name: "Brushed", detail: "aluminium" },
+  DarkSteel: { name: "Dark steel", detail: "raw milled" },
+  Cream: { name: "Cream", detail: "ivory" },
+  Gloss: { name: "Gloss", detail: "enamel" },
+  Rubber: { name: "Rubber", detail: "tolex" },
+};
+
 /** Only these enclosure materials carry a paintable colour in the core. */
 export const MATERIAL_USES_COLOR: Record<EnclosureMaterial, boolean> = {
   Powder: true,

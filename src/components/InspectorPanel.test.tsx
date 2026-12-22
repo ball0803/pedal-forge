@@ -659,3 +659,64 @@ describe("InspectorPanel hardware finish grid", () => {
     expect(screen.getByRole("radiogroup", { name: "Hardware finish" })).toBeTruthy();
   });
 });
+
+describe("InspectorPanel enclosure grids", () => {
+  const dispatch = vi.fn<AppState["dispatch"]>();
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValue(undefined);
+    useAppStore.setState({
+      ...createInitialData(),
+      project: makeProject(),
+      selection: { kind: "enclosure" },
+      dispatch,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("shows the enclosure preset blueprint grid instead of a dropdown and dispatches the picked preset", () => {
+    const project = makeProject();
+    project.enclosure.preset = "1590B · 60.5 × 112 × 31";
+    useAppStore.setState({
+      project,
+      presets: [
+        { name: "1590B · 60.5 × 112 × 31", w: 60.5, d: 112, h: 31, corner: 4.2 },
+        { name: "1590BB · 94 × 119 × 34", w: 94, d: 119, h: 34, corner: 4.4 },
+      ],
+    });
+    render(<InspectorPanel />);
+    expect(screen.queryByRole("combobox", { name: "Preset" })).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "Preset" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(2);
+    const current = within(group).getByRole("radio", {
+      name: "1590B · 60.5 × 112 × 31",
+    }) as HTMLInputElement;
+    expect(current.checked).toBe(true);
+
+    fireEvent.click(within(group).getByRole("radio", { name: "1590BB · 94 × 119 × 34" }));
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "applyPreset",
+      preset: "1590BB · 94 × 119 × 34",
+    });
+  });
+
+  it("shows the material swatch grid instead of a dropdown and dispatches the picked material", () => {
+    render(<InspectorPanel />);
+    expect(screen.queryByRole("combobox", { name: "Material" })).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "Material" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(6);
+    const powder = within(group).getByRole("radio", {
+      name: "Powder coat (painted)",
+    }) as HTMLInputElement;
+    expect(powder.checked).toBe(true);
+
+    fireEvent.click(within(group).getByRole("radio", { name: "Brushed aluminium" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "setEnclosure", patch: { material: "Brushed" } },
+      undefined,
+    );
+  });
+});
