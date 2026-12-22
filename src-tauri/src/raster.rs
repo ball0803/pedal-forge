@@ -1537,13 +1537,12 @@ fn build_footswitch(scene: &mut Scene, p: &Part, top: f32) {
     scene.cyl([x, y(3.8), z], 1, 9.2 * s, 4.4 * s, 64, hw, true);
     torus_y(scene, [x, y(7.95), z], 8.55 * s, 0.5 * s, 64, 10, hw);
     let dip = if p.on { -components::FOOTSWITCH_PRESS_TRAVEL * s } else { 0.0 };
-    let shrink = if p.on { components::FOOTSWITCH_PRESS_SCALE } else { 1.0 };
     // cap body is hardware finish; only the circular top insert takes the cap colour
-    scene.cyl([x, y(7.8) + dip, z], 1, 7.25 * s * shrink, 3.8 * s, 64, hw, true);
-    scene.sphere([x, y(11.55) + dip, z], 7.25 * s * shrink, 0.05, 48, 8, hw);
+    scene.cyl([x, y(7.8) + dip, z], 1, 7.25 * s, 3.8 * s, 64, hw, true);
+    scene.sphere([x, y(11.55) + dip, z], 7.25 * s, 0.05, 48, 8, hw);
     let tip_mat = if p.cap_top_color { cap_mat } else { hw };
-    scene.cyl([x, y(11.6) + dip, z], 1, 5.1 * s * shrink, 0.38 * s, 48, tip_mat, true);
-    scene.sphere([x, y(11.98) + dip, z], 5.1 * s * shrink, 0.045, 32, 6, tip_mat);
+    scene.cyl([x, y(11.6) + dip, z], 1, 5.1 * s, 0.38 * s, 48, tip_mat, true);
+    scene.sphere([x, y(11.98) + dip, z], 5.1 * s, 0.045, 32, 6, tip_mat);
 }
 
 fn build_led(scene: &mut Scene, p: &Part, top: f32) {
@@ -1727,18 +1726,11 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
         };
         let raw = components::load_mesh(m.file);
         let pressed = m.press && p.on;
-        let shrink = if pressed { components::FOOTSWITCH_PRESS_SCALE } else { 1.0 };
         let z_off = (m.z_offset + if pressed { -components::FOOTSWITCH_PRESS_TRAVEL } else { 0.0 }) * s;
         let place = |v: [f32; 3], is_normal: bool| -> [f32; 3] {
             // scaled canonical local: x right, y up-screen, z up (from the panel plane,
             // or from the tilt pivot for meshes flagged `tilt`)
             let (mut x, mut y, mut z) = (v[0] * s, v[1] * s, v[2] * s);
-            if pressed {
-                // radial shrink only; the cap keeps its height as it presses in
-                let k = if is_normal { 1.0 / shrink } else { shrink };
-                x *= k;
-                y *= k;
-            }
             if m.slides && !is_normal {
                 y += slide_offset * s;
             }

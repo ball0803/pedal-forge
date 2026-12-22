@@ -125,9 +125,7 @@ pub fn slider_spec(component_id: &str) -> Option<SliderSpec> {
 pub const MTS_TILT_PIVOT: [f32; 3] = [0.0, 0.0, 3.5];
 
 /// Footswitch cap travel when pressed (mm, unscaled).
-pub const FOOTSWITCH_PRESS_TRAVEL: f32 = 2.0;
-/// Footswitch cap radial shrink factor when pressed.
-pub const FOOTSWITCH_PRESS_SCALE: f32 = 0.94;
+pub const FOOTSWITCH_PRESS_TRAVEL: f32 = 3.0;
 
 pub struct ComponentDef {
     pub id: &'static str,

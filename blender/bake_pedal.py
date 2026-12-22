@@ -704,11 +704,9 @@ def build_footswitch(p, top):
     objs.append(cyl("fs_collar", 9.2 * s, 4.4 * s, 0, 0, 6.0 * s, hw, parent=root, verts=96, bevel=0.7 * s))
     objs.append(torus("fs_lip", 8.55 * s, 0.5 * s, 0, 0, 7.95 * s, hw, parent=root, major_seg=96))
     cap_root = empty("fs_cap_root", 0, 0, 0, parent=root)
-    press_travel = p.get("press_travel", 2.0) * s
-    press_scale = p.get("press_scale", 0.94)
+    press_travel = p.get("press_travel", 3.0) * s
     if p.get("on", False):
         cap_root.location = (0, 0, -press_travel)
-        cap_root.scale = (press_scale, press_scale, 1.0)
     # the cap body is hardware finish; only the circular top insert takes the cap colour
     objs.append(cyl("fs_cap", 7.25 * s, 3.8 * s, 0, 0, 9.7 * s, hw, parent=cap_root, verts=96, bevel=1.05 * s))
     tip_mat = cap_mat if p.get("cap_top_color", True) else hw
@@ -718,7 +716,6 @@ def build_footswitch(p, top):
         "objs": objs,
         "cap": cap_root,
         "press_travel": press_travel,
-        "press_scale": press_scale,
     }
 
 
@@ -1259,11 +1256,9 @@ def build_component(p, top, comps_dir):
             "glow": glow,
         }
     if kind == "footswitch":
-        press_travel = p.get("press_travel", 2.0) * s
-        press_scale = p.get("press_scale", 0.94)
+        press_travel = p.get("press_travel", 3.0) * s
         if cap_root is not None and p.get("on", False):
             cap_root.location = (0, 0, -press_travel)
-            cap_root.scale = (press_scale, press_scale, 1.0)
         ring_on = role_mat("Accent", on=True)
         ring_off = role_mat("Accent", on=False)
         for ob in ring_objs:
@@ -1273,7 +1268,6 @@ def build_component(p, top, comps_dir):
             "objs": objs,
             "cap": cap_root,
             "press_travel": press_travel,
-            "press_scale": press_scale,
             "ring_objs": ring_objs,
             "ring_on_mat": ring_on,
             "ring_off_mat": ring_off,
@@ -2205,11 +2199,9 @@ def main():
             data = parts_meta[idx]["data"]
             cap = data["cap"]
             ring_objs = data.get("ring_objs", [])
-            travel = data.get("press_travel", 2.0)
-            press_scale = data.get("press_scale", 0.94)
+            travel = data.get("press_travel", 3.0)
             for on, suffix in ((False, "off"), (True, "on")):
                 cap.location = (0, 0, -travel if on else 0.0)
-                cap.scale = (press_scale, press_scale, 1.0) if on else (1.0, 1.0, 1.0)
                 if ring_objs:
                     mat = data["ring_on_mat"] if on else data["ring_off_mat"]
                     for ob in ring_objs:
@@ -2217,7 +2209,6 @@ def main():
                         ob.data.materials.append(mat)
                 render_to(scene, os.path.join(out, "sprites", "%s-%s.png" % (part_id, suffix)))
             cap.location = (0, 0, 0)
-            cap.scale = (1.0, 1.0, 1.0)
             for ob in ring_objs:
                 ob.data.materials.clear()
                 ob.data.materials.append(data["ring_off_mat"])

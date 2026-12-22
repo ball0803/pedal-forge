@@ -151,11 +151,14 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
 - **Mini toggle** (Taiway/NKK class): circular washer, round nut, short
   cylindrical collar and a slim ball-tip lever tilting ±19.5° (Asato style),
   matching the built-in blueprint; Henson style adds a slim brass trim ring.
-  No floating dress ring or bushing wrap around the lever.
+  The built-in toggle uses the hardware finish for the whole switch (base and
+  lever). The MTS-102-A2 CAD bushing bore is plugged below the rim in dark
+  metal so the faceplate colour never shows through around the lever. No
+  floating dress ring or bushing wrap around the lever.
 - **3PDT footswitch**: trim ring (Ø27.8 mm), hex nut, collar, lip and a metal
-  Ø14.5 mm cap with 2 mm press travel; the cap also shrinks slightly (94%) as
-  it presses in. Only the circular insert on top of the cap takes the cap
-  colour. **Colour cap top** can be switched off in the inspector for a pure
+  Ø14.5 mm cap with 3 mm press travel; the cap drops straight down without
+  shrinking. Only the circular insert on top of the cap takes the cap colour.
+  **Colour cap top** can be switched off in the inspector for a pure
   hardware-finish cap. Footswitch scale is adjustable (50–200%).
 - **Knob indicators**: component knobs (and all knobs for scale marks) have an
   **Indicator** selector — None, **Henson** dot, **Asato** bar or **Forge**
@@ -205,10 +208,10 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   - `nkk-mrk112-a` — NKK MRK knob (Ø19 × 13 mm knurled knob only, no rotary switch body) — Knob; the knob rotates with the part value.
   - `rotary-switch-knob` — Rotary switch wing knob (Ø27 × 23.5 mm base, pointer wing and top set-screw boss) — Knob; the knob rotates with the part value.
   - `mts-102-a2` — MTS-102-A2 mini toggle switch (bushing, hex nut, washer, lever) — Toggle; the lever (straightened from the CAD pose) tilts ±19.5° for off/on while the hex nut and bushing stay fixed.
-  - `3pdt-led-footswitch` — 3PDT LED footswitch (body, threaded bushing, LED ring, fixed inner guide ring, metal plunger cap with an optional coloured top insert) — Footswitch; only the cap and plunger stab move down while the inner guide ring and LED ring stay fixed.
-  - `3pdt-footswitch` — 3PDT footswitch (conical collar, threaded bushing, plunger shaft and knurled metal cap with an optional coloured top insert) — Footswitch; the cap presses 2 mm and shrinks slightly.
-  - `3pdt-nut-footswitch` — 3PDT footswitch with a hex mounting nut and smooth plunger cap with an optional coloured top insert — Footswitch; the cap presses 2 mm and shrinks slightly.
-  - `momentary-footswitch` — Momentary footswitch cover assembly from the supplied pedal model (lower shell, inner cover plate and top cover pressing 2 mm) — Footswitch; Ø77 × 98 × 20.8 mm, selectable as **Momentary footswitch cover**.
+  - `3pdt-led-footswitch` — 3PDT LED footswitch (body, threaded bushing, LED ring, fixed inner guide ring, metal plunger cap with an optional coloured top insert) — Footswitch; only the cap and plunger stab press 3 mm straight down while the inner guide ring and LED ring stay fixed.
+  - `3pdt-footswitch` — 3PDT footswitch (conical collar, threaded bushing, plunger shaft and knurled metal cap with an optional coloured top insert) — Footswitch; the cap presses 3 mm straight down.
+  - `3pdt-nut-footswitch` — 3PDT footswitch with a hex mounting nut and smooth plunger cap with an optional coloured top insert — Footswitch; the cap presses 3 mm straight down.
+  - `momentary-footswitch` — Momentary footswitch cover assembly from the supplied pedal model (lower shell, inner cover plate and top cover pressing 3 mm) — Footswitch; Ø77 × 98 × 20.8 mm, selectable as **Momentary footswitch cover**.
   - `led-bezel-round-5mm` / `led-bezel-round-3mm` — round chamfered LED housings for 5 mm / 3 mm LEDs with an LED lens inside — LED; the metal bezel takes the hardware finish, the lens lights in the LED colour.
   - `led-bezel-domed-5mm` — taller domed 5 mm LED bezel — LED.
   - `led-bezel-square-5mm` / `led-bezel-square-3mm` — square rounded-corner LED housings (the square DSP-style bezel) for 5 mm / 3 mm LEDs — LED.

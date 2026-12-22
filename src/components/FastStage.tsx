@@ -107,7 +107,6 @@ const VIEWPORT_MARGIN = 48;
 const MIN_FRAME_WIDTH = 160;
 /** Pointer travel below this many pixels counts as a click, not a box drag. */
 const MARQUEE_CLICK_THRESHOLD_PX = 4;
-const FOOTSWITCH_PRESS_SCALE = 0.94;
 const FACE_CX = LOGICAL_WIDTH / 2;
 const FACE_CY = LOGICAL_HEIGHT / 2;
 const RADIAL_GRADIENT_RADIUS = (LOGICAL_WIDTH / Math.SQRT2).toFixed(2);
@@ -2187,9 +2186,8 @@ export function FastStage() {
           const ringR = 10.65 * s * ppm;
           const bodyR = 8.0 * s * ppm;
           const nutR = 7.0 * s * ppm;
-          const press = part.on ? FOOTSWITCH_PRESS_SCALE : 1;
-          const capR = 5.59 * s * press * ppm;
-          const tipR = 4.85 * s * press * ppm;
+          const capR = 5.59 * s * ppm;
+          const tipR = 4.85 * s * ppm;
           const tipFill = part.cap_top_color ? color : finish;
           const nutPoints = Array.from({ length: 6 }, (_, index) => {
             const angle = (Math.PI / 3) * index;
@@ -2259,9 +2257,8 @@ export function FastStage() {
           );
         }
         const s = partScale(part);
-        const press = part.on ? FOOTSWITCH_PRESS_SCALE : 1;
         const outerR = 14 * s * ppm;
-        const innerR = 9.5 * s * press * ppm;
+        const innerR = 9.5 * s * ppm;
         const capFill = part.cap_top_color ? color : finish;
         return (
           <g
