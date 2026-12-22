@@ -14,7 +14,10 @@ import { LOGICAL_WIDTH, type Project } from "./types";
  *    right (or top / bottom) neighbours, or to a gap already used by two
  *    neighbouring parts,
  *  - angle: the direction from another part's centre snaps to 45° diagonal
- *    rays (orthogonal directions are already covered by alignment).
+ *    rays (orthogonal directions are already covered by alignment),
+ *  - intersections: two guides from different references (alignment lines,
+ *    angle rays, or one of each) crossing near the drag snap the centre to
+ *    their shared point.
  *
  * The closest snap wins; x and z alignment can combine, while an angle snap
  * is exclusive because it moves both axes at once.
@@ -107,6 +110,35 @@ interface Rect {
   min: number;
   max: number;
   center: number;
+}
+
+/** An alignment constraint: the moving part's centre is held at `center`. */
+interface AlignmentLine {
+  axis: Axis;
+  center: number;
+  /** Reference part that owns the anchor line; null for the enclosure centre. */
+  refId: number | null;
+  guides: AxisGuide[];
+}
+
+/** One angular reference ray, already known to pass within capture range. */
+interface AngleRay {
+  refId: number;
+  originX: number;
+  originZ: number;
+  angle: number;
+  dirX: number;
+  dirZ: number;
+  /** Distance along the ray to the projection of the raw centre. */
+  along: number;
+  perpDistance: number;
+}
+
+interface PointCandidate {
+  x: number;
+  z: number;
+  distance: number;
+  guides: SnapGuide[];
 }
 
 function anchorsOf(bounds: PartBounds, axis: Axis): [number, number, number] {
@@ -207,6 +239,7 @@ export function snapPartMove(
   const refs = refEntries.map((entry) => entry.bounds);
 
   const axisResult: Record<Axis, AxisCandidate | null> = { x: null, z: null };
+  const alignmentLines: Record<Axis, AlignmentLine[]> = { x: [], z: [] };
 
   for (const axis of ["x", "z"] as const) {
     if ((axis === "x" && isJack) || axis === lockAxis) {
@@ -226,7 +259,8 @@ export function snapPartMove(
     };
 
     /* ---- 1. Alignment: centre / edge anchors against other parts ---- */
-    for (const ref of refs) {
+    for (const entry of refEntries) {
+      const ref = entry.bounds;
       const refAnchors = anchorsOf(ref, axis);
       for (let mi = 0; mi < 3; mi += 1) {
         for (let ri = 0; ri < 3; ri += 1) {
@@ -256,6 +290,12 @@ export function snapPartMove(
                   from: Math.min(moving.minX, ref.minX),
                   to: Math.max(moving.maxX, ref.maxX),
                 };
+          alignmentLines[axis].push({
+            axis,
+            center,
+            refId: entry.part.id,
+            guides: [guide],
+          });
           consider({
             center,
             delta,
@@ -278,6 +318,12 @@ export function snapPartMove(
           axis === "x"
             ? { kind: "align", axis, at: 0, from: moving.minZ, to: moving.maxZ }
             : { kind: "align", axis, at: 0, from: moving.minX, to: moving.maxX };
+        alignmentLines[axis].push({
+          axis,
+          center,
+          refId: null,
+          guides: [guide],
+        });
         consider({ center, delta: centerDelta, guides: [guide], bias: 0.004 });
       }
     }
@@ -477,8 +523,11 @@ export function snapPartMove(
     distance: number;
     guide: AngleGuide;
   } | null = null;
+  const angleRays: AngleRay[] = [];
 
   if (angleStep > 0 && !isJack && lockAxis === null) {
+    const firstRay = Math.floor(-180 / angleStep) + 1;
+    const lastRay = Math.floor(180 / angleStep);
     for (const entry of refEntries) {
       if (entry.part.kind === "Jack") {
         continue;
@@ -490,40 +539,140 @@ export function snapPartMove(
       if (distance < MIN_ANGLE_REFERENCE_MM) {
         continue;
       }
-      const angleDeg = (Math.atan2(dz, dx) * 180) / Math.PI;
-      const nearest = Math.round(angleDeg / angleStep) * angleStep;
-      const mod90 = ((nearest % 90) + 90) % 90;
-      // 0 / 90 / 180 / 270 are already handled by axis alignment.
-      if (mod90 <= EPS || 90 - mod90 <= EPS) {
-        // (45° rays keep mod90 == 45 and pass.)
-        continue;
-      }
-      const diffRad = ((angleDeg - nearest) * Math.PI) / 180;
-      const along = distance * Math.cos(diffRad);
-      const perpDistance = Math.abs(distance * Math.sin(diffRad));
-      if (along <= EPS || perpDistance > threshold + EPS) {
-        continue;
-      }
-      const radians = (nearest * Math.PI) / 180;
-      const candX = ref.cx + Math.cos(radians) * along;
-      const candZ = ref.cz + Math.sin(radians) * along;
-      if (!isAllowed(clampPosition, candX, candZ)) {
-        continue;
-      }
-      if (!angleSnap || perpDistance < angleSnap.distance - EPS) {
-        angleSnap = {
-          x: candX,
-          z: candZ,
-          distance: perpDistance,
-          guide: {
-            kind: "angle",
-            originX: ref.cx,
-            originZ: ref.cz,
+      for (let k = firstRay; k <= lastRay; k += 1) {
+        const rawAngle = k * angleStep;
+        const mod90 = ((rawAngle % 90) + 90) % 90;
+        // 0 / 90 / 180 / 270 are already handled by axis alignment.
+        if (mod90 <= EPS || 90 - mod90 <= EPS) {
+          // (45° rays keep mod90 == 45 and pass.)
+          continue;
+        }
+        const radians = (rawAngle * Math.PI) / 180;
+        const dirX = Math.cos(radians);
+        const dirZ = Math.sin(radians);
+        const along = dx * dirX + dz * dirZ;
+        if (along <= EPS) {
+          continue;
+        }
+        const perpDistance = Math.abs(dx * dirZ - dz * dirX);
+        if (perpDistance > threshold + EPS) {
+          continue;
+        }
+        const angle = rawAngle === -180 ? 180 : rawAngle;
+        angleRays.push({
+          refId: entry.part.id,
+          originX: ref.cx,
+          originZ: ref.cz,
+          angle,
+          dirX,
+          dirZ,
+          along,
+          perpDistance,
+        });
+        const candX = ref.cx + dirX * along;
+        const candZ = ref.cz + dirZ * along;
+        if (!isAllowed(clampPosition, candX, candZ)) {
+          continue;
+        }
+        if (!angleSnap || perpDistance < angleSnap.distance - EPS) {
+          angleSnap = {
             x: candX,
             z: candZ,
-            angle: nearest === -180 ? 180 : nearest,
-          },
-        };
+            distance: perpDistance,
+            guide: {
+              kind: "angle",
+              originX: ref.cx,
+              originZ: ref.cz,
+              x: candX,
+              z: candZ,
+              angle,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  /* ---- 5. Guide intersections: snap where two guides from different
+     references cross ---- */
+  const intersectionSnap: { best: PointCandidate | null } = { best: null };
+  const considerIntersection = (
+    x: number,
+    z: number,
+    guides: SnapGuide[],
+  ): void => {
+    const distance = Math.hypot(x - moving.cx, z - moving.cz);
+    if (distance > threshold + EPS || !isAllowed(clampPosition, x, z)) {
+      return;
+    }
+    if (
+      !intersectionSnap.best ||
+      distance < intersectionSnap.best.distance - EPS
+    ) {
+      intersectionSnap.best = { x, z, distance, guides };
+    }
+  };
+  const angleGuideTo = (ray: AngleRay, x: number, z: number): AngleGuide => ({
+    kind: "angle",
+    originX: ray.originX,
+    originZ: ray.originZ,
+    x,
+    z,
+    angle: ray.angle,
+  });
+
+  if (angleRays.length >= 2) {
+    for (let i = 0; i < angleRays.length; i += 1) {
+      for (let j = i + 1; j < angleRays.length; j += 1) {
+        const a = angleRays[i];
+        const b = angleRays[j];
+        if (a.refId === b.refId) {
+          continue;
+        }
+        const denom = a.dirX * b.dirZ - a.dirZ * b.dirX;
+        if (Math.abs(denom) <= EPS) {
+          continue;
+        }
+        const ox = b.originX - a.originX;
+        const oz = b.originZ - a.originZ;
+        const t = (ox * b.dirZ - oz * b.dirX) / denom;
+        const s = (ox * a.dirZ - oz * a.dirX) / denom;
+        if (t <= EPS || s <= EPS) {
+          continue;
+        }
+        const x = a.originX + t * a.dirX;
+        const z = a.originZ + t * a.dirZ;
+        considerIntersection(x, z, [
+          angleGuideTo(a, x, z),
+          angleGuideTo(b, x, z),
+        ]);
+      }
+    }
+  }
+
+  if (angleRays.length > 0) {
+    for (const axis of ["x", "z"] as const) {
+      for (const line of alignmentLines[axis]) {
+        for (const ray of angleRays) {
+          if (line.refId !== null && line.refId === ray.refId) {
+            continue;
+          }
+          const dir = axis === "x" ? ray.dirX : ray.dirZ;
+          if (Math.abs(dir) <= EPS) {
+            continue;
+          }
+          const origin = axis === "x" ? ray.originX : ray.originZ;
+          const t = (line.center - origin) / dir;
+          if (t <= EPS) {
+            continue;
+          }
+          const x = ray.originX + t * ray.dirX;
+          const z = ray.originZ + t * ray.dirZ;
+          considerIntersection(x, z, [
+            ...line.guides,
+            angleGuideTo(ray, x, z),
+          ]);
+        }
       }
     }
   }
@@ -534,8 +683,25 @@ export function snapPartMove(
     axisX ? axisX.delta : 0,
     axisZ ? axisZ.delta : 0,
   );
+  const axisIntersection = axisX !== null && axisZ !== null;
 
   if (
+    intersectionSnap.best &&
+    (!axisIntersection ||
+      intersectionSnap.best.distance < axisDistance - EPS)
+  ) {
+    return {
+      x: intersectionSnap.best.x,
+      z: intersectionSnap.best.z,
+      guides: intersectionSnap.best.guides,
+      snappedX: true,
+      snappedZ: true,
+      angleSnapped: true,
+    };
+  }
+
+  if (
+    !axisIntersection &&
     angleSnap &&
     (axisDistance <= EPS || angleSnap.distance < axisDistance - EPS)
   ) {

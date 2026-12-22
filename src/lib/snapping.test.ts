@@ -137,6 +137,26 @@ describe("snapPartMove — alignment", () => {
     expect(guideKinds(result.guides).sort()).toEqual(["align-x", "align-z"]);
   });
 
+  it("aligns with two different parts at once at their guide intersection", () => {
+    const project = makeProject([
+      makePart(1, { x: -15, z: 0 }),
+      makePart(2, { x: 0, z: 20 }),
+      makePart(3),
+    ]);
+    const result = snapPartMove(
+      project,
+      3,
+      { x: -14.2, z: 19.4 },
+      opts({ angleStepDeg: 0 }),
+    );
+
+    expect(result.x).toBeCloseTo(-15, 6);
+    expect(result.z).toBeCloseTo(20, 6);
+    expect(result.snappedX).toBe(true);
+    expect(result.snappedZ).toBe(true);
+    expect(guideKinds(result.guides).sort()).toEqual(["align-x", "align-z"]);
+  });
+
   it("extends a guide across every part sitting on the same line", () => {
     const project = makeProject([
       makePart(1, { x: 0, z: -20 }),
@@ -360,6 +380,42 @@ describe("snapPartMove — angle", () => {
     );
     expect(result.angleSnapped).toBe(true);
     expect(result.guides[0]).toMatchObject({ kind: "angle", angle: 30 });
+  });
+
+  it("snaps to the crossing point of rays from two different parts", () => {
+    const project = makeProject([
+      makePart(1, { x: -20, z: 0 }),
+      makePart(2, { x: 20, z: 0 }),
+      makePart(3),
+    ]);
+    const result = snapPartMove(
+      project,
+      3,
+      { x: 0.3, z: 19.7 },
+      opts({ angleStepDeg: 45 }),
+    );
+
+    expect(result.x).toBeCloseTo(0, 6);
+    expect(result.z).toBeCloseTo(20, 6);
+    expect(result.angleSnapped).toBe(true);
+    expect(result.snappedX).toBe(true);
+    expect(result.snappedZ).toBe(true);
+    const angles = result.guides.filter((guide) => guide.kind === "angle");
+    expect(angles).toHaveLength(2);
+  });
+
+  it("snaps to the crossing of an alignment guide and an angle ray", () => {
+    const project = makeProject([
+      makePart(1, { x: -20, z: 20 }),
+      makePart(2, { x: 0, z: 0 }),
+      makePart(3),
+    ]);
+    const result = snapPartMove(project, 3, { x: 19.7, z: 20.2 }, opts());
+
+    expect(result.x).toBeCloseTo(20, 6);
+    expect(result.z).toBeCloseTo(20, 6);
+    expect(result.angleSnapped).toBe(true);
+    expect(guideKinds(result.guides).sort()).toEqual(["align-z", "angle"]);
   });
 
   it("leaves orthogonal rays to alignment (no duplicate angle guide)", () => {
