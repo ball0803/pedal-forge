@@ -7,6 +7,8 @@ vi.mock("@/lib/ipc", () => ({
   ipc: {
     artworkSrc: vi.fn().mockResolvedValue("data:image/png;base64,"),
     importArtwork: vi.fn(),
+    importFont: vi.fn(),
+    fontSrc: vi.fn().mockResolvedValue(""),
     applyAction: vi.fn(),
   },
 }));
@@ -478,6 +480,177 @@ describe("InspectorPanel gradient controls", () => {
     expect(within(dialog).queryByRole("button", { name: "Solid" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Linear" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Radial" })).toBeNull();
+  });
+});
+
+describe("InspectorPanel label typography", () => {
+  const dispatch = vi.fn<AppState["dispatch"]>();
+
+  const makeLabelProject = (overrides: Partial<Project["labels"][number]> = {}): Project => {
+    const project = makeProject();
+    project.labels = [
+      {
+        id: 2,
+        text: "GAIN",
+        x: 0,
+        z: -20,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+        ...overrides,
+      },
+    ];
+    return project;
+  };
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValue(undefined);
+    mocked.importFont.mockReset();
+    mocked.fontSrc.mockReset().mockResolvedValue("");
+    useAppStore.setState({
+      ...createInitialData(),
+      project: makeLabelProject(),
+      selection: { kind: "label", id: 2 },
+      dispatch,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("shows label typography controls and expands the inline font dropdown", () => {
+    render(<InspectorPanel />);
+    expect(screen.queryByRole("listbox", { name: "Fonts" })).toBeNull();
+    fireEvent.click(screen.getByLabelText("Font"));
+    const list = screen.getByRole("listbox", { name: "Fonts" });
+    const options = within(list).getAllByRole("option");
+    expect(options.map((option) => option.getAttribute("aria-label"))).toEqual([
+      "Barlow Condensed SemiBold",
+      "Anton",
+      "Montserrat",
+      "Fredoka",
+      "Playfair Display",
+      "EB Garamond",
+      "Alfa Slab One",
+      "Rye",
+      "Space Mono",
+      "Kaushan Script",
+      "Righteous",
+      "Orbitron",
+      "Stardos Stencil",
+    ]);
+    expect(within(list).getByText(/SemiBold · 600 · Industrial condensed sans/)).toBeTruthy();
+    expect(within(list).getAllByText(/^AaBbCcDd/)).toHaveLength(13);
+    fireEvent.click(options[2]);
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { font: 2 } },
+      undefined,
+    );
+    expect(screen.queryByRole("listbox", { name: "Fonts" })).toBeNull();
+
+    expect(screen.getByLabelText("Weight")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Bold" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Italic" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Underline" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Strikethrough" })).toBeTruthy();
+    expect(screen.getByText("Alignment")).toBeTruthy();
+    expect(screen.getByLabelText("Case")).toBeTruthy();
+    expect(screen.getByLabelText("Letter spacing")).toBeTruthy();
+    expect(screen.getByLabelText("Line height")).toBeTruthy();
+    const text = screen.getByLabelText("Label text") as HTMLElement;
+    expect(text.tagName).toBe("TEXTAREA");
+  });
+
+  it("searches the inline font list by name and metadata", () => {
+    render(<InspectorPanel />);
+    fireEvent.click(screen.getByLabelText("Font"));
+    const search = screen.getByLabelText("Search fonts");
+    fireEvent.change(search, { target: { value: "serif" } });
+    const list = screen.getByRole("listbox", { name: "Fonts" });
+    expect(within(list).getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual([
+      "Playfair Display",
+      "EB Garamond",
+    ]);
+  });
+
+  it("dispatches typography patches from weight and style controls", () => {
+    render(<InspectorPanel />);
+    fireEvent.change(screen.getByLabelText("Weight"), { target: { value: "700" } });
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { font_weight: 700 } },
+      undefined,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Italic" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { italic: true } },
+      undefined,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Underline" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { underline: true } },
+      undefined,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Strikethrough" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { strikethrough: true } },
+      undefined,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Bold" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { font_weight: 700 } },
+      undefined,
+    );
+  });
+
+  it("dispatches alignment and case patches", () => {
+    render(<InspectorPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Left" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { text_align: "Left" } },
+      undefined,
+    );
+
+    fireEvent.change(screen.getByLabelText("Case"), { target: { value: "Uppercase" } });
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updateLabel", id: 2, patch: { text_transform: "Uppercase" } },
+      undefined,
+    );
+  });
+
+  it("uploads a custom font and assigns it to the label", async () => {
+    mocked.importFont.mockResolvedValue({ file: "myfont.ttf", name: "My Font" });
+    render(<InspectorPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Upload font…" }));
+    await waitFor(() => {
+      expect(mocked.importFont).toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledWith(
+        { type: "setLabelFont", id: 2, file: "myfont.ttf", name: "My Font" },
+        undefined,
+      );
+    });
+  });
+
+  it("removes a custom font from the label", () => {
+    useAppStore.setState({
+      project: makeLabelProject({ font_file: "custom.ttf", font_name: "Custom Font" }),
+    });
+    render(<InspectorPanel />);
+    expect(screen.getAllByText("Custom Font").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Replace font…" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove custom font" }));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "setLabelFont", id: 2, file: null, name: null },
+      undefined,
+    );
   });
 });
 

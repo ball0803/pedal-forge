@@ -1233,8 +1233,8 @@
 
 .stage-label {
   position: absolute;
-  line-height: 1;
-  white-space: nowrap;
+  line-height: 1.2;
+  white-space: pre;
   pointer-events: none;
   transform-origin: center;
   user-select: none;
@@ -1635,6 +1635,320 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+/* Label typography --------------------------------------------------------- */
+
+.typo-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.typo-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.typo-row > .field {
+  min-width: 0;
+}
+
+.typo-upload-btn {
+  justify-content: center;
+  width: 100%;
+  color: var(--text-secondary);
+}
+
+.typo-custom-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.typo-custom-actions {
+  display: flex;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.typo-toggles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.typo-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-height);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast),
+    border-color var(--motion-fast),
+    color var(--motion-fast),
+    box-shadow var(--motion-fast);
+}
+
+.typo-toggle:hover:not(.is-active) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.typo-toggle.is-active {
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--selected-border);
+}
+
+.typo-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.typo-toggle--bold {
+  font-weight: 800;
+}
+
+.typo-toggle--italic {
+  font-style: italic;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.typo-toggle--underline {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.typo-toggle--strike {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+/* Inline font dropdown ----------------------------------------------------- */
+
+.font-list-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.font-list-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  height: var(--control-height);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast),
+    box-shadow var(--motion-fast),
+    background var(--motion-fast);
+}
+
+.font-list-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.font-list-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: var(--focus-ring);
+}
+
+.font-list-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.font-list-trigger-sample {
+  flex: none;
+  width: 22px;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-secondary);
+}
+
+.font-list-trigger-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-list-trigger-chevron {
+  flex: none;
+  color: var(--text-muted);
+  transition: transform var(--motion-fast);
+}
+
+.font-list-trigger-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.font-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.font-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--panel-header);
+}
+
+.font-list-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.font-list-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.font-list-search {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.font-list-search-input {
+  height: 26px;
+  font-size: var(--text-sm);
+}
+
+.font-list-items {
+  display: flex;
+  flex-direction: column;
+  max-height: 268px;
+  overflow-y: auto;
+}
+
+.font-list-option {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 10px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border-hairline);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--motion-fast);
+}
+
+.font-list-option:last-child {
+  border-bottom: 0;
+}
+
+.font-list-option:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.font-list-option:focus-visible {
+  outline: none;
+  box-shadow: inset var(--focus-ring);
+}
+
+.font-list-option.is-selected {
+  background: var(--selected-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.font-list-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.font-list-option-sample {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.font-list-option-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.font-list-option-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.font-list-option-sub {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-list-option-check {
+  flex: none;
+  margin-left: auto;
+  color: var(--accent);
+}
+
+.font-list-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 
 /* Hardware model picker ---------------------------------------------------- */

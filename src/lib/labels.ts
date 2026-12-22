@@ -5,6 +5,8 @@ import type {
   LightKind,
   PartKind,
   Selection,
+  TextAlign,
+  TextTransform,
   ViewMode,
 } from "./types";
 
@@ -171,6 +173,7 @@ export const MATERIAL_FIXED_COLOR_HINT = "This material has a fixed colour";
 export interface NumberOption {
   value: number;
   label: string;
+  disabled?: boolean;
 }
 
 export const KNOB_STYLE_OPTIONS: readonly NumberOption[] = [
@@ -201,18 +204,114 @@ export const JACK_SIDE_OPTIONS: readonly NumberOption[] = [
 
 export const FONT_OPTIONS: readonly NumberOption[] = [
   { value: 0, label: "Barlow Condensed SemiBold" },
-  { value: 1, label: "Barlow Medium" },
+  { value: 1, label: "Anton" },
+  { value: 2, label: "Montserrat" },
+  { value: 3, label: "Fredoka" },
+  { value: 4, label: "Playfair Display" },
+  { value: 5, label: "EB Garamond" },
+  { value: 6, label: "Alfa Slab One" },
+  { value: 7, label: "Rye" },
+  { value: 8, label: "Space Mono" },
+  { value: 9, label: "Kaushan Script" },
+  { value: 10, label: "Righteous" },
+  { value: 11, label: "Orbitron" },
+  { value: 12, label: "Stardos Stencil" },
 ];
 
 export const FONT_FAMILIES: Record<number, string> = {
   0: '"Barlow Condensed", sans-serif',
-  1: '"Barlow", sans-serif',
+  1: '"Anton", Impact, sans-serif',
+  2: '"Montserrat", sans-serif',
+  3: '"Fredoka", sans-serif',
+  4: '"Playfair Display", Georgia, serif',
+  5: '"EB Garamond", Garamond, serif',
+  6: '"Alfa Slab One", Georgia, serif',
+  7: '"Rye", Georgia, serif',
+  8: '"Space Mono", ui-monospace, monospace',
+  9: '"Kaushan Script", cursive',
+  10: '"Righteous", sans-serif',
+  11: '"Orbitron", sans-serif',
+  12: '"Stardos Stencil", Stencil, sans-serif',
 };
 
 export const FONT_WEIGHTS: Record<number, number> = {
   0: 600,
-  1: 500,
+  1: 400,
+  2: 400,
+  3: 400,
+  4: 400,
+  5: 400,
+  6: 400,
+  7: 400,
+  8: 400,
+  9: 400,
+  10: 400,
+  11: 400,
+  12: 400,
 };
+
+/** Short face description shown under each row in the font picker. */
+export const FONT_DESCRIPTIONS: Record<number, string> = {
+  0: "SemiBold · 600 · Industrial condensed sans",
+  1: "Regular · 400 · Heavy impact display",
+  2: "Regular / Bold · 400 / 700 · Modern geometric sans",
+  3: "Regular / Bold · 400 / 700 · Friendly rounded sans",
+  4: "Regular / Bold · 400 / 700 · Elegant high-contrast serif",
+  5: "Regular / Bold · 400 / 700 · Classic old-style serif",
+  6: "Regular · 400 · Bold slab display",
+  7: "Regular · 400 · Western vintage",
+  8: "Regular / Bold · 400 / 700 · Technical monospace",
+  9: "Regular · 400 · Brush script signature",
+  10: "Regular · 400 · Retro rounded display",
+  11: "Regular / Bold · 400 / 700 · Sci-fi geometric",
+  12: "Regular / Bold · 400 / 700 · Industrial stencil",
+};
+
+export const FONT_PICKER_TITLE = "Fonts";
+export const FONT_PICKER_SEARCH = "Search fonts";
+export const FONT_PICKER_EMPTY = "No fonts match your search";
+export const FONT_PICKER_SAMPLE = "AaBbCcDdEeFfGgHhIiJjKkLlMmNn";
+export const FONT_PICKER_CUSTOM_META = "Custom · Uploaded font";
+
+export const FONT_WEIGHT_OPTIONS: readonly NumberOption[] = [
+  { value: 0, label: "Auto (font default)" },
+  { value: 100, label: "Thin · 100" },
+  { value: 200, label: "ExtraLight · 200" },
+  { value: 300, label: "Light · 300" },
+  { value: 400, label: "Regular · 400" },
+  { value: 500, label: "Medium · 500" },
+  { value: 600, label: "SemiBold · 600" },
+  { value: 700, label: "Bold · 700" },
+  { value: 800, label: "ExtraBold · 800" },
+  { value: 900, label: "Black · 900" },
+];
+
+export const TEXT_ALIGN_OPTIONS: readonly { value: TextAlign; label: string }[] = [
+  { value: "Left", label: "Left" },
+  { value: "Center", label: "Center" },
+  { value: "Right", label: "Right" },
+];
+
+export const TEXT_TRANSFORM_OPTIONS: readonly { value: TextTransform; label: string }[] = [
+  { value: "None", label: "Normal" },
+  { value: "Uppercase", label: "UPPERCASE" },
+  { value: "Lowercase", label: "lowercase" },
+  { value: "Capitalize", label: "Capitalize" },
+];
+
+export const LABEL_LETTER_SPACING_MIN = -0.2;
+export const LABEL_LETTER_SPACING_MAX = 1;
+export const LABEL_LETTER_SPACING_DEFAULT = 0;
+export const LABEL_LINE_HEIGHT_MIN = 0.5;
+export const LABEL_LINE_HEIGHT_MAX = 3;
+export const LABEL_LINE_HEIGHT_DEFAULT = 1.2;
+export const LABEL_FONT_WEIGHT_MIN = 100;
+export const LABEL_FONT_WEIGHT_MAX = 900;
+
+export const LABEL_FONT_UPLOAD = "Upload font…";
+export const LABEL_FONT_REPLACE = "Replace font…";
+export const LABEL_FONT_REMOVE = "Remove custom font";
+export const LABEL_FONT_CUSTOM = "Custom";
 
 /* Inspector text --------------------------------------------------------- */
 
@@ -220,6 +319,10 @@ export const SECTION_PLACEMENT = "Placement";
 export const SECTION_GEOMETRY = "Geometry";
 export const SECTION_APPEARANCE = "Appearance";
 export const SECTION_TYPE = "Type";
+export const SECTION_TYPOGRAPHY = "Typography";
+export const SECTION_TEXT = "Text";
+export const SECTION_FONT = "Font";
+export const SECTION_FILL = "Fill";
 export const SECTION_ENCLOSURE = "Enclosure";
 export const SECTION_PROJECT = "Project";
 

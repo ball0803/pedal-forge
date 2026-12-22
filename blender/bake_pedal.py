@@ -1275,6 +1275,85 @@ def build_component(p, top, comps_dir):
     return root, {"objs": objs}
 
 
+# Built-in label fonts: (regular file, bold file or None, natural weight)
+BUILTIN_FONT_SPECS = [
+    ("BarlowCondensed-SemiBold.ttf", None, 600),          # 0 Industrial condensed sans
+    ("Anton-Regular.ttf", None, 400),                     # 1 Heavy impact display
+    ("Montserrat-Regular.ttf", "Montserrat-Bold.ttf", 400),  # 2 Modern geometric sans
+    ("Fredoka-Regular.ttf", "Fredoka-Bold.ttf", 400),     # 3 Friendly rounded sans
+    ("PlayfairDisplay-Regular.ttf", "PlayfairDisplay-Bold.ttf", 400),  # 4 Elegant serif
+    ("EBGaramond-Regular.ttf", "EBGaramond-Bold.ttf", 400),  # 5 Classic old-style serif
+    ("AlfaSlabOne-Regular.ttf", None, 400),               # 6 Bold slab display
+    ("Rye-Regular.ttf", None, 400),                       # 7 Western vintage
+    ("SpaceMono-Regular.ttf", "SpaceMono-Bold.ttf", 400), # 8 Technical monospace
+    ("KaushanScript-Regular.ttf", None, 400),             # 9 Brush script signature
+    ("Righteous-Regular.ttf", None, 400),                 # 10 Retro rounded display
+    ("Orbitron-Regular.ttf", "Orbitron-Bold.ttf", 400),   # 11 Sci-fi geometric
+    ("StardosStencil-Regular.ttf", "StardosStencil-Bold.ttf", 400),  # 12 Industrial stencil
+]
+
+
+def transform_label_text(text, mode):
+    if not isinstance(text, str) or not text:
+        return text
+    if mode == "Uppercase":
+        return text.upper()
+    if mode == "Lowercase":
+        return text.lower()
+    if mode == "Capitalize":
+        out = []
+        cap_next = True
+        for ch in text:
+            if ch.isspace() or ch in "-_/":
+                out.append(ch)
+                cap_next = True
+            elif cap_next:
+                out.append(ch.upper())
+                cap_next = False
+            else:
+                out.append(ch)
+        return "".join(out)
+    return text
+
+
+def load_builtin_fonts(fonts_dir):
+    fonts = {}
+    bold_fonts = {}
+    natural_weights = {}
+    fallback = None
+    for idx, (reg_name, bold_name, weight) in enumerate(BUILTIN_FONT_SPECS):
+        natural_weights[idx] = weight
+        reg_path = os.path.join(fonts_dir, reg_name)
+        reg_font = None
+        try:
+            reg_font = bpy.data.fonts.load(reg_path, check_existing=True)
+        except Exception as e:
+            log("WARN failed to load font %s: %s" % (reg_path, e))
+        if reg_font is not None:
+            fonts[idx] = reg_font
+            if fallback is None:
+                fallback = reg_font
+        if bold_name:
+            bold_path = os.path.join(fonts_dir, bold_name)
+            try:
+                bold_fonts[idx] = bpy.data.fonts.load(bold_path, check_existing=True)
+            except Exception as e:
+                log("WARN failed to load font %s: %s" % (bold_path, e))
+    if fallback is None:
+        try:
+            fallback = bpy.data.fonts.load(
+                os.path.join(fonts_dir, BUILTIN_FONT_SPECS[0][0]), check_existing=True
+            )
+        except Exception:
+            fallback = None
+    for idx in range(len(BUILTIN_FONT_SPECS)):
+        if idx not in fonts:
+            fonts[idx] = fallback
+    if 0 not in fonts:
+        fonts[0] = fallback
+    return fonts, bold_fonts, natural_weights
+
+
 def build_scene(spec, fonts_dir, comps_dir=""):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
@@ -1309,23 +1388,84 @@ def build_scene(spec, fonts_dir, comps_dir=""):
         o.parent = ROOT
     labels_objs = []
     # labels: Blender FONT objects on the top face
-    fonts = {
-        0: bpy.data.fonts.load(os.path.join(fonts_dir, "BarlowCondensed-SemiBold.ttf")),
-        1: bpy.data.fonts.load(os.path.join(fonts_dir, "Barlow-Medium.ttf")),
-    }
+    fonts, bold_fonts, natural_weights = load_builtin_fonts(fonts_dir)
+    custom_fonts = {}
     label_mat = MATS.simple("label_ink", (0.03, 0.025, 0.02), metallic=0.0, roughness=0.5)
     for i, lb in enumerate(spec.get("labels", [])):
+        size = float(lb["size"])
+        raw_font = lb.get("font", 0)
+        try:
+            font_idx = int(raw_font)
+        except (TypeError, ValueError):
+            font_idx = 0
+        font_idx = max(0, min(len(BUILTIN_FONT_SPECS) - 1, font_idx))
+        natural_weight = natural_weights.get(font_idx, 400)
+        try:
+            font_weight = float(lb.get("font_weight", 0) or 0)
+        except (TypeError, ValueError):
+            font_weight = 0.0
+        eff_weight = font_weight if font_weight > 0 else natural_weight
+
+        font = None
+        custom_path = lb.get("font_path")
+        if isinstance(custom_path, str) and custom_path and os.path.isfile(custom_path):
+            if custom_path in custom_fonts:
+                font = custom_fonts[custom_path]
+            else:
+                try:
+                    font = bpy.data.fonts.load(custom_path, check_existing=True)
+                except Exception as e:
+                    log("WARN failed to load font %s: %s" % (custom_path, e))
+                    font = None
+                custom_fonts[custom_path] = font
+            if font is not None:
+                natural_weight = 400
+                eff_weight = font_weight if font_weight > 0 else natural_weight
+        if font is None:
+            if eff_weight >= 650 and font_idx in bold_fonts:
+                font = bold_fonts[font_idx]
+            else:
+                font = fonts.get(font_idx, fonts[0])
+        if font is None:
+            font = fonts[0]
+
+        text = transform_label_text(lb.get("text", ""), lb.get("text_transform", "None"))
         cu = bpy.data.curves.new("label_%d" % i, "FONT")
-        cu.body = lb["text"]
-        cu.font = fonts.get(lb.get("font", 0), fonts[0])
-        cu.align_x = "CENTER"
+        cu.body = text
+        cu.font = font
+        align = lb.get("text_align", "Center")
+        if align == "Left":
+            cu.align_x = "LEFT"
+        elif align == "Right":
+            cu.align_x = "RIGHT"
+        else:
+            cu.align_x = "CENTER"
         cu.align_y = "CENTER"
-        cu.size = lb["size"] * 1.38
+        cu.size = size * 1.38
         cu.extrude = 0.05
+        try:
+            letter_spacing = float(lb.get("letter_spacing", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            letter_spacing = 0.0
+        spacing_factor = max(0.1, 1.0 + letter_spacing * 2.0)
+        cu.space_character = spacing_factor
+        try:
+            line_height = float(lb.get("line_height", 1.2))
+        except (TypeError, ValueError):
+            line_height = 1.2
+        cu.space_line = max(0.5, line_height / 1.2)
+        cu.shear = 0.2 if lb.get("italic", False) else 0.0
+        weight_offset = (eff_weight - natural_weight) * size * 0.00035
+        weight_offset = max(-size * 0.08, min(size * 0.12, weight_offset))
+        cu.offset = weight_offset
         ob = bpy.data.objects.new("label_%d" % i, cu)
         link_obj(ob, ROOT)
         ob.location = (lb["x"], -lb["z"], top + 0.12)
-        ob.rotation_euler = (0.0, 0.0, -math.radians(lb.get("rotation", 0.0)))
+        try:
+            rotation = float(lb.get("rotation", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            rotation = 0.0
+        ob.rotation_euler = (0.0, 0.0, -math.radians(rotation))
         label_grad = normalize_gradient(lb.get("gradient"))
         if label_grad:
             m = MATS.simple(
@@ -1337,6 +1477,38 @@ def build_scene(spec, fonts_dir, comps_dir=""):
             m = MATS.simple("label_ink_%s" % lb["color"], lb["color"], metallic=0.0, roughness=0.5)
         ob.data.materials.append(m)
         labels_objs.append(ob)
+
+        # Underline / strikethrough bars as thin quads in the label's local XY plane
+        underline = bool(lb.get("underline", False))
+        strikethrough = bool(lb.get("strikethrough", False))
+        if underline or strikethrough:
+            lines = text.splitlines() if isinstance(text, str) else [str(text or "")]
+            max_chars = max((len(ln) for ln in lines), default=0)
+            est_spacing = max(0.5, 1.0 + letter_spacing * 2.0)
+            width = max(size * 0.5, max_chars * size * 1.38 * 0.5 * est_spacing)
+            if align == "Left":
+                x0, x1 = 0.0, width
+            elif align == "Right":
+                x0, x1 = -width, 0.0
+            else:
+                x0, x1 = -width / 2.0, width / 2.0
+            thickness = max(0.06, size * 0.07)
+            bar_specs = []
+            if underline:
+                bar_specs.append(("underline", -size * 0.55))
+            if strikethrough:
+                bar_specs.append(("strikethrough", -size * 0.05))
+            for suffix, y_center in bar_specs:
+                y0 = y_center - thickness / 2.0
+                y1 = y_center + thickness / 2.0
+                verts = [(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)]
+                bar = mesh_object(
+                    "label_%d_%s" % (i, suffix), verts, [(0, 1, 2, 3)], m,
+                    parent=ROOT, smooth=False,
+                )
+                bar.location = (lb["x"], -lb["z"], top + 0.12 + 0.01)
+                bar.rotation_euler = (0.0, 0.0, -math.radians(rotation))
+                labels_objs.append(bar)
 
     def apply_part_root(root, p, kind, scale_root=False):
         rot = math.radians(p.get("rotation", 0.0))

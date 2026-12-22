@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::Project;
+use crate::model::{Project, TextAlign, TextTransform};
 use crate::raster;
 
 #[derive(Deserialize, Clone)]
@@ -39,6 +39,15 @@ pub struct LabelMeta {
     pub font_rel: f32,
     pub rotation: f32,
     pub font: u8,
+    pub font_file: Option<String>,
+    pub font_weight: u16,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub letter_spacing: f32,
+    pub line_height: f32,
+    pub text_align: TextAlign,
+    pub text_transform: TextTransform,
     pub color: [f32; 3],
     pub visible: bool,
 }
@@ -181,6 +190,15 @@ fn build_labels(project: &Project, cam: &raster::PreviewCam, depth: &[f32], w: u
             font_rel,
             rotation: l.rotation,
             font: l.font,
+            font_file: l.font_file.clone(),
+            font_weight: l.font_weight,
+            italic: l.italic,
+            underline: l.underline,
+            strikethrough: l.strikethrough,
+            letter_spacing: l.letter_spacing,
+            line_height: l.line_height,
+            text_align: l.text_align,
+            text_transform: l.text_transform,
             color: l.color,
             visible,
         });
@@ -212,6 +230,15 @@ fn build_labels(project: &Project, cam: &raster::PreviewCam, depth: &[f32], w: u
                     font_rel,
                     rotation: 0.0,
                     font: 0,
+                    font_file: None,
+                    font_weight: 0,
+                    italic: false,
+                    underline: false,
+                    strikethrough: false,
+                    letter_spacing: 0.0,
+                    line_height: 1.2,
+                    text_align: TextAlign::Center,
+                    text_transform: TextTransform::None,
                     color: part.aux_color,
                     visible,
                 });
@@ -394,9 +421,33 @@ mod tests {
             assert!(l.u >= 0.0 && l.u <= 1.0, "label {} u out of range: {}", l.id, l.u);
             assert!(l.v >= 0.0 && l.v <= 1.0, "label {} v out of range: {}", l.id, l.v);
             assert!(l.font_rel > 0.0);
-            assert!(l.font <= 1);
+            assert!(l.font < crate::model::FONT_COUNT);
             assert_eq!(l.color.len(), 3);
+            assert!(l.font_file.is_none());
+            assert_eq!(l.font_weight, 0);
+            assert!(!l.italic && !l.underline && !l.strikethrough);
+            assert_eq!(l.letter_spacing, 0.0);
+            assert_eq!(l.line_height, 1.2);
+            assert_eq!(l.text_align, TextAlign::Center);
+            assert_eq!(l.text_transform, TextTransform::None);
         }
+        let raw_meta: serde_json::Value = serde_json::from_slice(&bytes[4..4 + meta_len]).unwrap();
+        let first = &raw_meta["labels"][0];
+        for key in [
+            "font_file",
+            "font_weight",
+            "italic",
+            "underline",
+            "strikethrough",
+            "letter_spacing",
+            "line_height",
+            "text_align",
+            "text_transform",
+        ] {
+            assert!(first.get(key).is_some(), "preview label metadata missing {key}");
+        }
+        assert_eq!(first["text_align"], "Center");
+        assert_eq!(first["text_transform"], "None");
 
         // The RGBA payload follows directly after the metadata.
         let (decoded, pixels) = decode_preview(&bytes).unwrap();

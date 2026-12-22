@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import clsx from "clsx";
 import { useAppStore } from "@/state/store";
 import { commandHint } from "@/lib/commands";
 import { componentDef } from "@/lib/components";
@@ -43,6 +44,7 @@ import {
   COMPONENT_EMBED_LABEL,
   COMPONENT_EMBED_UNIT,
   FONT_OPTIONS,
+  FONT_WEIGHT_OPTIONS,
   INDICATOR_STYLE_OPTIONS,
   INSPECTOR_EXPORT_DESKTOP_ONLY,
   INSPECTOR_EXPORT_LABEL,
@@ -61,6 +63,15 @@ import {
   JACK_SIDE_OPTIONS,
   KIND_LABELS,
   KNOB_STYLE_OPTIONS,
+  LABEL_FONT_REMOVE,
+  LABEL_FONT_REPLACE,
+  LABEL_FONT_UPLOAD,
+  LABEL_LETTER_SPACING_DEFAULT,
+  LABEL_LETTER_SPACING_MAX,
+  LABEL_LETTER_SPACING_MIN,
+  LABEL_LINE_HEIGHT_DEFAULT,
+  LABEL_LINE_HEIGHT_MAX,
+  LABEL_LINE_HEIGHT_MIN,
   LAYERS_DELETE_GROUP,
   LAYERS_LOCKED_BANNER_DETAIL,
   LAYERS_LOCKED_BANNER_TITLE,
@@ -77,15 +88,19 @@ import {
   SECTION_APPEARANCE,
   SECTION_BACKDROP,
   SECTION_ENCLOSURE,
+  SECTION_FILL,
   SECTION_GEOMETRY,
   SECTION_LIGHT,
   SECTION_PLACEMENT,
   SECTION_PROJECT,
   SECTION_STUDIO_FLOOR,
   SECTION_TRANSFORM,
-  SECTION_TYPE,
+  SECTION_TYPOGRAPHY,
+  TEXT_ALIGN_OPTIONS,
+  TEXT_TRANSFORM_OPTIONS,
   TOGGLE_STYLE_OPTIONS,
 } from "@/lib/labels";
+import { ensureCustomFont } from "@/lib/customFonts";
 import type {
   Action,
   BackgroundGradient,
@@ -107,6 +122,7 @@ import type {
   PartPatch,
   Rgb,
   Selection,
+  TextAlign,
 } from "@/lib/types";
 import {
   Button,
@@ -117,10 +133,12 @@ import {
   SelectField,
   SliderField,
   Switch,
+  TextAreaField,
   TextField,
 } from "./ui";
 import { EnclosureMaterialGrid } from "./EnclosureMaterialGrid";
 import { EnclosurePresetGrid } from "./EnclosurePresetGrid";
+import { FontList } from "./FontList";
 import { HardwareFinishGrid } from "./HardwareFinishGrid";
 import { HardwareModelGrid } from "./HardwareModelGrid";
 import { MaterialPresetGrid } from "./MaterialPresetGrid";
@@ -132,6 +150,7 @@ import {
   IconLabel,
   IconLight,
   IconLock,
+  IconPlus,
   IconTrash,
   IconWarning,
   IconX,
@@ -923,8 +942,32 @@ function PartInspector({ part }: { part: Part }) {
 
 /* Label inspector --------------------------------------------------------- */
 
+function AlignIcon({ align }: { align: TextAlign }) {
+  const widths = [12, 8, 11, 7];
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      {widths.map((width, index) => {
+        const x =
+          align === "Left" ? 2 : align === "Right" ? 14 - width : (16 - width) / 2;
+        return (
+          <rect
+            key={index}
+            x={x}
+            y={2.2 + index * 3.1}
+            width={width}
+            height={1.5}
+            rx={0.75}
+            fill="currentColor"
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
 function LabelInspector({ label }: { label: Label }) {
   const id = label.id;
+  const [uploading, setUploading] = useState(false);
 
   const update = (patch: LabelPatch, coalesce?: string): void => {
     void useAppStore
@@ -941,7 +984,56 @@ function LabelInspector({ label }: { label: Label }) {
       );
   };
 
-  const fontLabel = FONT_OPTIONS.find((option) => option.value === label.font)?.label ?? "Label";
+  const customFont = !!label.font_file;
+  const customFontInfo = customFont
+    ? { file: label.font_file!, name: label.font_name || "Uploaded font" }
+    : null;
+  const bold = (label.font_weight ?? 0) >= 700;
+  const italic = label.italic ?? false;
+  const underline = label.underline ?? false;
+  const strikethrough = label.strikethrough ?? false;
+  const alignOptions = TEXT_ALIGN_OPTIONS.map((option) => ({
+    value: option.value,
+    label: "",
+    icon: <AlignIcon align={option.value} />,
+    ariaLabel: option.label,
+    title: `Align ${option.label.toLowerCase()}`,
+  }));
+
+  const fontLabel = customFont
+    ? label.font_name || "Custom font"
+    : FONT_OPTIONS.find((option) => option.value === label.font)?.label ?? "Label";
+
+  const uploadFont = async (): Promise<void> => {
+    setUploading(true);
+    try {
+      const info = await ipc.importFont();
+      if (!info) {
+        return;
+      }
+      await useAppStore.getState().dispatch(
+        {
+          type: "setLabelFont",
+          id,
+          file: info.file,
+          name: info.name,
+        },
+        undefined,
+      );
+      void ensureCustomFont(info.file);
+      useAppStore.getState().setStatus("success", `Imported font ${info.name}`);
+    } catch (error) {
+      useAppStore.getState().setStatus("error", toErrorMessage(error));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const removeCustomFont = (): void => {
+    void useAppStore
+      .getState()
+      .dispatch({ type: "setLabelFont", id, file: null, name: null }, undefined);
+  };
 
   return (
     <div className="inspector-content">
@@ -950,13 +1042,14 @@ function LabelInspector({ label }: { label: Label }) {
           <IconLabel size={20} />
         </span>
         <div className="inspector-head-main">
-          <TextField
+          <TextAreaField
             value={label.text}
             onCommit={(text) => {
               update({ text }, `label:${id}:text`);
               return true;
             }}
-            maxLength={80}
+            rows={2}
+            maxLength={120}
             ariaLabel="Label text"
             placeholder="Label text"
           />
@@ -985,17 +1078,6 @@ function LabelInspector({ label }: { label: Label }) {
             ariaLabel="Label Z"
           />
         </div>
-        <InspectorSlider
-          label="Size"
-          value={label.size}
-          min={0.8}
-          max={8}
-          step={0.1}
-          unit="mm"
-          decimals={1}
-          coalesceKey={`label:${id}:size`}
-          build={(value) => ({ type: "updateLabel", id, patch: { size: value } })}
-        />
         <LabeledNumber
           label="Rotation"
           value={label.rotation}
@@ -1009,13 +1091,164 @@ function LabelInspector({ label }: { label: Label }) {
         />
       </Section>
 
-      <Section title={SECTION_TYPE}>
-        <SelectField
-          label="Font"
-          value={label.font}
-          options={FONT_OPTIONS}
-          onChange={(font) => update({ font })}
-        />
+      <Section title={SECTION_TYPOGRAPHY}>
+        <div className="typo-panel">
+          <FontList
+            value={customFont ? -1 : label.font}
+            custom={customFontInfo}
+            weight={label.font_weight ?? 0}
+            italic={italic}
+            onChange={(font) => update({ font })}
+          />
+          {customFont ? (
+            <div className="typo-custom-row">
+              <div className="typo-custom-actions">
+                <Button
+                  size="sm"
+                  disabled={uploading}
+                  title={LABEL_FONT_REPLACE}
+                  onClick={() => {
+                    void uploadFont();
+                  }}
+                >
+                  {LABEL_FONT_REPLACE}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  title={LABEL_FONT_REMOVE}
+                  onClick={removeCustomFont}
+                >
+                  {LABEL_FONT_REMOVE}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              className="typo-upload-btn"
+              disabled={uploading}
+              icon={<IconPlus size={13} />}
+              title={LABEL_FONT_UPLOAD}
+              onClick={() => {
+                void uploadFont();
+              }}
+            >
+              {LABEL_FONT_UPLOAD}
+            </Button>
+          )}
+
+          <div className="typo-row">
+            <SelectField
+              label="Weight"
+              value={label.font_weight ?? 0}
+              options={FONT_WEIGHT_OPTIONS}
+              onChange={(weight) => update({ font_weight: weight })}
+            />
+            <LabeledNumber
+              label="Size"
+              value={label.size}
+              onCommit={(value) => update({ size: value }, `label:${id}:size`)}
+              min={0.8}
+              max={8}
+              step={0.1}
+              decimals={1}
+              suffix="mm"
+              ariaLabel="Label size"
+            />
+          </div>
+
+          <div className="typo-row">
+            <LabeledNumber
+              label="Line height"
+              value={label.line_height ?? LABEL_LINE_HEIGHT_DEFAULT}
+              onCommit={(value) => update({ line_height: value }, `label:${id}:line_height`)}
+              min={LABEL_LINE_HEIGHT_MIN}
+              max={LABEL_LINE_HEIGHT_MAX}
+              step={0.05}
+              decimals={2}
+              suffix="×"
+              ariaLabel="Line height"
+            />
+            <LabeledNumber
+              label="Letter spacing"
+              value={label.letter_spacing ?? LABEL_LETTER_SPACING_DEFAULT}
+              onCommit={(value) =>
+                update({ letter_spacing: value }, `label:${id}:letter_spacing`)
+              }
+              min={LABEL_LETTER_SPACING_MIN}
+              max={LABEL_LETTER_SPACING_MAX}
+              step={0.01}
+              decimals={2}
+              suffix="em"
+              ariaLabel="Letter spacing"
+            />
+          </div>
+
+          <div className="typo-toggles" role="group" aria-label="Text style">
+            <button
+              type="button"
+              className={clsx("typo-toggle typo-toggle--bold", bold && "is-active")}
+              aria-label="Bold"
+              aria-pressed={bold}
+              title="Bold"
+              onClick={() => update({ font_weight: bold ? 400 : 700 })}
+            >
+              B
+            </button>
+            <button
+              type="button"
+              className={clsx("typo-toggle typo-toggle--italic", italic && "is-active")}
+              aria-label="Italic"
+              aria-pressed={italic}
+              title="Italic"
+              onClick={() => update({ italic: !italic })}
+            >
+              I
+            </button>
+            <button
+              type="button"
+              className={clsx("typo-toggle typo-toggle--underline", underline && "is-active")}
+              aria-label="Underline"
+              aria-pressed={underline}
+              title="Underline"
+              onClick={() => update({ underline: !underline })}
+            >
+              U
+            </button>
+            <button
+              type="button"
+              className={clsx("typo-toggle typo-toggle--strike", strikethrough && "is-active")}
+              aria-label="Strikethrough"
+              aria-pressed={strikethrough}
+              title="Strikethrough"
+              onClick={() => update({ strikethrough: !strikethrough })}
+            >
+              S
+            </button>
+          </div>
+
+          <div className="typo-row">
+            <Field label="Alignment">
+              <Segmented<TextAlign>
+                ariaLabel="Text alignment"
+                block
+                value={label.text_align ?? "Center"}
+                options={alignOptions}
+                onChange={(align) => update({ text_align: align })}
+              />
+            </Field>
+            <SelectField
+              label="Case"
+              value={label.text_transform ?? "None"}
+              options={TEXT_TRANSFORM_OPTIONS}
+              onChange={(transform) => update({ text_transform: transform })}
+            />
+          </div>
+        </div>
+      </Section>
+
+      <Section title={SECTION_FILL}>
         <ColorField
           label="Colour"
           value={label.color}

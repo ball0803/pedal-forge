@@ -83,7 +83,7 @@ desktop-only and say so in the interface.
 - **Preview stage** — CPU raster preview with live label overlay and selection ring. The app opens in the **angled 3D view** (elevation 72°, looking from the footswitch side) so knob, switch and cap heights read in 3D. Drag a part to move it on the top face, or drag the background to orbit (yaw and elevation, −90°–90°); **Reset view** returns to the default angled view. A Blender-style **axis gizmo** sits in the top-right corner of the stage: click **Z+** for the top view (the old separate Top · Layout view was removed because the 3D preview covers it), **Z−** for the bottom, **X±** / **Y±** for the side and back/front views. The active axis is highlighted and clicking it again flips to the opposite view. The **Ortho** button in the 3D controls (or **View → Orthographic preview**) toggles the angled view between perspective and orthographic projection; picking, dragging, labels, light gizmos and the selection ring all follow the active projection. **Fast · Edit** is a cheap client-side SVG layout with optimistic local dragging: it does not call the CPU rasterizer while editing, commits one move on pointer up, and offers a **Preview 3D** button that renders a single 3D frame on demand. Drag-to-move works in both modes; labels are reprojected and occlusion-tested for every orbit angle. **Smart snapping** runs in every stage while dragging a part: its centre and edges snap to other parts' centres and edges (and to the enclosure centre line), equal gaps snap between neighbours or match a gap already used by two parts in the same row/column, and diagonal drags lock onto 45° rays from another part. Magenta guides show the aligned line, the equal-spacing dimensions in millimetres and the snapped angle. Hold **Shift** to lock the drag to the horizontal or vertical axis, hold **Alt** to bypass snapping, or press **S** / click **Snap** to toggle smart snapping. **View → Grid ruler** (or **G** / the **Grid** stage button) overlays an adaptive millimetre grid on the enclosure top face plus X and Y rulers along the top and left borders of the preview dock; it works in both the 3D preview and Fast · Edit and is view-only state that never enters undo history.
 - **Wrap dock** — the right column's dedicated dock (above the inspector) for enclosure artwork: import any PNG, preview it on a transparency checkerboard, replace or remove it, and choose fit (Cover, Contain, Stretch), rotation (0°/90°/180°/270° clockwise) and whether edge pixels wrap down the side walls.
 - **Scene lights (Blender-style)** — add a light from the palette, then edit it in the inspector like a Blender light object: **Type** (Point, Sun, Spot, Area), on/off, colour, **Power** in W (or **Strength** for Sun), **Radius** / **Size**, **Spot angle** and **Spot blend** for spots, and world **Position** (X, Y, Z in mm) plus **Yaw / Pitch** aiming. Light gizmos draw on the stage in 3D and Fast views (dashed point ring, sun rays, spot cone, area square, direction ray and aim handle): drag the gizmo to move the light over the floor plane, or drag its aim handle to rotate yaw/pitch. Scene lights are additive to the studio rig, affect the live CPU preview, and become real Blender lights in every Cycles export.
-- **Inspector** — context-sensitive editor for the selected part, label, scene light or enclosure: precise number fields (commit on Enter/blur, arrows step, Escape reverts), sliders, colour pickers, switches. Colour pickers for the enclosure, part colours and labels accept solid or linear/radial gradient paint (the picker's Solid / Linear / Radial modes); the scene light colour stays solid-only because a light emitter has a single colour.
+- **Inspector** — context-sensitive editor for the selected part, label, scene light or enclosure: precise number fields (commit on Enter/blur, arrows step, Escape reverts), sliders, colour pickers, switches. Colour pickers for the enclosure, part colours and labels accept solid or linear/radial gradient paint (the picker's Solid / Linear / Radial modes); the scene light colour stays solid-only because a light emitter has a single colour. The **label** inspector edits multiline text plus full typography in a compact design-tool layout: a collapsed **Font** dropdown inside the inspector that expands into a searchable preview list where every face renders its own `AaBbCc…` sample with face metadata (13 curated built-in families: Barlow Condensed SemiBold, Anton, Montserrat, Fredoka, Playfair Display, EB Garamond, Alfa Slab One, Rye, Space Mono, Kaushan Script, Righteous, Orbitron, Stardos Stencil), a **Weight** menu (Auto plus 100–900) beside **Size**, **Line height** and **Letter spacing** (em) fields, a **Bold / Italic / Underline / Strikethrough** toggle row, icon **Alignment** buttons (Left / Center / Right anchored at the label point), **Case** (Normal / UPPERCASE / lowercase / Capitalize), rotation, position and a **Fill** section with solid/gradient ink. A label can also use **any uploaded font** (TTF, OTF, WOFF or WOFF2): **Upload font…** imports it into the managed `~/PedalForge/fonts/` store, loads it into the live overlay through the FontFace API, shows it at the top of the inspector font list with its own sample, and passes its path to the Cycles export; **Replace font…** and **Remove custom font** switch it back to a built-in face. All label typography fields survive save/load, undo/redo, duplicate and export.
 - **Status bar** — contextual shortcut hints, status message, preview time, part/label counts, Blender status, export folder shortcut.
 - **Export dialog** — Blender preflight, destination path, **render projection** switch (Perspective / Orthographic, persisted in Preferences), live progress log, cancel, result file list with sizes, copy log on failure.
 
@@ -239,8 +239,32 @@ finishes, so a cancelled or failed bake never replaces the previous bundle.
   light objects and writes `lights` into the scene spec and `pedal.json`.
 - **Studio HDRI**: Poly Haven `studio_small_08_1k.hdr` (CC0), bundled in
   `assets/env/`.
-- **Fonts**: Barlow Condensed SemiBold and Barlow Medium (SIL OFL), bundled in
-  `assets/fonts/` and shared by the preview overlay and the Cycles label text.
+- **Fonts**: 13 curated built-in families (SIL OFL) cover the common pedal and
+  print use cases without near-duplicate faces, bundled in `assets/fonts/` and
+  shared by the preview overlay and the Cycles label text:
+  - **Industrial condensed sans**: Barlow Condensed SemiBold
+  - **Heavy impact display**: Anton
+  - **Modern geometric sans**: Montserrat (Regular/Bold)
+  - **Friendly rounded sans**: Fredoka (Regular/Bold)
+  - **Elegant high-contrast serif**: Playfair Display (Regular/Bold)
+  - **Classic old-style serif**: EB Garamond (Regular/Bold)
+  - **Bold slab display**: Alfa Slab One
+  - **Western vintage**: Rye
+  - **Technical monospace**: Space Mono (Regular/Bold)
+  - **Brush script signature**: Kaushan Script
+  - **Retro rounded display**: Righteous
+  - **Sci-fi geometric**: Orbitron (Regular/Bold)
+  - **Industrial stencil**: Stardos Stencil (Regular/Bold)
+
+  Custom fonts uploaded from the label inspector are copied into
+  `~/PedalForge/fonts/` (content-addressed; override with
+  `PEDAL_FORGE_FONT_DIR`), previewed through the browser's FontFace API, and
+  loaded by Blender from the project's `font_path` during Cycles export.
+  Labels store typography as `font_weight` (0 = automatic), `italic`,
+  `underline`, `strikethrough`, `letter_spacing` (em), `line_height`,
+  `text_align`, `text_transform`, plus optional `font_file`/`font_name` for a
+  custom font; the preview metadata and Cycles scene spec carry the same
+  fields so both stages match.
 
 Default project: 1590B cream pedal with three teal knobs, brass hardware,
 status LED, mode toggle, footswitch, side input/output jacks and printed labels
@@ -250,7 +274,7 @@ status LED, mode toggle, footswitch, side input/output jacks and printed labels
 
 ```
 package.json, vite.config.ts, tsconfig.json, index.html
-public/fonts/         Barlow Condensed SemiBold + Barlow Medium for the overlay
+public/fonts/         bundled built-in label fonts for the overlay
 src/
   main.tsx, App.tsx   interface entry and shell
   components/         menu bar, toolbar, build panel, wrap dock, inspector, stage, dialogs, status bar, UI primitives, icons
@@ -274,6 +298,7 @@ src-tauri/
     art.rs            imported PNG store/decode + shared UV placement transform
     components.rs     standard CAD component registry + `.pfb` mesh loader
     asset.rs          SVG/PNG asset import (resvg PNG decode, embedded data URLs)
+    font.rs           custom label font store/validation + data URLs (TTF/OTF/WOFF/WOFF2)
     symbols.rs        built-in symbol library (SVG) for the Asset picker
     actions.rs        pure reducer (add/duplicate/delete/move/update/setComponent/preset) + pick
     preview.rs        raster preview + label metadata binary payload
@@ -285,7 +310,7 @@ src-tauri/
 blender/
   bake_pedal.py       Blender scene builder: hardware meshes, materials, cameras, renders
 assets/
-  fonts/              embedded label fonts
+  fonts/              embedded built-in label fonts (display, sans, serif, slab, mono, script, retro, sci-fi, stencil)
   env/                studio HDRI
   components/         standard CAD component meshes (.pfb: per-corner position + smooth normal)
 ```

@@ -15,8 +15,6 @@ import { gradientTextStyle } from "@/lib/gradient";
 import {
   CANVAS_HINT_3D,
   CANVAS_RENDERING,
-  FONT_FAMILIES,
-  FONT_WEIGHTS,
   PREVIEW_TITLE,
   STAGE_GRID_RULER,
   STAGE_GRID_RULER_HINT,
@@ -27,6 +25,10 @@ import {
   STAGE_SNAP,
   STAGE_SNAP_HINT,
 } from "@/lib/labels";
+import {
+  labelTextAlign,
+  labelTypographyStyle,
+} from "@/lib/labelStyle";
 import { AXIS_VIEWS, type AxisDir } from "@/lib/viewAxes";
 import { clampPartPosition } from "@/lib/partGeometry";
 import {
@@ -50,6 +52,7 @@ import {
   labelResizePatch,
   labelSelectionWorldCorners,
   labelTopY,
+  labelTransformOrigin,
 } from "@/lib/labelTransform";
 import {
   effectiveLayerFlags,
@@ -2378,6 +2381,8 @@ function RasterStage() {
             <div className="stage-labels" aria-hidden="true">
               {visibleLabels.map((label) => {
                 const source = labelsById.get(label.id);
+                const typo = source ?? label;
+                const align = labelTextAlign(typo);
                 const interactive =
                   !!source &&
                   !layerFlags.hiddenLabels.has(label.id) &&
@@ -2394,16 +2399,16 @@ function RasterStage() {
                       ...(gradientTextStyle(source?.gradient) ?? {
                         color: rgbCss(label.color),
                       }),
-                      fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
-                      fontWeight: FONT_WEIGHTS[label.font] ?? 600,
+                      ...labelTypographyStyle(typo),
                       transform: labelOverlayTransform(
                         label,
                         meta?.camera ?? null,
                         enclosure,
                         frameW,
                         frameH,
+                        align,
                       ),
-                      transformOrigin: "center",
+                      transformOrigin: labelTransformOrigin(align),
                     }}
                   >
                     {label.text}

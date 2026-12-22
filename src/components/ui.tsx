@@ -359,6 +359,93 @@ export const TextField = memo(function TextField({
   );
 });
 
+/* TextAreaField ----------------------------------------------------------- */
+
+export interface TextAreaFieldProps {
+  value: string;
+  /**
+   * Called on blur and Ctrl/Cmd+Enter when the draft differs. Returning
+   * `false` tells the field the edit was rejected, so the draft snaps back.
+   */
+  onCommit: (value: string) => boolean | void;
+  maxLength?: number;
+  placeholder?: string;
+  ariaLabel: string;
+  disabled?: boolean;
+  rows?: number;
+  className?: string;
+  id?: string;
+}
+
+export const TextAreaField = memo(function TextAreaField({
+  value,
+  onCommit,
+  maxLength,
+  placeholder,
+  ariaLabel,
+  disabled = false,
+  rows = 2,
+  className,
+  id,
+}: TextAreaFieldProps) {
+  const [draft, setDraft] = useState(value);
+  const skipBlurRef = useRef<"keep" | "revert" | null>(null);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commit = (): void => {
+    if (draft === value) {
+      return;
+    }
+    const accepted = onCommit(draft);
+    if (accepted === false) {
+      setDraft(value);
+    }
+  };
+
+  return (
+    <textarea
+      id={id}
+      className={clsx("text-input", "text-area", className)}
+      rows={rows}
+      value={draft}
+      maxLength={maxLength}
+      placeholder={placeholder}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      spellCheck={false}
+      autoComplete="off"
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        const skip = skipBlurRef.current;
+        skipBlurRef.current = null;
+        if (skip === "revert") {
+          setDraft(value);
+          return;
+        }
+        if (skip === "keep") {
+          return;
+        }
+        commit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          commit();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          skipBlurRef.current = "revert";
+          setDraft(value);
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
+});
+
 /* NumberField ------------------------------------------------------------- */
 
 function roundTo(value: number, decimals: number): number {

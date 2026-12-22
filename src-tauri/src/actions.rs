@@ -13,7 +13,7 @@ use crate::layers;
 use crate::model::{
     brass_color, hex, ArtFit, Enclosure, EnclosureArt, EnclosureMaterial, Finish, Gradient,
     GradientStop, Label, LayerGroup, LayerNode, LayerRef, Light, LightKind, Part, PartKind, Project,
-    ENCLOSURE_PRESETS, MAX_COLOR_TAG,
+    TextAlign, TextTransform, ENCLOSURE_PRESETS, FONT_COUNT, MAX_COLOR_TAG,
 };
 
 /// Which paint slot of a part a gradient edit targets.
@@ -74,6 +74,8 @@ pub enum Action {
     UpdateLabel { id: u64, patch: LabelPatch },
     /// Set or clear the label ink gradient paint (None = solid colour).
     SetLabelGradient { id: u64, gradient: Option<Gradient> },
+    /// Set or clear the custom font used by a label.
+    SetLabelFont { id: u64, file: Option<String>, name: Option<String> },
     /// Add a scene light object (not part of the pedal geometry).
     AddLight { kind: LightKind },
     DuplicateLight { id: u64 },
@@ -234,6 +236,22 @@ pub struct LabelPatch {
     pub rotation: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strikethrough: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<TextAlign>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_transform: Option<TextTransform>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -1002,7 +1020,71 @@ fn update_label(project: &mut Project, id: u64, patch: &LabelPatch) -> Result<()
     }
     if let Some(font) = patch.font {
         let font = finite(font, "font")?;
-        label.font = font.clamp(0.0, 1.0).round() as u8;
+        label.font = font.clamp(0.0, (FONT_COUNT - 1) as f32).round() as u8;
+        label.font_file = None;
+        label.font_name = None;
+    }
+    if let Some(weight) = patch.font_weight {
+        let weight = finite(weight, "font_weight")?;
+        label.font_weight = if weight <= 0.0 {
+            0
+        } else {
+            weight.clamp(100.0, 900.0).round() as u16
+        };
+    }
+    if let Some(v) = patch.italic {
+        label.italic = v;
+    }
+    if let Some(v) = patch.underline {
+        label.underline = v;
+    }
+    if let Some(v) = patch.strikethrough {
+        label.strikethrough = v;
+    }
+    if let Some(v) = patch.letter_spacing {
+        label.letter_spacing = finite(v, "letter_spacing")?.clamp(-0.2, 1.0);
+    }
+    if let Some(v) = patch.line_height {
+        label.line_height = finite(v, "line_height")?.clamp(0.5, 3.0);
+    }
+    if let Some(v) = patch.text_align {
+        label.text_align = v;
+    }
+    if let Some(v) = patch.text_transform {
+        label.text_transform = v;
+    }
+    Ok(())
+}
+
+fn set_label_font(
+    project: &mut Project,
+    id: u64,
+    file: Option<&str>,
+    name: Option<&str>,
+) -> Result<(), String> {
+    ensure_label_editable(project, id)?;
+    let label = project
+        .labels
+        .iter_mut()
+        .find(|l| l.id == id)
+        .ok_or_else(|| "Label not found".to_string())?;
+    match file {
+        Some(file) => {
+            if !crate::font::valid_file_name(file) {
+                return Err("Invalid font file".into());
+            }
+            label.font_file = Some(file.to_string());
+            let trimmed = name.unwrap_or("").trim();
+            label.font_name = if trimmed.is_empty() {
+                None
+            } else {
+                Some(cap_chars(trimmed, 80))
+            };
+        }
+        None => {
+            label.font_file = None;
+            label.font_name = None;
+        }
     }
     Ok(())
 }
@@ -1459,6 +1541,16 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 gradient: None,
                 rotation: 0.0,
                 font: 0,
+                font_file: None,
+                font_name: None,
+                font_weight: 0,
+                italic: false,
+                underline: false,
+                strikethrough: false,
+                letter_spacing: 0.0,
+                line_height: 1.2,
+                text_align: TextAlign::Center,
+                text_transform: TextTransform::None,
                 visible: true,
                 locked: false,
                 color_tag: 0,
@@ -1675,6 +1767,9 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
                 .find(|l| l.id == *id)
                 .ok_or_else(|| "Label not found".to_string())?;
             label.gradient = normalize_optional_gradient(gradient.clone())?;
+        }
+        Action::SetLabelFont { id, file, name } => {
+            set_label_font(&mut next, *id, file.as_deref(), name.as_deref())?;
         }
         Action::AddLight { kind } => {
             add_light(&mut next, *kind);
@@ -2214,7 +2309,7 @@ mod tests {
                 patch: LabelPatch {
                     text: Some("y".repeat(300)),
                     size: Some(100.0),
-                    font: Some(9.0),
+                    font: Some(99.0),
                     rotation: Some(45.0),
                     color: Some([2.0, -1.0, 0.5]),
                     ..Default::default()
@@ -2224,7 +2319,7 @@ mod tests {
         let label = next.labels.iter().find(|l| l.id == 9).unwrap();
         assert_eq!(label.text.chars().count(), 120);
         assert_eq!(label.size, 8.0);
-        assert_eq!(label.font, 1);
+        assert_eq!(label.font, 12);
         assert_eq!(label.rotation, 45.0);
         assert_eq!(label.color, [1.0, 0.0, 0.5]);
 
@@ -2247,6 +2342,197 @@ mod tests {
 
         let err = apply(&p, &Action::UpdateLabel { id: 999, patch: LabelPatch::default() }).unwrap_err();
         assert_eq!(err, "Label not found");
+    }
+
+    #[test]
+    fn update_label_clamps_and_validates_typography() {
+        let p = default_project();
+        let next = apply_ok(
+            &p,
+            Action::UpdateLabel {
+                id: 9,
+                patch: LabelPatch {
+                    font_weight: Some(450.4),
+                    italic: Some(true),
+                    underline: Some(true),
+                    strikethrough: Some(true),
+                    letter_spacing: Some(5.0),
+                    line_height: Some(0.1),
+                    text_align: Some(TextAlign::Right),
+                    text_transform: Some(TextTransform::Uppercase),
+                    ..Default::default()
+                },
+            },
+        );
+        let label = next.labels.iter().find(|l| l.id == 9).unwrap();
+        assert_eq!(label.font_weight, 450);
+        assert!(label.italic && label.underline && label.strikethrough);
+        assert_eq!(label.letter_spacing, 1.0);
+        assert_eq!(label.line_height, 0.5);
+        assert_eq!(label.text_align, TextAlign::Right);
+        assert_eq!(label.text_transform, TextTransform::Uppercase);
+
+        // Weight 0 means auto; small positive weights clamp to 100, large ones to 900.
+        let next = apply_ok(
+            &p,
+            Action::UpdateLabel {
+                id: 9,
+                patch: LabelPatch {
+                    font_weight: Some(-3.0),
+                    letter_spacing: Some(-9.0),
+                    line_height: Some(9.0),
+                    ..Default::default()
+                },
+            },
+        );
+        let label = next.labels.iter().find(|l| l.id == 9).unwrap();
+        assert_eq!(label.font_weight, 0);
+        assert_eq!(label.letter_spacing, -0.2);
+        assert_eq!(label.line_height, 3.0);
+
+        let next = apply_ok(
+            &p,
+            Action::UpdateLabel {
+                id: 9,
+                patch: LabelPatch { font_weight: Some(42.0), ..Default::default() },
+            },
+        );
+        assert_eq!(next.labels.iter().find(|l| l.id == 9).unwrap().font_weight, 100);
+        let next = apply_ok(
+            &p,
+            Action::UpdateLabel {
+                id: 9,
+                patch: LabelPatch { font_weight: Some(1200.0), ..Default::default() },
+            },
+        );
+        assert_eq!(next.labels.iter().find(|l| l.id == 9).unwrap().font_weight, 900);
+
+        for patch in [
+            LabelPatch { font_weight: Some(f32::NAN), ..Default::default() },
+            LabelPatch { letter_spacing: Some(f32::INFINITY), ..Default::default() },
+            LabelPatch { line_height: Some(f32::NAN), ..Default::default() },
+        ] {
+            let err = apply(&p, &Action::UpdateLabel { id: 9, patch }).unwrap_err();
+            assert!(err.contains("finite"), "unexpected error: {err}");
+        }
+    }
+
+    #[test]
+    fn set_label_font_sets_clears_validates_and_checks_locks() {
+        let p = default_project();
+        let next = apply_ok(
+            &p,
+            Action::SetLabelFont {
+                id: 9,
+                file: Some("font-0123456789abcdef.ttf".into()),
+                name: Some("  My Custom Font  ".into()),
+            },
+        );
+        let label = next.labels.iter().find(|l| l.id == 9).unwrap();
+        assert_eq!(label.font_file.as_deref(), Some("font-0123456789abcdef.ttf"));
+        assert_eq!(label.font_name.as_deref(), Some("My Custom Font"));
+
+        // Blank names are stored as None.
+        let blank = apply_ok(
+            &next,
+            Action::SetLabelFont {
+                id: 9,
+                file: Some("font-0123456789abcdef.ttf".into()),
+                name: Some("   ".into()),
+            },
+        );
+        assert_eq!(blank.labels.iter().find(|l| l.id == 9).unwrap().font_name, None);
+
+        // Clearing removes both file and display name.
+        let cleared = apply_ok(
+            &next,
+            Action::SetLabelFont { id: 9, file: None, name: None },
+        );
+        let label = cleared.labels.iter().find(|l| l.id == 9).unwrap();
+        assert!(label.font_file.is_none() && label.font_name.is_none());
+
+        // Choosing a built-in font clears the custom font.
+        let builtin = apply_ok(
+            &next,
+            Action::UpdateLabel {
+                id: 9,
+                patch: LabelPatch { font: Some(2.0), ..Default::default() },
+            },
+        );
+        let label = builtin.labels.iter().find(|l| l.id == 9).unwrap();
+        assert_eq!(label.font, 2);
+        assert!(label.font_file.is_none() && label.font_name.is_none());
+
+        // Invalid managed names are rejected.
+        for bad in ["../evil.ttf", "fonts/evil.ttf", "evil.txt", ""] {
+            let err = apply(
+                &p,
+                &Action::SetLabelFont {
+                    id: 9,
+                    file: Some(bad.into()),
+                    name: None,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err, "Invalid font file");
+        }
+        let err = apply(
+            &p,
+            &Action::SetLabelFont {
+                id: 999,
+                file: Some("font-0123456789abcdef.ttf".into()),
+                name: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "Label not found");
+
+        let mut locked = p.clone();
+        locked.labels.iter_mut().find(|l| l.id == 9).unwrap().locked = true;
+        let err = apply(
+            &locked,
+            &Action::SetLabelFont {
+                id: 9,
+                file: Some("font-0123456789abcdef.ttf".into()),
+                name: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, LOCKED_MESSAGE);
+
+        // Wire shape: camelCase action type and optional file/name.
+        let action: Action = serde_json::from_value(json!({
+            "type": "setLabelFont",
+            "id": 9,
+            "file": "font-0123456789abcdef.ttf",
+            "name": "My Font"
+        }))
+        .unwrap();
+        assert!(matches!(
+            action,
+            Action::SetLabelFont { id: 9, file: Some(ref f), name: Some(ref n) }
+                if f == "font-0123456789abcdef.ttf" && n == "My Font"
+        ));
+        assert_eq!(
+            serde_json::to_value(&action).unwrap(),
+            json!({
+                "type": "setLabelFont",
+                "id": 9,
+                "file": "font-0123456789abcdef.ttf",
+                "name": "My Font"
+            })
+        );
+        let clear: Action = serde_json::from_value(json!({
+            "type": "setLabelFont",
+            "id": 9,
+            "file": null,
+            "name": null
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&clear).unwrap(),
+            json!({"type": "setLabelFont", "id": 9, "file": null, "name": null})
+        );
     }
 
     #[test]

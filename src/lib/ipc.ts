@@ -5,6 +5,7 @@ import type {
   BakeEvent,
   Bootstrap,
   EnclosureArt,
+  FontInfo,
   Preflight,
   PreviewFrame,
   PreviewMeta,
@@ -286,6 +287,77 @@ export const ipc = {
       return invoke<string>("artwork_data_url", { file });
     }
     return `/api/artwork?file=${encodeURIComponent(file)}`;
+  },
+
+  /**
+   * Lets the user choose a font file and imports it into the core's managed
+   * fonts folder. Returns null when the picker is cancelled.
+   */
+  async importFont(): Promise<FontInfo | null> {
+    if (isTauri) {
+      const selected = await openDialog({
+        title: "Import font",
+        multiple: false,
+        filters: [{ name: "Font files", extensions: ["ttf", "otf", "woff", "woff2"] }],
+      });
+      if (!selected || Array.isArray(selected)) {
+        return null;
+      }
+      return invoke<FontInfo>("import_font", { path: selected });
+    }
+    return new Promise((resolve, reject) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2";
+      input.style.display = "none";
+      input.onchange = () => {
+        const file = input.files?.[0];
+        input.remove();
+        if (!file) {
+          resolve(null);
+          return;
+        }
+        file
+          .arrayBuffer()
+          .then(async (buffer) => {
+            const response = await fetch(
+              `/api/font/import?name=${encodeURIComponent(file.name)}`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/octet-stream" },
+                body: buffer,
+              },
+            );
+            if (!response.ok) {
+              let message = `Font import failed (${response.status})`;
+              try {
+                const data = (await response.json()) as { error?: string };
+                if (data.error) {
+                  message = data.error;
+                }
+              } catch {
+                // Keep the status message when the body was not JSON.
+              }
+              throw new Error(message);
+            }
+            resolve((await response.json()) as FontInfo);
+          })
+          .catch(reject);
+      };
+      document.body.appendChild(input);
+      input.click();
+    });
+  },
+
+  /**
+   * Resolves a URL for a managed custom font file: a data URL on desktop or a
+   * dev-bridge URL in the browser.
+   */
+  async fontSrc(file: string): Promise<string> {
+    if (isTauri) {
+      return invoke<string>("font_data_url", { file });
+    }
+    return `/api/font?file=${encodeURIComponent(file)}`;
   },
 
   async openFolder(path: string): Promise<void> {

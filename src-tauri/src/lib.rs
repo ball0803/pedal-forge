@@ -6,6 +6,7 @@ pub mod art;
 pub mod asset;
 pub mod components;
 pub mod cycles;
+pub mod font;
 pub mod layers;
 pub mod model;
 pub mod preview;
@@ -453,6 +454,18 @@ fn artwork_data_url(file: String) -> Result<String, String> {
     art::data_url(&file)
 }
 
+/// Validates and imports a user-chosen font into the managed fonts folder.
+#[tauri::command]
+fn import_font(path: String) -> Result<font::FontInfo, String> {
+    font::import_file(&path)
+}
+
+/// Returns a data URL for a managed font file so the interface can preview it.
+#[tauri::command]
+fn font_data_url(file: String) -> Result<String, String> {
+    font::data_url(&file)
+}
+
 // ----------------------------------------------------------------------------- project validation
 
 fn ensure_finite(v: f32, what: &str) -> Result<(), String> {
@@ -570,6 +583,24 @@ fn validate_project(project: &mut Project) -> Result<(), String> {
         ensure_finite(label.rotation, &format!("{what}.rotation"))?;
         ensure_rgb(label.color, &format!("{what}.color"))?;
         normalize_stored_gradient(&mut label.gradient);
+        if label.font >= model::FONT_COUNT {
+            label.font = 0;
+        }
+        if let Some(file) = label.font_file.clone() {
+            if !font::valid_file_name(&file) {
+                label.font_file = None;
+                label.font_name = None;
+            }
+        } else {
+            label.font_name = None;
+        }
+        ensure_finite(label.letter_spacing, &format!("{what}.letter_spacing"))?;
+        ensure_finite(label.line_height, &format!("{what}.line_height"))?;
+        label.letter_spacing = label.letter_spacing.clamp(-0.2, 1.0);
+        label.line_height = label.line_height.clamp(0.5, 3.0);
+        if label.font_weight != 0 {
+            label.font_weight = label.font_weight.clamp(100, 900);
+        }
     }
 
     crate::layers::normalize(project);
@@ -618,6 +649,8 @@ pub fn run(startup_view3d: bool) {
             read_project,
             import_artwork,
             artwork_data_url,
+            import_font,
+            font_data_url,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the Pedal Forge application");

@@ -2205,6 +2205,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "ttf-parser",
  "zip",
 ]
 

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use pedal_forge_lib::actions::{self, Action};
 use pedal_forge_lib::art;
+use pedal_forge_lib::font;
 use pedal_forge_lib::model::Project;
 use pedal_forge_lib::preview::{self, RenderRequest};
 use pedal_forge_lib::settings::{self, Settings};
@@ -154,6 +155,27 @@ fn handle_artwork_get(file: &str) -> Response {
     }
 }
 
+fn handle_font_import(body: &[u8], name: &str) -> Response {
+    match font::import_bytes(name, body) {
+        Ok(imported) => Response::ok_json(&imported),
+        Err(e) => Response::error(400, e),
+    }
+}
+
+fn handle_font_get(file: &str) -> Response {
+    let Some(path) = font::resolve_path(file) else {
+        return Response::error(404, "Font file not found");
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => Response {
+            status: 200,
+            content_type: font::mime_for(file),
+            body: bytes,
+        },
+        Err(e) => Response::error(500, format!("Could not read font: {e}")),
+    }
+}
+
 fn response_for(method: &str, target: &str, body: &[u8]) -> Response {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if method == "OPTIONS" {
@@ -178,6 +200,14 @@ fn response_for(method: &str, target: &str, body: &[u8]) -> Response {
         ("GET", "/artwork") => match query_param(query, "file") {
             Some(file) => handle_artwork_get(&file),
             None => Response::error(400, "Missing artwork file"),
+        },
+        ("POST", "/font/import") => {
+            let name = query_param(query, "name").unwrap_or_else(|| "font.ttf".into());
+            handle_font_import(body, &name)
+        }
+        ("GET", "/font") => match query_param(query, "file") {
+            Some(file) => handle_font_get(&file),
+            None => Response::error(400, "Missing font file"),
         },
         _ => Response::error(404, "not found"),
     }

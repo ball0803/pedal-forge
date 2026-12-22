@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useAppStore } from "@/state/store";
 import { useKeyboard } from "@/hooks/useKeyboard";
 import { APP_TAGLINE, APP_WORDMARK, BOOT_ERROR_TITLE, BOOT_MESSAGE } from "@/lib/labels";
+import { ensureCustomFont } from "@/lib/customFonts";
 import { MenuBar } from "@/components/MenuBar";
 import { Toolbar } from "@/components/Toolbar";
 import { LeftPanel } from "@/components/LeftPanel";
@@ -61,12 +62,26 @@ export function App() {
   const bootError = useAppStore((s) => s.bootError);
   const dialog = useAppStore((s) => s.dialog);
   const bootstrap = useAppStore((s) => s.bootstrap);
+  const labelFontKey = useAppStore((s) =>
+    (s.project?.labels ?? [])
+      .map((label) => label.font_file ?? "")
+      .filter(Boolean)
+      .join("|"),
+  );
 
   useKeyboard();
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    for (const file of labelFontKey.split("|")) {
+      if (file) {
+        void ensureCustomFont(file);
+      }
+    }
+  }, [labelFontKey]);
 
   if (!project) {
     return (

@@ -247,6 +247,69 @@ pub struct Enclosure {
     pub art: Option<EnclosureArt>,
 }
 
+/// Number of built-in label fonts (indexes 0..=FONT_COUNT - 1).
+pub const FONT_COUNT: u8 = 13;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl TextAlign {
+    fn is_default(&self) -> bool {
+        matches!(self, TextAlign::Center)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            TextAlign::Left => "Left",
+            TextAlign::Center => "Center",
+            TextAlign::Right => "Right",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+impl TextTransform {
+    fn is_default(&self) -> bool {
+        matches!(self, TextTransform::None)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            TextTransform::None => "None",
+            TextTransform::Uppercase => "Uppercase",
+            TextTransform::Lowercase => "Lowercase",
+            TextTransform::Capitalize => "Capitalize",
+        }
+    }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+fn default_line_height() -> f32 {
+    1.2
+}
+fn is_default_line_height(v: &f32) -> bool {
+    (*v - 1.2).abs() < 1e-6
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Label {
     /// Stable identity, unique within a project.
@@ -260,7 +323,27 @@ pub struct Label {
     #[serde(default)]
     pub gradient: Option<Gradient>,
     pub rotation: f32, // degrees
-    pub font: u8,      // 0 Barlow Condensed SemiBold, 1 Barlow Medium
+    pub font: u8,      // built-in index: 0 Barlow Condensed, 1 Anton, 2 Montserrat ... 12 Stardos Stencil
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub font_weight: u16, // 0 = auto/natural, else 100..=900
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strikethrough: bool,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub letter_spacing: f32, // em
+    #[serde(default = "default_line_height", skip_serializing_if = "is_default_line_height")]
+    pub line_height: f32, // 1.2
+    #[serde(default, skip_serializing_if = "TextAlign::is_default")]
+    pub text_align: TextAlign,
+    #[serde(default, skip_serializing_if = "TextTransform::is_default")]
+    pub text_transform: TextTransform,
     /// Layer visibility (hidden layers are skipped by previews and exports).
     #[serde(default = "default_true")]
     pub visible: bool,
@@ -773,12 +856,12 @@ pub fn default_project() -> Project {
     });
 
     let labels = vec![
-        Label { id: alloc_id(), text: "VELVET DRIVE".into(), x: 0.0, z: -54.0, size: 3.4, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "DRIVE".into(), x: -17.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "TONE".into(), x: 0.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "LEVEL".into(), x: 17.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "STATUS".into(), x: -19.0, z: -5.5, size: 1.8, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
-        Label { id: alloc_id(), text: "MODE".into(), x: 19.0, z: -5.5, size: 1.8, color: dark_text, gradient: None, rotation: 0.0, font: 0, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "VELVET DRIVE".into(), x: 0.0, z: -54.0, size: 3.4, color: dark_text, gradient: None, rotation: 0.0, font: 0, font_file: None, font_name: None, font_weight: 0, italic: false, underline: false, strikethrough: false, letter_spacing: 0.0, line_height: 1.2, text_align: TextAlign::Center, text_transform: TextTransform::None, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "DRIVE".into(), x: -17.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, font_file: None, font_name: None, font_weight: 0, italic: false, underline: false, strikethrough: false, letter_spacing: 0.0, line_height: 1.2, text_align: TextAlign::Center, text_transform: TextTransform::None, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "TONE".into(), x: 0.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, font_file: None, font_name: None, font_weight: 0, italic: false, underline: false, strikethrough: false, letter_spacing: 0.0, line_height: 1.2, text_align: TextAlign::Center, text_transform: TextTransform::None, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "LEVEL".into(), x: 17.0, z: -26.0, size: 2.35, color: dark_text, gradient: None, rotation: 0.0, font: 0, font_file: None, font_name: None, font_weight: 0, italic: false, underline: false, strikethrough: false, letter_spacing: 0.0, line_height: 1.2, text_align: TextAlign::Center, text_transform: TextTransform::None, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "STATUS".into(), x: -19.0, z: -5.5, size: 1.8, color: dark_text, gradient: None, rotation: 0.0, font: 0, font_file: None, font_name: None, font_weight: 0, italic: false, underline: false, strikethrough: false, letter_spacing: 0.0, line_height: 1.2, text_align: TextAlign::Center, text_transform: TextTransform::None, visible: true, locked: false, color_tag: 0 },
+        Label { id: alloc_id(), text: "MODE".into(), x: 19.0, z: -5.5, size: 1.8, color: dark_text, gradient: None, rotation: 0.0, font: 0, font_file: None, font_name: None, font_weight: 0, italic: false, underline: false, strikethrough: false, letter_spacing: 0.0, line_height: 1.2, text_align: TextAlign::Center, text_transform: TextTransform::None, visible: true, locked: false, color_tag: 0 },
     ];
 
     let next_id = next_id;

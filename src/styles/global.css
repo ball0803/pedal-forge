@@ -9,11 +9,155 @@
 }
 
 @font-face {
-  font-family: "Barlow";
-  font-weight: 500;
+  font-family: "Anton";
+  font-weight: 400;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/Barlow-Medium.ttf") format("truetype");
+  src: url("/fonts/Anton-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Montserrat";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Montserrat-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Montserrat";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Montserrat-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Fredoka";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Fredoka-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Fredoka";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Fredoka-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Playfair Display";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/PlayfairDisplay-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Playfair Display";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/PlayfairDisplay-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "EB Garamond";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/EBGaramond-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "EB Garamond";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/EBGaramond-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Alfa Slab One";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/AlfaSlabOne-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Rye";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Rye-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Space Mono";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/SpaceMono-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Space Mono";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/SpaceMono-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Kaushan Script";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/KaushanScript-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Righteous";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Righteous-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Orbitron";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Orbitron-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Orbitron";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/Orbitron-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Stardos Stencil";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/StardosStencil-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Stardos Stencil";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/StardosStencil-Bold.ttf") format("truetype");
 }
 
 *,
@@ -626,6 +770,17 @@ pre {
 .text-input:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.text-area {
+  height: auto;
+  min-height: 44px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font: inherit;
+  font-size: var(--text-base);
+  line-height: 1.35;
+  resize: vertical;
 }
 
 /* Select ------------------------------------------------------------------- */

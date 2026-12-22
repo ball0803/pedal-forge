@@ -171,6 +171,15 @@ export interface Background {
   locked: boolean;
 }
 
+export type TextAlign = "Left" | "Center" | "Right";
+export type TextTransform = "None" | "Uppercase" | "Lowercase" | "Capitalize";
+
+/** A custom font imported into the core's managed fonts folder. */
+export interface FontInfo {
+  file: string;
+  name: string;
+}
+
 export interface Label {
   id: number;
   text: string;
@@ -183,8 +192,22 @@ export interface Label {
   gradient?: Gradient | null;
   /** Degrees. */
   rotation: number;
-  /** 0 = Barlow Condensed SemiBold, 1 = Barlow Medium. */
+  /** Built-in font index (0..12). */
   font: number;
+  /** Managed custom font file; takes precedence over `font` when present. */
+  font_file?: string | null;
+  font_name?: string | null;
+  /** 0 = natural/auto weight, otherwise 100..900. */
+  font_weight?: number;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  /** Tracking in em units, -0.2..1.0. */
+  letter_spacing?: number;
+  /** Line height multiplier, 0.5..3.0. */
+  line_height?: number;
+  text_align?: TextAlign;
+  text_transform?: TextTransform;
   /** Layer visibility; hidden layers are skipped by previews and exports. */
   visible: boolean;
   /** Locked layers stay selectable in the Layers panel but cannot be edited. */
@@ -378,6 +401,14 @@ export interface LabelPatch {
   color?: Rgb;
   rotation?: number;
   font?: number;
+  font_weight?: number;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  letter_spacing?: number;
+  line_height?: number;
+  text_align?: TextAlign;
+  text_transform?: TextTransform;
 }
 
 export interface LightPatch {
@@ -457,6 +488,7 @@ export type Action =
   | { type: "deleteLabel"; id: number }
   | { type: "updateLabel"; id: number; patch: LabelPatch }
   | { type: "setLabelGradient"; id: number; gradient: Gradient | null }
+  | { type: "setLabelFont"; id: number; file: string | null; name: string | null }
   | { type: "addLight"; kind: LightKind }
   | { type: "duplicateLight"; id: number }
   | { type: "deleteLight"; id: number }
@@ -493,8 +525,17 @@ export interface LabelMeta {
   font_rel: number;
   /** Degrees. */
   rotation: number;
-  /** 0 = Condensed SemiBold, 1 = Barlow Medium. */
+  /** Built-in font index (0..12). */
   font: number;
+  font_file?: string | null;
+  font_weight?: number;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  letter_spacing?: number;
+  line_height?: number;
+  text_align?: TextAlign;
+  text_transform?: TextTransform;
   color: Rgb;
   visible: boolean;
 }

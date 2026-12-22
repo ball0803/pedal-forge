@@ -28,6 +28,7 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 png = "0.17"
 resvg = "0.45"
 base64 = "0.22"
+ttf-parser = "0.25"
 
 [profile.dev]
 opt-level = 2

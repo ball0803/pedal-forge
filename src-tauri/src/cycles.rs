@@ -359,10 +359,20 @@ pub fn spec_json_with_projection(
         .labels
         .iter()
         .map(|l| {
+            let font_path = l
+                .font_file
+                .as_ref()
+                .and_then(|f| crate::font::resolve_path(f))
+                .map(|p| p.to_string_lossy().into_owned());
             serde_json::json!({
                 "text": l.text, "x": l.x, "z": l.z, "size": l.size,
                 "color": l.color, "gradient": gradient_json(l.gradient.as_ref()),
                 "rotation": l.rotation, "font": l.font,
+                "font_file": l.font_file, "font_path": font_path, "font_name": l.font_name,
+                "font_weight": l.font_weight, "italic": l.italic, "underline": l.underline,
+                "strikethrough": l.strikethrough, "letter_spacing": l.letter_spacing,
+                "line_height": l.line_height,
+                "text_align": l.text_align.label(), "text_transform": l.text_transform.label(),
             })
         })
         .collect();
@@ -527,7 +537,28 @@ pub fn preflight(blender_override: Option<&Path>) -> Result<PathBuf, String> {
             script.display()
         ));
     }
-    for font in ["BarlowCondensed-SemiBold.ttf", "Barlow-Medium.ttf"] {
+    for font in [
+        "BarlowCondensed-SemiBold.ttf",
+        "Anton-Regular.ttf",
+        "Montserrat-Regular.ttf",
+        "Montserrat-Bold.ttf",
+        "Fredoka-Regular.ttf",
+        "Fredoka-Bold.ttf",
+        "PlayfairDisplay-Regular.ttf",
+        "PlayfairDisplay-Bold.ttf",
+        "EBGaramond-Regular.ttf",
+        "EBGaramond-Bold.ttf",
+        "AlfaSlabOne-Regular.ttf",
+        "Rye-Regular.ttf",
+        "SpaceMono-Regular.ttf",
+        "SpaceMono-Bold.ttf",
+        "KaushanScript-Regular.ttf",
+        "Righteous-Regular.ttf",
+        "Orbitron-Regular.ttf",
+        "Orbitron-Bold.ttf",
+        "StardosStencil-Regular.ttf",
+        "StardosStencil-Bold.ttf",
+    ] {
         let p = res_dir.join("assets").join("fonts").join(font);
         if !p.exists() {
             return Err(format!("Missing font asset {}. Reinstall Pedal Forge.", p.display()));
@@ -824,10 +855,23 @@ pub fn bake_cycles_with(
     let labels_json: Vec<serde_json::Value> = project
         .labels
         .iter()
-        .map(|l| serde_json::json!({
-            "text": l.text, "x": l.x, "z": l.z, "size": l.size,
-            "rotation": l.rotation, "gradient": gradient_json(l.gradient.as_ref()),
-        }))
+        .map(|l| {
+            let font_path = l
+                .font_file
+                .as_ref()
+                .and_then(|f| crate::font::resolve_path(f))
+                .map(|p| p.to_string_lossy().into_owned());
+            serde_json::json!({
+                "text": l.text, "x": l.x, "z": l.z, "size": l.size,
+                "rotation": l.rotation, "gradient": gradient_json(l.gradient.as_ref()),
+                "font": l.font,
+                "font_file": l.font_file, "font_path": font_path, "font_name": l.font_name,
+                "font_weight": l.font_weight, "italic": l.italic, "underline": l.underline,
+                "strikethrough": l.strikethrough, "letter_spacing": l.letter_spacing,
+                "line_height": l.line_height,
+                "text_align": l.text_align.label(), "text_transform": l.text_transform.label(),
+            })
+        })
         .collect();
     let layout = serde_json::json!({
         "version": 3,
@@ -1055,6 +1099,50 @@ mod tests {
         assert!(spec["parts"][0]["gradient_frame"]["hx"].as_f64().unwrap() > 0.0);
         assert!(spec["parts"][0]["gradient_frame"]["hz"].as_f64().unwrap() > 0.0);
         assert_eq!(spec["labels"][0]["gradient"]["kind"], "linear");
+    }
+
+    #[test]
+    fn spec_includes_label_typography_fields() {
+        let mut p = default_project();
+        let spec = spec_json(&p);
+        let label = &spec["labels"][0];
+        assert!(label.get("font_file").is_some());
+        assert!(label["font_file"].is_null());
+        assert!(label.get("font_path").is_some());
+        assert!(label["font_path"].is_null());
+        assert!(label.get("font_name").is_some());
+        assert_eq!(label["font_weight"], 0);
+        assert_eq!(label["italic"], false);
+        assert_eq!(label["underline"], false);
+        assert_eq!(label["strikethrough"], false);
+        assert_eq!(label["letter_spacing"], 0.0);
+        assert!((label["line_height"].as_f64().unwrap() - 1.2).abs() < 1e-5);
+        assert_eq!(label["text_align"], "Center");
+        assert_eq!(label["text_transform"], "None");
+
+        p.labels[0].font_file = Some("font-missing-typography-test.ttf".into());
+        p.labels[0].font_name = Some("Test Font".into());
+        p.labels[0].font_weight = 600;
+        p.labels[0].italic = true;
+        p.labels[0].underline = true;
+        p.labels[0].strikethrough = true;
+        p.labels[0].letter_spacing = 0.15;
+        p.labels[0].line_height = 1.5;
+        p.labels[0].text_align = crate::model::TextAlign::Left;
+        p.labels[0].text_transform = crate::model::TextTransform::Uppercase;
+        let custom = spec_json(&p);
+        let label = &custom["labels"][0];
+        assert_eq!(label["font_file"], "font-missing-typography-test.ttf");
+        assert!(label["font_path"].is_null());
+        assert_eq!(label["font_name"], "Test Font");
+        assert_eq!(label["font_weight"], 600);
+        assert_eq!(label["italic"], true);
+        assert_eq!(label["underline"], true);
+        assert_eq!(label["strikethrough"], true);
+        assert!((label["letter_spacing"].as_f64().unwrap() - 0.15).abs() < 1e-5);
+        assert_eq!(label["line_height"], 1.5);
+        assert_eq!(label["text_align"], "Left");
+        assert_eq!(label["text_transform"], "Uppercase");
     }
 
     #[test]

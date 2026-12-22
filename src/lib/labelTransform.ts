@@ -1,4 +1,5 @@
 import { clamp } from "./format";
+import { applyLabelTextTransform } from "./labelStyle";
 import { rotateTopLocal } from "./partTransform";
 import type {
   AssetMeta,
@@ -7,6 +8,7 @@ import type {
   Label,
   LabelMeta,
   LabelPatch,
+  TextAlign,
 } from "./types";
 
 /**
@@ -74,9 +76,13 @@ function glyphAdvanceEm(char: string, condensed: boolean): number {
   return condensed ? 0.38 : 0.5;
 }
 
+function isCondensedFont(font: number): boolean {
+  return font === 0 || font === 1 || font === 12;
+}
+
 /** Approximate advance width of the text in em units for the chosen font. */
 export function labelTextWidthEm(text: string, font: number): number {
-  const condensed = font !== 1;
+  const condensed = isCondensedFont(font);
   let width = 0;
   for (const char of text) {
     width += glyphAdvanceEm(char, condensed);
@@ -84,16 +90,57 @@ export function labelTextWidthEm(text: string, font: number): number {
   return width;
 }
 
+export interface LabelSelectionBox {
+  x0: number;
+  x1: number;
+  hz: number;
+}
+
+/**
+ * Alignment-aware text bounds in top-view millimetres, relative to the
+ * label's anchor point. Multiline text and letter spacing expand the box.
+ */
+export function labelSelectionBox(
+  label: Pick<Label, "text" | "size" | "font" | "rotation"> & Partial<Label>,
+): LabelSelectionBox {
+  const em = labelFontSizeMm(label);
+  const condensed = isCondensedFont(label.font);
+  const text = applyLabelTextTransform(label.text, label.text_transform);
+  const lines = text.split("\n");
+  const spacing = label.letter_spacing ?? 0;
+  const lineHeight = label.line_height ?? 1.2;
+  let width = 0;
+  for (const line of lines) {
+    let advance = 0;
+    for (const char of line) {
+      advance += glyphAdvanceEm(char, condensed);
+    }
+    width = Math.max(width, (advance + line.length * spacing) * em);
+  }
+  width = Math.max(em * 0.5, width);
+  const height = em * (1 + (lines.length - 1) * lineHeight);
+  const align = label.text_align ?? "Center";
+  let x0: number;
+  let x1: number;
+  if (align === "Left") {
+    x0 = 0;
+    x1 = width;
+  } else if (align === "Right") {
+    x0 = -width;
+    x1 = 0;
+  } else {
+    x0 = -width / 2;
+    x1 = width / 2;
+  }
+  return { x0, x1, hz: height / 2 + LABEL_SELECTION_PADDING_MM };
+}
+
 /** Oriented half extents of a label's selection rectangle in top-view mm. */
 export function labelSelectionHalfExtents(
-  label: Pick<Label, "text" | "size" | "font">,
+  label: Pick<Label, "text" | "size" | "font" | "rotation"> & Partial<Label>,
 ): { hx: number; hz: number } {
-  const em = labelFontSizeMm(label);
-  const width = Math.max(em * 0.5, labelTextWidthEm(label.text, label.font) * em);
-  return {
-    hx: width * 0.5 + LABEL_SELECTION_PADDING_MM,
-    hz: em * 0.5 + LABEL_SELECTION_PADDING_MM,
-  };
+  const { x0, x1, hz } = labelSelectionBox(label);
+  return { hx: Math.max(Math.abs(x0), Math.abs(x1)), hz };
 }
 
 /**
@@ -101,17 +148,17 @@ export function labelSelectionHalfExtents(
  * top-left, top-right, bottom-right, bottom-left before rotation.
  */
 export function labelSelectionTopCorners(
-  label: Pick<Label, "text" | "size" | "font" | "rotation">,
+  label: Pick<Label, "text" | "size" | "font" | "rotation"> & Partial<Label>,
   x: number,
   z: number,
 ): { x: number; z: number }[] {
-  const { hx, hz } = labelSelectionHalfExtents(label);
+  const { x0, x1, hz } = labelSelectionBox(label);
   const rotation = label.rotation ?? 0;
   const local: [number, number][] = [
-    [-hx, -hz],
-    [hx, -hz],
-    [hx, hz],
-    [-hx, hz],
+    [x0, -hz],
+    [x1, -hz],
+    [x1, hz],
+    [x0, hz],
   ];
   return local.map(([lx, lz]) => {
     const offset = rotateTopLocal(lx, lz, rotation);
@@ -121,7 +168,7 @@ export function labelSelectionTopCorners(
 
 /** Selection corners on the label's top-face plane (world millimetres). */
 export function labelSelectionWorldCorners(
-  label: Pick<Label, "text" | "size" | "font" | "rotation">,
+  label: Pick<Label, "text" | "size" | "font" | "rotation"> & Partial<Label>,
   enc: Pick<Enclosure, "h">,
   x: number,
   z: number,
@@ -190,17 +237,19 @@ function unprojectToTopPlane(
  * and perspective convergence as geometry built into the pedal.
  */
 function overlayTransformOnPlane(
-  meta: Pick<LabelMeta, "u" | "v" | "rotation">,
+  meta: Pick<LabelMeta, "rotation"> & { u?: number; v?: number },
   cam: CameraMeta | null | undefined,
   topY: number,
   frameW: number,
   frameH: number,
+  align: TextAlign = "Center",
 ): string {
-  const rotateFallback = `translate(-50%, -50%) rotate(${meta.rotation}deg)`;
+  const tx = align === "Left" ? "0%" : align === "Right" ? "-100%" : "-50%";
+  const rotateFallback = `translate(${tx}, -50%) rotate(${meta.rotation}deg)`;
   if (!cam || frameW <= 0 || frameH <= 0) {
     return rotateFallback;
   }
-  const anchor = unprojectToTopPlane(cam, meta.u, meta.v, topY);
+  const anchor = unprojectToTopPlane(cam, meta.u ?? 0.5, meta.v ?? 0.5, topY);
   if (!anchor) {
     return rotateFallback;
   }
@@ -287,18 +336,30 @@ function overlayTransformOnPlane(
     return rotateFallback;
   }
   const formatted = values.map((value) => Number(value.toFixed(6))).join(", ");
-  return `translate(-50%, -50%) matrix3d(${formatted})`;
+  return `translate(${tx}, -50%) matrix3d(${formatted})`;
 }
 
 /** CSS transform for a label overlay on the enclosure's top face. */
 export function labelOverlayTransform(
-  meta: Pick<LabelMeta, "u" | "v" | "rotation">,
+  meta: Pick<LabelMeta, "rotation"> & { u?: number; v?: number },
   cam: CameraMeta | null | undefined,
   enc: Pick<Enclosure, "h">,
   frameW: number,
   frameH: number,
+  align: TextAlign = "Center",
 ): string {
-  return overlayTransformOnPlane(meta, cam, labelTopY(enc), frameW, frameH);
+  return overlayTransformOnPlane(meta, cam, labelTopY(enc), frameW, frameH, align);
+}
+
+/** CSS transform-origin matching a label's horizontal text alignment. */
+export function labelTransformOrigin(align: TextAlign = "Center"): string {
+  if (align === "Left") {
+    return "left center";
+  }
+  if (align === "Right") {
+    return "right center";
+  }
+  return "center";
 }
 
 /** CSS transform for an asset image overlay on the enclosure's top face. */

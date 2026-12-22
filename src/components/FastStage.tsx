@@ -47,12 +47,14 @@ import {
   labelOverlayTransform,
   labelResizePatch,
   labelSelectionTopCorners,
+  labelTransformOrigin,
 } from "@/lib/labelTransform";
 import {
   componentDef,
   sliderGrooveHalfExtents,
   sliderHalfExtents,
 } from "@/lib/components";
+import { labelTextAlign, labelTypographyStyle } from "@/lib/labelStyle";
 import { snapPartMove, snapThresholdMm, type SnapGuide } from "@/lib/snapping";
 import {
   effectiveLayerFlags,
@@ -66,8 +68,6 @@ import {
   CANVAS_FAST_LABEL,
   CANVAS_HINT_FAST_IDLE,
   CANVAS_HINT_FAST_SELECTED,
-  FONT_FAMILIES,
-  FONT_WEIGHTS,
   MATERIAL_USES_COLOR,
   PREVIEW_TITLE,
   STAGE_FAST_LIVE,
@@ -3104,6 +3104,7 @@ export function FastStage() {
             <div className="stage-labels" aria-hidden="true">
               {visibleLabels.map(({ label, u, v, fontRel }) => {
                 const source = labelsById.get(label.id);
+                const align = labelTextAlign(label);
                 const interactive =
                   !!source && !layerFlags.lockedLabels.has(label.id);
                 const inkStyle =
@@ -3118,10 +3119,16 @@ export function FastStage() {
                       top: `${v * 100}%`,
                       fontSize: `${fontRel * frameW}px`,
                       ...inkStyle,
-                      fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
-                      fontWeight: FONT_WEIGHTS[label.font] ?? 600,
-                      transform: `translate(-50%, -50%) rotate(${label.rotation}deg)`,
-                      transformOrigin: "center",
+                      ...labelTypographyStyle(label),
+                      transform: labelOverlayTransform(
+                        label,
+                        null,
+                        enc,
+                        frameW,
+                        frameH,
+                        align,
+                      ),
+                      transformOrigin: labelTransformOrigin(align),
                     }}
                   >
                     {label.text}
@@ -3171,32 +3178,37 @@ export function FastStage() {
               )}
               {previewFrame && previewLabels.length > 0 && (
                 <div className="stage-labels" aria-hidden="true">
-                  {previewLabels.map((label) => (
-                    <span
-                      key={label.id}
-                      className="stage-label"
-                      style={{
-                        left: `${label.u * 100}%`,
-                        top: `${label.v * 100}%`,
-                        fontSize: `${label.font_rel * frameW}px`,
-                        ...(gradientTextStyle(labelsById.get(label.id)?.gradient) ?? {
-                          color: rgbCss(label.color),
-                        }),
-                        fontFamily: FONT_FAMILIES[label.font] ?? FONT_FAMILIES[0],
-                        fontWeight: FONT_WEIGHTS[label.font] ?? 600,
-                        transform: labelOverlayTransform(
-                          label,
-                          previewFrame.meta.camera,
-                          enc,
-                          frameW,
-                          frameH,
-                        ),
-                        transformOrigin: "center",
-                      }}
-                    >
-                      {label.text}
-                    </span>
-                  ))}
+                  {previewLabels.map((label) => {
+                    const source = labelsById.get(label.id);
+                    const typo = source ?? label;
+                    const align = labelTextAlign(typo);
+                    return (
+                      <span
+                        key={label.id}
+                        className="stage-label"
+                        style={{
+                          left: `${label.u * 100}%`,
+                          top: `${label.v * 100}%`,
+                          fontSize: `${label.font_rel * frameW}px`,
+                          ...(gradientTextStyle(source?.gradient) ?? {
+                            color: rgbCss(label.color),
+                          }),
+                          ...labelTypographyStyle(typo),
+                          transform: labelOverlayTransform(
+                            label,
+                            previewFrame.meta.camera,
+                            enc,
+                            frameW,
+                            frameH,
+                            align,
+                          ),
+                          transformOrigin: labelTransformOrigin(align),
+                        }}
+                      >
+                        {label.text}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
               <button
