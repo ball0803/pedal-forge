@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Label, Part, Project } from "@/lib/types";
 import { DEFAULT_BACKGROUND } from "@/lib/background";
 import { createInitialData, useAppStore, type AppState } from "@/state/store";
@@ -355,5 +355,90 @@ describe("LayersPanel", () => {
     expect(backgroundRow.textContent).toContain("Colour · No floor");
     fireEvent.keyDown(backgroundRow, { key: " " });
     expect(select).toHaveBeenCalledWith({ kind: "background" });
+  });
+
+  it("scrolls the dock to the selected layer when the selection changes", () => {
+    const original = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollIntoView",
+    );
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: scrollIntoView,
+    });
+    try {
+      render(<LayersPanel project={makeProject()} />);
+      scrollIntoView.mockClear();
+      act(() => {
+        useAppStore.setState({ selection: { kind: "part", id: 2 } });
+      });
+      const row = document.querySelector('[data-layer-key="part:2"]') as HTMLElement;
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+      expect(scrollIntoView.mock.instances[0]).toBe(row);
+    } finally {
+      if (original) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      }
+    }
+  });
+
+  it("scrolls to a selected layer only after its collapsed group is expanded", async () => {
+    const original = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollIntoView",
+    );
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: scrollIntoView,
+    });
+    const collapsed = makeProject();
+    const partsGroup = collapsed.layers[0];
+    if (partsGroup.kind === "group") {
+      partsGroup.group.collapsed = true;
+    }
+    useAppStore.setState({ project: collapsed, selection: { kind: "enclosure" } });
+    dispatch.mockImplementation(async (action) => {
+      if (action.type !== "updateLayerGroup") {
+        return;
+      }
+      const current = useAppStore.getState().project;
+      if (!current) {
+        return;
+      }
+      const next = JSON.parse(JSON.stringify(current)) as Project;
+      const node = next.layers[0];
+      if (node.kind === "group" && node.group.id === action.id) {
+        node.group.collapsed = action.patch.collapsed ?? !node.group.collapsed;
+      }
+      useAppStore.setState({ project: next });
+    });
+    function LiveLayersPanel() {
+      const project = useAppStore((state) => state.project);
+      return project ? <LayersPanel project={project} /> : null;
+    }
+    try {
+      render(<LiveLayersPanel />);
+      scrollIntoView.mockClear();
+      await act(async () => {
+        useAppStore.setState({ selection: { kind: "part", id: 1 } });
+      });
+      const row = document.querySelector('[data-layer-key="part:1"]') as HTMLElement;
+      expect(row).toBeTruthy();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.instances[0]).toBe(row);
+    } finally {
+      if (original) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      }
+    }
   });
 });

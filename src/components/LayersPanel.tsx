@@ -341,6 +341,8 @@ export function LayersPanel({ project }: { project: Project }) {
   const editingRef = useRef<EditingState | null>(null);
   const cancelEditRef = useRef(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollKey = useRef<string | null>(null);
   const lastRevealedSelection = useRef<Selection | null>(null);
   const anchorRef = useRef<LayerTarget | null>(null);
   const visibleTargetsRef = useRef<LayerTarget[]>([]);
@@ -364,6 +366,7 @@ export function LayersPanel({ project }: { project: Project }) {
   useEffect(() => {
     if (selection.kind === "enclosure" || selection.kind === "background") {
       lastRevealedSelection.current = selection;
+      pendingScrollKey.current = null;
       return;
     }
     if (lastRevealedSelection.current === selection) {
@@ -376,8 +379,10 @@ export function LayersPanel({ project }: { project: Project }) {
     }
     const refs = selectionLayerRefs(selection);
     if (refs.length === 0) {
+      pendingScrollKey.current = null;
       return;
     }
+    pendingScrollKey.current = layerRefKey(refs[0]);
     if (enclosureCollapsed) {
       setEnclosureCollapsed(false);
     }
@@ -398,6 +403,22 @@ export function LayersPanel({ project }: { project: Project }) {
         );
     }
   }, [selection]);
+
+  /* Scroll the layer dock to the selected row once its ancestors are expanded. */
+  useEffect(() => {
+    const key = pendingScrollKey.current;
+    if (!key) {
+      return;
+    }
+    const row = scrollRef.current?.querySelector<HTMLElement>(
+      `[data-layer-key="${key}"]`,
+    );
+    if (!row) {
+      return;
+    }
+    pendingScrollKey.current = null;
+    row.scrollIntoView?.({ block: "nearest" });
+  });
 
   /* Close the context menu on outside press, Escape, scroll or resize. */
   useEffect(() => {
@@ -1260,7 +1281,7 @@ export function LayersPanel({ project }: { project: Project }) {
           </button>
         </div>
       </header>
-      <div className="layers-scroll">
+      <div className="layers-scroll" ref={scrollRef}>
         <div className="layers-tree" role="tree" aria-label={LAYERS_TITLE}>
           <div
             role="treeitem"
