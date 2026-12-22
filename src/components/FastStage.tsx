@@ -71,9 +71,10 @@ import {
   effectiveLayerFlags,
   findGroup,
   labelsInDrawOrder,
+  layerTargetKey,
   layerUnitRef,
+  selectionFromTargets,
   selectionLeafRefs,
-  selectionPartIds,
   toggleLayerTargetSelection,
 } from "@/lib/layers";
 import {
@@ -112,6 +113,7 @@ import {
   type PreviewFrame,
   type Project,
   type Rgb,
+  type LayerRef,
 } from "@/lib/types";
 import { useAppStore } from "@/state/store";
 import { GridRuler } from "./GridRuler";
@@ -255,8 +257,8 @@ function pickFast(
   return best ? best.id : null;
 }
 
-/** Visible, unlocked parts whose fast-layout centre falls inside a box-selection rectangle. */
-function fastPartIdsInMarquee(project: Project, box: MarqueeBox): number[] {
+/** Visible, unlocked parts and labels whose fast-layout centre falls inside a box-selection rectangle. */
+function fastMarqueeTargets(project: Project, box: MarqueeBox): LayerRef[] {
   const enc = project.enclosure;
   const ppm = topPpm(enc);
   const flags = effectiveLayerFlags(project);
@@ -264,7 +266,9 @@ function fastPartIdsInMarquee(project: Project, box: MarqueeBox): number[] {
   const maxX = Math.max(box.x0, box.x1);
   const minY = Math.min(box.y0, box.y1);
   const maxY = Math.max(box.y0, box.y1);
-  const ids: number[] = [];
+  const inside = (px: number, py: number): boolean =>
+    px >= minX && px <= maxX && py >= minY && py <= maxY;
+  const targets: LayerRef[] = [];
   for (const part of project.parts) {
     if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
       continue;
@@ -272,11 +276,21 @@ function fastPartIdsInMarquee(project: Project, box: MarqueeBox): number[] {
     const xMm = part.kind === "Jack" ? partCenterX(part, enc) : part.x;
     const px = FACE_CX + xMm * ppm;
     const py = FACE_CY + part.z * ppm;
-    if (px >= minX && px <= maxX && py >= minY && py <= maxY) {
-      ids.push(part.id);
+    if (inside(px, py)) {
+      targets.push({ kind: "part", id: part.id });
     }
   }
-  return ids;
+  for (const label of project.labels) {
+    if (flags.hiddenLabels.has(label.id) || flags.lockedLabels.has(label.id)) {
+      continue;
+    }
+    const px = FACE_CX + label.x * ppm;
+    const py = FACE_CY + label.z * ppm;
+    if (inside(px, py)) {
+      targets.push({ kind: "label", id: label.id });
+    }
+  }
+  return targets;
 }
 
 function roundSvgCoordinate(value: number): number {
@@ -1962,23 +1976,27 @@ export function FastStage() {
               x1: u * LOGICAL_WIDTH,
               y1: v * LOGICAL_HEIGHT,
             };
-            const hitIds = fastPartIdsInMarquee(current, box);
+            const hits = fastMarqueeTargets(current, box);
             if (marqueeDrag.additive) {
-              const merged = [...selectionPartIds(store.selection, current)];
-              for (const id of hitIds) {
-                if (!merged.includes(id)) {
-                  merged.push(id);
+              const merged: LayerRef[] = [];
+              for (const target of selectionLeafRefs(current, store.selection)) {
+                if (target.kind === "part" || target.kind === "label") {
+                  merged.push(target);
+                }
+              }
+              const seen = new Set(merged.map(layerTargetKey));
+              for (const target of hits) {
+                const key = layerTargetKey(target);
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  merged.push(target);
                 }
               }
               if (merged.length > 0) {
-                store.select({ kind: "parts", ids: merged });
+                store.select(selectionFromTargets(merged));
               }
             } else {
-              store.select(
-                hitIds.length > 0
-                  ? { kind: "parts", ids: hitIds }
-                  : { kind: "enclosure" },
-              );
+              store.select(selectionFromTargets(hits));
             }
           }
         }

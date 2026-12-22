@@ -67,9 +67,10 @@ import {
 import {
   effectiveLayerFlags,
   findGroup,
+  layerTargetKey,
   layerUnitRef,
+  selectionFromTargets,
   selectionLeafRefs,
-  selectionPartIds,
   toggleLayerTargetSelection,
 } from "@/lib/layers";
 import { snapPartMove, type SnapGuide } from "@/lib/snapping";
@@ -92,6 +93,7 @@ import {
   type PreviewFrame,
   type PreviewMeta,
   type Project,
+  type LayerRef,
 } from "@/lib/types";
 import { componentDef, sliderHalfExtents } from "@/lib/components";
 import { useAppStore } from "@/state/store";
@@ -501,34 +503,44 @@ function pick3d(
   return { id: best.id, x: best.x, z: best.z };
 }
 
-/** Visible, unlocked parts whose projected centre falls inside a box-selection rectangle. */
-function partIdsInMarquee(
+/** Visible, unlocked parts and labels whose projected centre falls inside a box-selection rectangle. */
+function marqueeTargets(
   project: Project,
   cam: CameraMeta,
   box: MarqueeBox,
-): number[] {
+): LayerRef[] {
   const flags = effectiveLayerFlags(project);
   const minX = Math.min(box.x0, box.x1);
   const maxX = Math.max(box.x0, box.x1);
   const minY = Math.min(box.y0, box.y1);
   const maxY = Math.max(box.y0, box.y1);
-  const ids: number[] = [];
+  const inside = (u: number, v: number): boolean => {
+    const x = u * LOGICAL_WIDTH;
+    const y = v * LOGICAL_HEIGHT;
+    return x >= minX && x <= maxX && y >= minY && y <= maxY;
+  };
+  const targets: LayerRef[] = [];
   for (const part of project.parts) {
     if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
       continue;
     }
     const { center } = partAnchorWorld(part, project.enclosure);
     const projected = projectCamera(cam, center);
-    if (!projected) {
-      continue;
-    }
-    const x = projected.u * LOGICAL_WIDTH;
-    const y = projected.v * LOGICAL_HEIGHT;
-    if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
-      ids.push(part.id);
+    if (projected && inside(projected.u, projected.v)) {
+      targets.push({ kind: "part", id: part.id });
     }
   }
-  return ids;
+  const labelY = labelTopY(project.enclosure);
+  for (const label of project.labels) {
+    if (flags.hiddenLabels.has(label.id) || flags.lockedLabels.has(label.id)) {
+      continue;
+    }
+    const projected = projectCamera(cam, [label.x, labelY, label.z]);
+    if (projected && inside(projected.u, projected.v)) {
+      targets.push({ kind: "label", id: label.id });
+    }
+  }
+  return targets;
 }
 
 /** Projected selection rectangle corners for a part in the 3D preview. */
@@ -2162,23 +2174,27 @@ function RasterStage() {
               x1: u * LOGICAL_WIDTH,
               y1: v * LOGICAL_HEIGHT,
             };
-            const hitIds = cam ? partIdsInMarquee(current, cam, box) : [];
+            const hits = cam ? marqueeTargets(current, cam, box) : [];
             if (marqueeDrag.additive) {
-              const merged = [...selectionPartIds(store.selection, current)];
-              for (const id of hitIds) {
-                if (!merged.includes(id)) {
-                  merged.push(id);
+              const merged: LayerRef[] = [];
+              for (const target of selectionLeafRefs(current, store.selection)) {
+                if (target.kind === "part" || target.kind === "label") {
+                  merged.push(target);
+                }
+              }
+              const seen = new Set(merged.map(layerTargetKey));
+              for (const target of hits) {
+                const key = layerTargetKey(target);
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  merged.push(target);
                 }
               }
               if (merged.length > 0) {
-                store.select({ kind: "parts", ids: merged });
+                store.select(selectionFromTargets(merged));
               }
             } else {
-              store.select(
-                hitIds.length > 0
-                  ? { kind: "parts", ids: hitIds }
-                  : { kind: "enclosure" },
-              );
+              store.select(selectionFromTargets(hits));
             }
           }
         }

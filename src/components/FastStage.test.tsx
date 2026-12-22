@@ -855,7 +855,7 @@ describe("FastStage", () => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     });
 
-    it("selects every part inside a left-drag marquee", () => {
+    it("selects every part and label inside a left-drag marquee", () => {
       const view = render(<FastStage />);
       const frame = frameOf(view);
       const start = client(-25, -20);
@@ -865,8 +865,68 @@ describe("FastStage", () => {
       expect(view.container.querySelector(".stage-marquee")).not.toBeNull();
       fireEvent.pointerUp(frame, { pointerId: 1, ...end });
 
-      expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
+      expect(useAppStore.getState().selection).toEqual({
+        kind: "layers",
+        refs: [
+          { kind: "part", id: 1 },
+          { kind: "part", id: 2 },
+          { kind: "label", id: 1 },
+        ],
+      });
       expect(view.container.querySelector(".stage-marquee")).toBeNull();
+    });
+
+    it("normalises a marquee around a single label to a label selection", () => {
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const start = client(-10, -30);
+      const end = client(10, -10);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...start });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...end });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...end });
+
+      expect(useAppStore.getState().selection).toEqual({ kind: "label", id: 1 });
+    });
+
+    it("skips hidden and locked labels during marquee selection", () => {
+      const project = makeProject();
+      project.labels = [
+        makeLabel(1, { visible: false }),
+        makeLabel(2, { locked: true, z: -5 }),
+      ];
+      useAppStore.setState({ project });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const start = client(-10, -30);
+      const end = client(10, -5);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...start });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...end });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...end });
+
+      expect(useAppStore.getState().selection).toEqual({ kind: "enclosure" });
+    });
+
+    it("keeps existing labels when adding marquee hits additively", () => {
+      useAppStore.setState({
+        selection: { kind: "label", id: 1 },
+        project: makeProject(),
+      });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      // Box only around the knob at (0, 0), excluding the label at z = -20.
+      const start = client(-15, -10);
+      const end = client(15, 10);
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, shiftKey: true, ...start });
+      fireEvent.pointerMove(frame, { pointerId: 1, shiftKey: true, ...end });
+      fireEvent.pointerUp(frame, { pointerId: 1, shiftKey: true, ...end });
+
+      expect(useAppStore.getState().selection).toEqual({
+        kind: "layers",
+        refs: [
+          { kind: "label", id: 1 },
+          { kind: "part", id: 1 },
+        ],
+      });
     });
 
     it("normalises a marquee that encloses one part to a single part selection", () => {

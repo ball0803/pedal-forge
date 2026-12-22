@@ -270,6 +270,42 @@ describe("CanvasStage 3D preview pointer controls", () => {
     expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
   });
 
+  it("box-selects a label inside a left-drag marquee", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.labels = [
+      {
+        id: 9,
+        text: "GAIN",
+        x: 20,
+        z: -20,
+        size: 2.4,
+        color: [0.95, 0.95, 0.9],
+        rotation: 0,
+        font: 0,
+        visible: true,
+        locked: false,
+        color_tag: 0,
+      },
+    ];
+    useAppStore.setState({ project });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+
+    // Label at world (20, -20) projects to logical (532, 355) → client (415.6, 284).
+    fireEvent.pointerDown(frame, {
+      pointerId: 1,
+      button: 0,
+      clientX: 406,
+      clientY: 276,
+    });
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: 422, clientY: 292 });
+    fireEvent.pointerUp(frame, { pointerId: 1, clientX: 422, clientY: 292 });
+
+    expect(useAppStore.getState().selection).toEqual({ kind: "label", id: 9 });
+  });
+
   it("projects the grid ruler onto the top face when enabled", async () => {
     mocked.renderPreview.mockResolvedValue(makeFrame());
     const view = render(<CanvasStage />);
