@@ -2,7 +2,12 @@ import { create } from "zustand";
 import { ipc } from "@/lib/ipc";
 import { DEFAULT_ORBIT, clamp, clampOrbit, toErrorMessage, type Orbit } from "@/lib/format";
 import { DESKTOP_ONLY_EXPORT, SETTINGS_SAVED } from "@/lib/labels";
-import { collectGroupIds, selectionFromTargets } from "@/lib/layers";
+import {
+  collectGroupIds,
+  findGroup,
+  layerNodeRef,
+  selectionFromTargets,
+} from "@/lib/layers";
 import type {
   Action,
   BakeEvent,
@@ -257,6 +262,25 @@ function selectionAfterAction(
         next = { kind: "enclosure" };
       }
       break;
+    case "ungroupLayer": {
+      const group = findGroup(before.layers, action.id);
+      if (!group) {
+        break;
+      }
+      const children = group.children.map(layerNodeRef);
+      if (selection.kind === "group" && selection.id === action.id) {
+        next = selectionFromTargets(children);
+      } else if (
+        selection.kind === "layers" &&
+        selection.refs.some((target) => target.kind === "group" && target.id === action.id)
+      ) {
+        const refs = selection.refs.flatMap((target) =>
+          target.kind === "group" && target.id === action.id ? children : [target],
+        );
+        next = selectionFromTargets(refs);
+      }
+      break;
+    }
     default:
       break;
   }

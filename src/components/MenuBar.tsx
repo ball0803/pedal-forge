@@ -63,6 +63,7 @@ function buildMenu(
         { kind: "item", id: "edit.paste" },
         { kind: "item", id: "edit.duplicate" },
         { kind: "item", id: "edit.group" },
+        { kind: "item", id: "edit.ungroup" },
         { kind: "item", id: "edit.delete" },
         { kind: "separator" },
         { kind: "item", id: "edit.deselect" },

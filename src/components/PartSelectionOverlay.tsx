@@ -18,6 +18,8 @@ export interface SelectionBox {
 
 interface PartSelectionOverlayProps {
   boxes: SelectionBox[];
+  /** Always draw the dashed group frame, even for a single selected leaf. */
+  forceGroupFrame?: boolean;
   /** Name used in handle tooltips ("part", "label", …). */
   itemName?: string;
   onCornerPointerDown?: (
@@ -386,6 +388,7 @@ function PartStateControl({
  */
 export function PartSelectionOverlay({
   boxes,
+  forceGroupFrame = false,
   itemName = "part",
   onCornerPointerDown,
   onRotatePointerDown,
@@ -396,7 +399,7 @@ export function PartSelectionOverlay({
   onValueInput,
   onValueCommit,
 }: PartSelectionOverlayProps) {
-  if (boxes.length > 1) {
+  if (boxes.length > 1 || (forceGroupFrame && boxes.length > 0)) {
     const groupCorners = boundingCorners(boxes.flatMap((box) => box.corners));
     if (groupCorners) {
       const points = groupCorners

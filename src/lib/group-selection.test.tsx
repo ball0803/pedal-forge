@@ -11,6 +11,7 @@ vi.mock("@/lib/ipc", () => ({
 
 import { ipc } from "@/lib/ipc";
 import { commandDisabledReason, groupSelection } from "@/lib/commands";
+import { findGroup, selectionTargets } from "@/lib/layers";
 import { useKeyboard } from "@/hooks/useKeyboard";
 import { createInitialData, useAppStore } from "@/state/store";
 
@@ -76,6 +77,7 @@ function makeProject(): Project {
       {
         kind: "group",
         group: {
+          group_type: "organize",
           id: 1,
           name: "Parts",
           collapsed: false,
@@ -115,6 +117,7 @@ beforeEach(() => {
           {
             kind: "group",
             group: {
+              group_type: "organize",
               id: 1,
               name: "Parts",
               collapsed: false,
@@ -125,6 +128,7 @@ beforeEach(() => {
                 {
                   kind: "group",
                   group: {
+                    group_type: action.group_type,
                     id: 4,
                     name: action.name ?? "Group 1",
                     collapsed: false,
@@ -161,6 +165,7 @@ describe("group selection", () => {
           { kind: "part", id: 2 },
           { kind: "part", id: 1 },
         ],
+        group_type: "part",
         name: "Tone",
       },
     );
@@ -195,7 +200,90 @@ describe("group selection", () => {
     await waitFor(() => expect(mockedApply).toHaveBeenCalled());
     expect(mockedApply.mock.calls[0][1]).toMatchObject({
       type: "groupLayers",
+      group_type: "part",
       name: "Tone",
     });
+  });
+
+  it("runs ungroup from Ctrl+Shift+G and promotes the children into selection", async () => {
+    const project = makeProject();
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          group_type: "part",
+          id: 10,
+          name: "Drive",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+        },
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "group", id: 10 } });
+    mockedApply.mockReset().mockImplementation(
+      async (current: Project, action: Action): Promise<Project> => {
+        if (action.type !== "ungroupLayer") {
+          return current;
+        }
+        const group = findGroup(current.layers, action.id);
+        return {
+          ...current,
+          layers: group ? group.children : current.layers,
+        };
+      },
+    );
+
+    expect(
+      commandDisabledReason("edit.ungroup", {
+        canUndo: false,
+        canRedo: false,
+        isDesktop: false,
+        exportRoot: "",
+        selection: { kind: "enclosure" },
+        project,
+      }),
+    ).not.toBeNull();
+    expect(
+      commandDisabledReason("edit.ungroup", {
+        canUndo: false,
+        canRedo: false,
+        isDesktop: false,
+        exportRoot: "",
+        selection: { kind: "group", id: 10 },
+        project,
+      }),
+    ).toBeNull();
+
+    render(<Harness />);
+    const event = new KeyboardEvent("keydown", {
+      key: "G",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(mockedApply).toHaveBeenCalled());
+    expect(mockedApply.mock.calls.at(-1)?.[1]).toEqual({
+      type: "ungroupLayer",
+      id: 10,
+    });
+    await waitFor(() =>
+      expect(useAppStore.getState().selection).toEqual({
+        kind: "parts",
+        ids: [1, 2],
+      }),
+    );
+    expect(selectionTargets(useAppStore.getState().selection)).toEqual([
+      { kind: "part", id: 1 },
+      { kind: "part", id: 2 },
+    ]);
   });
 });

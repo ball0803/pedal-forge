@@ -12,8 +12,8 @@ use crate::cycles::px_per_mm;
 use crate::layers;
 use crate::model::{
     brass_color, hex, ArtFit, Enclosure, EnclosureArt, EnclosureMaterial, Finish, Gradient,
-    GradientStop, Label, LayerGroup, LayerNode, LayerRef, Light, LightKind, Part, PartKind, Project,
-    TextAlign, TextTransform, ENCLOSURE_PRESETS, FONT_COUNT, MAX_COLOR_TAG,
+    GradientStop, GroupKind, Label, LayerGroup, LayerNode, LayerRef, Light, LightKind, Part, PartKind,
+    Project, TextAlign, TextTransform, ENCLOSURE_PRESETS, FONT_COUNT, MAX_COLOR_TAG,
 };
 
 /// Which paint slot of a part a gradient edit targets.
@@ -91,6 +91,8 @@ pub enum Action {
         nodes: Vec<LayerRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        #[serde(default)]
+        group_type: GroupKind,
     },
     /// Paste copies of parts with fresh ids, names and offset positions.
     PasteParts { parts: Vec<Part> },
@@ -1335,6 +1337,7 @@ fn add_layer_group_impl(project: &mut Project, parent: Option<u64>) -> Result<()
     }
     let group = LayerGroup {
         id: layers::next_group_id(&project.layers),
+        group_type: GroupKind::Organize,
         name: layers::next_group_name(&project.layers),
         collapsed: false,
         visible: true,
@@ -1354,6 +1357,7 @@ fn group_layer_impl(project: &mut Project, node: &LayerRef) -> Result<(), String
         .ok_or_else(|| "Layer not found".to_string())?;
     let group = LayerGroup {
         id: group_id,
+        group_type: GroupKind::Organize,
         name,
         collapsed: false,
         visible: true,
@@ -1368,6 +1372,7 @@ fn group_layers_impl(
     project: &mut Project,
     nodes: &[LayerRef],
     name: Option<&str>,
+    group_type: GroupKind,
 ) -> Result<(), String> {
     let mut unique: Vec<LayerRef> = Vec::new();
     for node in nodes {
@@ -1426,6 +1431,7 @@ fn group_layers_impl(
     }
     let group = LayerGroup {
         id: group_id,
+        group_type,
         name: group_name,
         collapsed: false,
         visible: true,
@@ -1902,8 +1908,8 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         Action::GroupLayer { node } => {
             group_layer_impl(&mut next, node)?;
         }
-        Action::GroupLayers { nodes, name } => {
-            group_layers_impl(&mut next, nodes, name.as_deref())?;
+        Action::GroupLayers { nodes, name, group_type } => {
+            group_layers_impl(&mut next, nodes, name.as_deref(), *group_type)?;
         }
         Action::PasteParts { parts } => {
             paste_parts_impl(&mut next, parts)?;
@@ -3605,6 +3611,7 @@ mod tests {
             Action::GroupLayers {
                 nodes: vec![LayerRef::Part { id: 2 }, LayerRef::Part { id: 1 }],
                 name: Some("Drive".into()),
+                group_type: GroupKind::Part,
             },
         );
         let parts_group = layers::find_group(&p.layers, 1).unwrap();
@@ -3613,6 +3620,7 @@ mod tests {
             LayerNode::Group {
                 group: LayerGroup {
                     id: 4,
+                    group_type: GroupKind::Part,
                     name: "Drive".into(),
                     collapsed: false,
                     visible: true,
@@ -3622,6 +3630,7 @@ mod tests {
                 }
             }
         );
+        assert_eq!(parts_group.group_type, GroupKind::Organize);
         assert!(!parts_group.children.contains(&LayerNode::Part { id: 1 }));
         assert!(!parts_group.children.contains(&LayerNode::Part { id: 2 }));
 
@@ -3632,17 +3641,19 @@ mod tests {
             Action::GroupLayers {
                 nodes: vec![LayerRef::Group { id: 4 }, LayerRef::Part { id: 1 }],
                 name: Some("   ".into()),
+                group_type: GroupKind::Organize,
             },
         );
         let outer = layers::find_group(&p2.layers, 5).unwrap();
         assert_eq!(outer.name, "Group 1");
+        assert_eq!(outer.group_type, GroupKind::Organize);
         assert_eq!(outer.children, vec![LayerNode::Group { group: layers::find_group(&p.layers, 4).unwrap().clone() }]);
 
-        let err = apply(&p, &Action::GroupLayers { nodes: vec![], name: None }).unwrap_err();
+        let err = apply(&p, &Action::GroupLayers { nodes: vec![], name: None, group_type: GroupKind::Part }).unwrap_err();
         assert!(err.contains("at least one"));
         let err = apply(
             &p,
-            &Action::GroupLayers { nodes: vec![LayerRef::Part { id: 999 }], name: None },
+            &Action::GroupLayers { nodes: vec![LayerRef::Part { id: 999 }], name: None, group_type: GroupKind::Part },
         )
         .unwrap_err();
         assert_eq!(err, "Layer not found");
@@ -3876,12 +3887,13 @@ mod tests {
         let wrap_many: Action = serde_json::from_value(json!({
             "type": "groupLayers",
             "nodes": [{ "kind": "part", "id": 1 }, { "kind": "part", "id": 2 }],
-            "name": "Drive"
+            "name": "Drive",
+            "group_type": "part"
         }))
         .unwrap();
         assert!(matches!(
             wrap_many,
-            Action::GroupLayers { nodes, name }
+            Action::GroupLayers { nodes, name, group_type: GroupKind::Part }
                 if nodes.len() == 2 && name.as_deref() == Some("Drive")
         ));
         let wrap_many_default: Action = serde_json::from_value(json!({
@@ -3891,7 +3903,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             wrap_many_default,
-            Action::GroupLayers { nodes, name: None } if nodes.len() == 1
+            Action::GroupLayers { nodes, name: None, group_type: GroupKind::Organize } if nodes.len() == 1
         ));
 
         let part_value = serde_json::to_value(&default_project().parts[0]).unwrap();

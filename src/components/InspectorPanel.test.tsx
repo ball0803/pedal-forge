@@ -700,6 +700,7 @@ describe("InspectorPanel group inspector", () => {
       {
         kind: "group",
         group: {
+          group_type: "organize",
           id: 7,
           name: "Controls",
           collapsed: false,

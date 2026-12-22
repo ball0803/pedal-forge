@@ -430,6 +430,88 @@ describe("CanvasStage 3D preview pointer controls", () => {
     );
   });
 
+  it("selects a whole part group when clicking one of its parts in the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          group_type: "part",
+          id: 10,
+          name: "Drive unit",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+        },
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "enclosure" } });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+
+    fireEvent.pointerDown(frame, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    expect(useAppStore.getState().selection).toEqual({ kind: "group", id: 10 });
+    const group = view.container.querySelector('[data-group-selection="true"]');
+    expect(group).not.toBeNull();
+    expect(group?.getAttribute("data-group-parts")).toBe("1,2");
+
+    const moveX = 400 + (10 / LOGICAL_WIDTH) * rect.width;
+    const moveY = 300 + (5 / LOGICAL_HEIGHT) * rect.height;
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: moveX, clientY: moveY });
+    fireEvent.pointerUp(frame, { pointerId: 1, clientX: moveX, clientY: moveY });
+
+    await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+    const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    expect(action).toMatchObject({ type: "updateParts" });
+    if (action?.type === "updateParts") {
+      const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
+      expect(updates.get(1)?.x).toBeCloseTo(10, 1);
+      expect(updates.get(1)?.z).toBeCloseTo(5, 1);
+      expect(updates.get(2)?.x).toBeCloseTo(10, 1);
+      expect(updates.get(2)?.z).toBeCloseTo(35, 1);
+    }
+  });
+
+  it("selects only the clicked part inside an organize group in the 3D preview", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          group_type: "organize",
+          id: 10,
+          name: "Hardware",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+        },
+      },
+    ];
+    useAppStore.setState({ project, selection: { kind: "enclosure" } });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+    const frame = frameOf(view);
+
+    fireEvent.pointerDown(frame, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    fireEvent.pointerUp(frame, { pointerId: 1, clientX: 400, clientY: 300 });
+
+    expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
+    expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
+  });
+
   it("moves every selected part together from the 3D preview", async () => {
     mocked.renderPreview.mockResolvedValue(makeFrame());
     useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });

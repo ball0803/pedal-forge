@@ -442,11 +442,27 @@ pub enum LayerRef {
     Group { id: u64 },
 }
 
+/// How a layer group behaves when its children are interacted with.
+///
+/// - `Organize` is a plain folder: clicking a child on the canvas selects that
+///   individual item. Clicking the folder row selects the whole folder.
+/// - `Part` treats its contents as one composite part: clicking any child on
+///   the canvas selects the whole group and shows the group outline.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupKind {
+    #[default]
+    Organize,
+    Part,
+}
+
 /// A collapsible folder in the Layers panel. Group ids use their own sequence,
 /// separate from item ids (`LayerRef` carries the kind, so both can share values).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct LayerGroup {
     pub id: u64,
+    #[serde(default)]
+    pub group_type: GroupKind,
     #[serde(default)]
     pub name: String,
     #[serde(default)]

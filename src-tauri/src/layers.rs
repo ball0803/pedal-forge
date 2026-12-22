@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use crate::model::{
-    Label, LayerGroup, LayerNode, LayerRef, Light, Part, Project, MAX_COLOR_TAG,
+    GroupKind, Label, LayerGroup, LayerNode, LayerRef, Light, Part, Project, MAX_COLOR_TAG,
 };
 
 /// The effective visibility and lock state of every item, taking all ancestor
@@ -410,6 +410,7 @@ pub fn default_groups(
 ) -> Vec<LayerNode> {
     let parts_group = LayerGroup {
         id: first_group_id,
+        group_type: GroupKind::Organize,
         name: "Parts".into(),
         collapsed: false,
         visible: true,
@@ -419,6 +420,7 @@ pub fn default_groups(
     };
     let labels_group = LayerGroup {
         id: first_group_id + 1,
+        group_type: GroupKind::Organize,
         name: "Labels".into(),
         collapsed: false,
         visible: true,
@@ -432,6 +434,7 @@ pub fn default_groups(
     };
     let lights_group = LayerGroup {
         id: first_group_id + 2,
+        group_type: GroupKind::Organize,
         name: "Scene lights".into(),
         collapsed: false,
         visible: true,

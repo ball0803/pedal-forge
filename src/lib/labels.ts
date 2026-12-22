@@ -586,7 +586,8 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ["Esc"], label: "Deselect (return to enclosure)" },
       { keys: ["Ctrl", "C"], label: "Copy selected part" },
       { keys: ["Ctrl", "V"], label: "Paste copied part" },
-      { keys: ["Ctrl", "G"], label: "Group selected parts" },
+      { keys: ["Ctrl", "G"], label: "Group selection as one part" },
+      { keys: ["Ctrl", "Shift", "G"], label: "Ungroup selection" },
       { keys: ["Ctrl", "Z"], label: "Undo" },
       { keys: ["Ctrl", "Shift", "Z"], label: "Redo" },
       { keys: ["Ctrl", "D"], label: "Duplicate selected part" },
@@ -653,6 +654,8 @@ export const LAYERS_TITLE = "Layers";
 export const LAYERS_NEW_GROUP = "New group";
 export const LAYERS_NEW_GROUP_INSIDE = "New group inside";
 export const LAYERS_GROUP_IN_NEW = "Group in new folder";
+export const LAYERS_PART_GROUP_BADGE = "Part";
+export const LAYERS_PART_GROUP_TITLE = "Part group";
 export const LAYERS_MOVE_TOP_LEVEL = "Move to top level";
 export const LAYERS_UNGROUP = "Ungroup";
 export const LAYERS_RENAME = "Rename";

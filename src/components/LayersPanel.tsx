@@ -31,6 +31,8 @@ import {
   LAYERS_MOVE_TOP_LEVEL,
   LAYERS_NEW_GROUP,
   LAYERS_NEW_GROUP_INSIDE,
+  LAYERS_PART_GROUP_BADGE,
+  LAYERS_PART_GROUP_TITLE,
   LAYERS_RENAME,
   LAYERS_ROOT_DROP,
   LAYERS_SHOW,
@@ -54,11 +56,13 @@ import {
   findLayerLocation,
   findLayerNode,
   groupContainsGroup,
+  groupKindLabel,
   isRefLocked,
   layerColor,
   layerRefKey,
   layerRefsEqual,
   layerTargetsEqual,
+  layerUnitRef,
   selectionFromTargets,
   selectionLayerRefs,
   selectionTargets,
@@ -211,7 +215,7 @@ function renameValue(info: RowInfo): string {
 function rowTooltip(info: RowInfo): string {
   if (info.group) {
     const count = countNodeItems(info.node);
-    return `${info.group.name} — group · ${count} ${count === 1 ? "layer" : "layers"}`;
+    return `${info.group.name} — ${groupKindLabel(info.group.group_type)} · ${count} ${count === 1 ? "layer" : "layers"}`;
   }
   if (info.part) {
     return `${info.part.name} — ${KIND_LABELS[info.part.kind]}`;
@@ -231,7 +235,11 @@ function rowTooltip(info: RowInfo): string {
 
 function rowIcon(info: RowInfo, size: number): ReactNode {
   if (info.group) {
-    return <IconFolder size={size} />;
+    return info.group.group_type === "part" ? (
+      <IconBox size={size} />
+    ) : (
+      <IconFolder size={size} />
+    );
   }
   if (info.part) {
     return <PartIcon kind={info.part.kind} size={size} />;
@@ -440,25 +448,29 @@ export function LayersPanel({ project }: { project: Project }) {
     event: ReactMouseEvent,
     target: LayerTarget,
   ): void => {
+    const resolvedTarget: LayerTarget =
+      target.kind === "enclosure" || target.kind === "background"
+        ? target
+        : layerUnitRef(project.layers, target);
     const isSelected = (candidate: LayerTarget): boolean =>
       selTargets.some((selected) => layerTargetsEqual(selected, candidate));
     const multi = event.ctrlKey || event.metaKey;
     if (event.shiftKey) {
       const order = visibleTargetsRef.current;
       const targetIndex = order.findIndex((candidate) =>
-        layerTargetsEqual(candidate, target),
+        layerTargetsEqual(candidate, resolvedTarget),
       );
       if (targetIndex < 0) {
         return;
       }
       const currentTargets = selectionTargets(useAppStore.getState().selection);
-      const anchor = anchorRef.current ?? currentTargets[0] ?? target;
+      const anchor = anchorRef.current ?? currentTargets[0] ?? resolvedTarget;
       const anchorIndex = order.findIndex((candidate) =>
         layerTargetsEqual(candidate, anchor),
       );
       if (anchorIndex < 0) {
-        anchorRef.current = target;
-        selectTargets([target]);
+        anchorRef.current = resolvedTarget;
+        selectTargets([resolvedTarget]);
         return;
       }
       const lo = Math.min(anchorIndex, targetIndex);
@@ -476,15 +488,15 @@ export function LayersPanel({ project }: { project: Project }) {
     }
     if (multi) {
       const currentTargets = selectionTargets(useAppStore.getState().selection);
-      const next = isSelected(target)
-        ? currentTargets.filter((candidate) => !layerTargetsEqual(candidate, target))
-        : [...currentTargets, target];
-      anchorRef.current = target;
+      const next = isSelected(resolvedTarget)
+        ? currentTargets.filter((candidate) => !layerTargetsEqual(candidate, resolvedTarget))
+        : [...currentTargets, resolvedTarget];
+      anchorRef.current = resolvedTarget;
       selectTargets(next);
       return;
     }
-    anchorRef.current = target;
-    selectTarget(target);
+    anchorRef.current = resolvedTarget;
+    selectTarget(resolvedTarget);
   };
 
   const toggleBackgroundVisible = (): void => {
@@ -819,9 +831,11 @@ export function LayersPanel({ project }: { project: Project }) {
           aria-expanded={info.group ? !info.group.collapsed : undefined}
           tabIndex={0}
           data-layer-key={key}
+          data-group-type={info.group?.group_type}
           className={clsx(
             "layer-row",
             info.group && "layer-row--group",
+            info.group?.group_type === "part" && "layer-row--part-group",
             selected && "is-selected",
             effectivelyHidden && "is-hidden",
             effectivelyLocked && "is-locked",
@@ -934,6 +948,11 @@ export function LayersPanel({ project }: { project: Project }) {
                 )}
               >
                 {info.name}
+              </span>
+            )}
+            {info.group?.group_type === "part" && (
+              <span className="layer-group-badge" title={LAYERS_PART_GROUP_TITLE}>
+                {LAYERS_PART_GROUP_BADGE}
               </span>
             )}
           </span>

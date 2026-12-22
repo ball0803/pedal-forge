@@ -4,12 +4,14 @@ import { DESKTOP_ONLY_EXPORT } from "./labels";
 import {
   ancestorGroupIds,
   collectGroupIds,
+  enclosingPartGroup,
+  groupContainsGroup,
   isSelectionLocked,
   selectionLayerRefs,
   selectionPartIds,
   selectionTargets,
 } from "./layers";
-import type { LayerTarget, Part, Selection, ViewMode } from "./types";
+import type { LayerTarget, Part, Project, Selection, ViewMode } from "./types";
 
 /**
  * The command table shared by the menu bar, toolbar tooltips, the shortcuts
@@ -31,6 +33,7 @@ export type CommandId =
   | "edit.delete"
   | "edit.deselect"
   | "edit.group"
+  | "edit.ungroup"
   | "view.fast"
   | "view.preview3d"
   | "view.toggle"
@@ -87,6 +90,11 @@ export const COMMANDS: Record<CommandId, CommandDef> = {
     label: "Group selection",
     accelerator: ["Ctrl", "G"],
   },
+  "edit.ungroup": {
+    id: "edit.ungroup",
+    label: "Ungroup selection",
+    accelerator: ["Ctrl", "Shift", "G"],
+  },
 
   "view.fast": { id: "view.fast", label: "Fast · Edit", accelerator: ["3"] },
   "view.preview3d": { id: "view.preview3d", label: "3D Preview", accelerator: ["2"] },
@@ -129,6 +137,36 @@ export interface CommandContext {
   isDesktop: boolean;
   exportRoot: string;
   selection: Selection;
+  /** Needed to resolve a selected child back to its enclosing part group. */
+  project?: Project | null;
+}
+
+/** Group ids selected directly, or the part group owning a selected child. */
+function ungroupGroupIds(selection: Selection, project?: Project | null): number[] {
+  const direct = selectionTargets(selection)
+    .filter((target): target is { kind: "group"; id: number } => target.kind === "group")
+    .map((target) => target.id);
+  if (direct.length > 0) {
+    return [...new Set(direct)];
+  }
+  if (!project) {
+    return [];
+  }
+  const ids = new Set<number>();
+  for (const target of selectionTargets(selection)) {
+    if (
+      target.kind === "group" ||
+      target.kind === "enclosure" ||
+      target.kind === "background"
+    ) {
+      continue;
+    }
+    const group = enclosingPartGroup(project.layers, target);
+    if (group) {
+      ids.add(group.id);
+    }
+  }
+  return [...ids];
 }
 
 /** Returns why a command is unavailable right now, or null when it can run. */
@@ -168,6 +206,10 @@ export function commandDisabledReason(id: CommandId, ctx: CommandContext): strin
       return selectionLayerRefs(ctx.selection).length > 0
         ? null
         : "Select parts or layers to group";
+    case "edit.ungroup":
+      return ungroupGroupIds(ctx.selection, ctx.project).length > 0
+        ? null
+        : "Select a group to ungroup";
     case "edit.copy":
       return selectionTargets(ctx.selection).some(
         (target) => target.kind === "part" || target.kind === "group",
@@ -190,6 +232,7 @@ export function currentCommandContext(): CommandContext {
     isDesktop: state.isDesktop,
     exportRoot: state.exportRoot,
     selection: state.selection,
+    project: state.project,
   };
 }
 
@@ -300,6 +343,7 @@ export async function groupSelection(): Promise<void> {
   await state.dispatch({
     type: "groupLayers",
     nodes: refs,
+    group_type: "part",
     ...(name ? { name } : {}),
   });
   const after = useAppStore.getState().project;
@@ -309,6 +353,32 @@ export async function groupSelection(): Promise<void> {
   const created = collectGroupIds(after.layers).find((id) => !known.has(id));
   if (created !== undefined) {
     useAppStore.getState().select({ kind: "group", id: created });
+  }
+}
+
+/**
+ * Ungroups the selected group, or the part group enclosing a selected child.
+ * Nested selected groups are folded into their outermost parent.
+ */
+export function ungroupSelection(): void {
+  const state = useAppStore.getState();
+  const project = state.project;
+  if (!project) {
+    return;
+  }
+  const ids = ungroupGroupIds(state.selection, project);
+  if (ids.length === 0) {
+    return;
+  }
+  const roots = ids.filter(
+    (id) =>
+      !ids.some(
+        (candidate) =>
+          candidate !== id && groupContainsGroup(project.layers, candidate, id),
+      ),
+  );
+  for (const id of roots) {
+    void state.dispatch({ type: "ungroupLayer", id });
   }
 }
 
@@ -371,6 +441,9 @@ export function runCommand(id: CommandId): void {
       break;
     case "edit.group":
       void groupSelection();
+      break;
+    case "edit.ungroup":
+      ungroupSelection();
       break;
     case "view.fast":
       state.setViewMode("fast");

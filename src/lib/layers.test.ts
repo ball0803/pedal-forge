@@ -3,12 +3,14 @@ import {
   ancestorGroupIds,
   countNodeItems,
   effectiveLayerFlags,
+  enclosingPartGroup,
   findLayerLocation,
   findGroup,
   groupContainsGroup,
   labelsInDrawOrder,
   layerColor,
   layerRefKey,
+  layerUnitRef,
   lockedAncestorGroupId,
 } from "./layers";
 import type { Label, LayerNode, Part, Project } from "./types";
@@ -72,6 +74,7 @@ const TREE: LayerNode[] = [
   {
     kind: "group",
     group: {
+      group_type: "organize",
       id: 10,
       name: "Hardware",
       collapsed: false,
@@ -83,6 +86,7 @@ const TREE: LayerNode[] = [
         {
           kind: "group",
           group: {
+            group_type: "organize",
             id: 11,
             name: "Inner",
             collapsed: false,
@@ -99,6 +103,7 @@ const TREE: LayerNode[] = [
   {
     kind: "group",
     group: {
+      group_type: "organize",
       id: 12,
       name: "Extra",
       collapsed: true,
@@ -150,6 +155,65 @@ describe("layer tree helpers", () => {
     expect(findGroup(TREE, 11)?.name).toBe("Inner");
     expect(layerRefKey({ kind: "group", id: 10 })).toBe("group:10");
     expect(countNodeItems(TREE[0])).toBe(2);
+  });
+
+  it("resolves canvas clicks to the outermost enclosing part group", () => {
+    const tree: LayerNode[] = [
+      {
+        kind: "group",
+        group: {
+          group_type: "organize",
+          id: 1,
+          name: "Root",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            {
+              kind: "group",
+              group: {
+                group_type: "part",
+                id: 2,
+                name: "Unit",
+                collapsed: false,
+                visible: true,
+                locked: false,
+                color_tag: 0,
+                children: [
+                  { kind: "part", id: 2 },
+                  {
+                    kind: "group",
+                    group: {
+                      group_type: "organize",
+                      id: 3,
+                      name: "Nested",
+                      collapsed: false,
+                      visible: true,
+                      locked: false,
+                      color_tag: 0,
+                      children: [{ kind: "part", id: 3 }],
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    ];
+    expect(enclosingPartGroup(tree, { kind: "part", id: 1 })).toBeNull();
+    expect(enclosingPartGroup(tree, { kind: "part", id: 2 })?.id).toBe(2);
+    expect(enclosingPartGroup(tree, { kind: "part", id: 3 })?.id).toBe(2);
+    expect(layerUnitRef(tree, { kind: "part", id: 1 })).toEqual({
+      kind: "part",
+      id: 1,
+    });
+    expect(layerUnitRef(tree, { kind: "part", id: 3 })).toEqual({
+      kind: "group",
+      id: 2,
+    });
   });
 
   it("derives effective visibility and lock state through groups", () => {

@@ -77,6 +77,7 @@ function makeProject(): Project {
       {
         kind: "group",
         group: {
+          group_type: "organize",
           id: 1,
           name: "Parts",
           collapsed: false,

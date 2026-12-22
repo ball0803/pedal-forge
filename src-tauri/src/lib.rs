@@ -756,6 +756,7 @@ mod tests {
             LayerNode::Group {
                 group: LayerGroup {
                     id: 5,
+                    group_type: crate::model::GroupKind::Organize,
                     name: "".into(),
                     collapsed: false,
                     visible: true,
@@ -772,6 +773,7 @@ mod tests {
             LayerNode::Group {
                 group: LayerGroup {
                     id: 5,
+                    group_type: crate::model::GroupKind::Organize,
                     name: "Dup".into(),
                     collapsed: false,
                     visible: true,

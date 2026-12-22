@@ -8,6 +8,7 @@
  */
 
 import type {
+  GroupKind,
   Label,
   LayerGroup,
   LayerNode,
@@ -154,10 +155,58 @@ export function selectionLayerRef(selection: Selection): LayerRef | null {
   return selectionLayerRefs(selection)[0] ?? null;
 }
 
-/** Part ids addressed by a selection, in selection order. */
-export function selectionPartIds(selection: Selection): number[] {
-  const ids: number[] = [];
+/**
+ * Resolves a selection to concrete leaf layers, expanding every selected
+ * group into its descendants (recursively, in tree order).
+ */
+export function selectionLeafRefs(project: Project, selection: Selection): LayerRef[] {
+  const out: LayerRef[] = [];
+  const seen = new Set<string>();
+  const addLeaf = (ref: LayerRef): void => {
+    const key = layerRefKey(ref);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(ref);
+    }
+  };
+  const addNode = (node: LayerNode): void => {
+    if (node.kind === "group") {
+      for (const child of node.group.children) {
+        addNode(child);
+      }
+      return;
+    }
+    addLeaf({ kind: node.kind, id: node.id });
+  };
+  const addTarget = (target: LayerTarget): void => {
+    if (target.kind === "enclosure" || target.kind === "background") {
+      return;
+    }
+    if (target.kind === "group") {
+      const group = findGroup(project.layers, target.id);
+      if (group) {
+        for (const child of group.children) {
+          addNode(child);
+        }
+      }
+      return;
+    }
+    addLeaf(target);
+  };
   for (const target of selectionTargets(selection)) {
+    addTarget(target);
+  }
+  return out;
+}
+
+/**
+ * Part ids addressed by a selection, in selection order. When `project` is
+ * supplied, selected groups expand to every part inside them.
+ */
+export function selectionPartIds(selection: Selection, project?: Project): number[] {
+  const targets = project ? selectionLeafRefs(project, selection) : selectionTargets(selection);
+  const ids: number[] = [];
+  for (const target of targets) {
     if (target.kind === "part" && !ids.includes(target.id)) {
       ids.push(target.id);
     }
@@ -258,6 +307,47 @@ export function findGroup(
     }
   }
   return null;
+}
+
+/** True when the group places its children into one composite unit. */
+export function isPartGroup(group: LayerGroup | null | undefined): boolean {
+  return group?.group_type === "part";
+}
+
+/** Outermost part-group ancestor of a layer ref, or null when ungrouped. */
+export function enclosingPartGroup(
+  layers: readonly LayerNode[],
+  target: LayerRef,
+): LayerGroup | null {
+  if (target.kind === "group") {
+    return null;
+  }
+  for (const id of ancestorGroupIds(layers, target)) {
+    const group = findGroup(layers, id);
+    if (isPartGroup(group)) {
+      return group;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a clicked/selected leaf to the part group that owns it, when that
+ * group treats its contents as one composite item.
+ */
+export function layerUnitRef(
+  layers: readonly LayerNode[],
+  target: LayerRef,
+): LayerRef {
+  if (target.kind === "group") {
+    return target;
+  }
+  const group = enclosingPartGroup(layers, target);
+  return group ? { kind: "group", id: group.id } : target;
+}
+
+export function groupKindLabel(kind: GroupKind): string {
+  return kind === "part" ? "part group" : "organize group";
 }
 
 export function collectGroupIds(layers: readonly LayerNode[]): number[] {

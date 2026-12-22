@@ -600,6 +600,25 @@
   color: var(--text-primary);
 }
 
+.layer-row--part-group .layer-icon {
+  color: var(--accent);
+}
+
+.layer-group-badge {
+  flex: none;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
 .layer-row--group.is-hidden .layer-title {
   color: var(--text-secondary);
 }

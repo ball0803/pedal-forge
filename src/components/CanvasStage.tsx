@@ -59,10 +59,11 @@ import {
 } from "@/lib/labelTransform";
 import {
   effectiveLayerFlags,
+  findGroup,
+  layerUnitRef,
   selectionPartIds,
   selectionTargets,
   toggleLayerTargetSelection,
-  togglePartSelection,
 } from "@/lib/layers";
 import { snapPartMove, type SnapGuide } from "@/lib/snapping";
 import {
@@ -985,7 +986,7 @@ function RasterStage() {
       }
       parts.push(part);
     }
-    if (parts.length < 2) {
+    if (parts.length < 1) {
       return;
     }
     const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
@@ -1194,8 +1195,12 @@ function RasterStage() {
       return;
     }
     const flags = effectiveLayerFlags(current);
-    const selectedIds = selectionPartIds(store.selection);
-    const inMulti = selectedIds.length > 1 && selectedIds.includes(part.id);
+    const partGroupSelected =
+      store.selection.kind === "group" &&
+      findGroup(current.layers, store.selection.id)?.group_type === "part";
+    const selectedIds = selectionPartIds(store.selection, current);
+    const inMulti =
+      (selectedIds.length > 1 || partGroupSelected) && selectedIds.includes(part.id);
     let members: DragMember[] | undefined;
     let startWorld: { x: number; z: number } | undefined;
     if (inMulti && pointerWorld) {
@@ -1214,7 +1219,7 @@ function RasterStage() {
         }
         others.push(candidate);
       }
-      if (others.length > 0) {
+      if (others.length > 0 || partGroupSelected) {
         members = [part, ...others].map((member) => ({
           id: member.id,
           kind: member.kind,
@@ -1227,7 +1232,7 @@ function RasterStage() {
         startWorld = { x: pointerWorld.x, z: pointerWorld.z };
       }
     }
-    if (!members) {
+    if (!members && !partGroupSelected) {
       store.select({ kind: "part", id: part.id });
     }
     dragRef.current = {
@@ -1239,7 +1244,7 @@ function RasterStage() {
       origCx,
       origCz,
       ...(members && startWorld
-        ? { members, startWorld, collapseToIdOnClick: true }
+        ? { members, startWorld, collapseToIdOnClick: !partGroupSelected }
         : {}),
     };
     store.beginGesture();
@@ -1352,19 +1357,18 @@ function RasterStage() {
       ) {
         event.preventDefault();
         const store = useAppStore.getState();
+        const unitRef = layerUnitRef(current.layers, { kind: "part", id: part.id });
         if (event.ctrlKey || event.metaKey) {
-          store.select(
-            toggleLayerTargetSelection(store.selection, {
-              kind: "part",
-              id: part.id,
-            }),
-          );
+          store.select(toggleLayerTargetSelection(store.selection, unitRef));
           return;
         }
         try {
           frame.setPointerCapture(event.pointerId);
         } catch {
           // Pointer capture is best-effort.
+        }
+        if (unitRef.kind === "group") {
+          store.select(unitRef);
         }
         const cam = metaRef.current?.camera ?? null;
         const world = cam
@@ -1443,10 +1447,11 @@ function RasterStage() {
     const cam = metaRef.current?.camera ?? null;
     const hit = cam ? pick3d(current, cam, u, v, rect) : null;
     if (hit) {
+      const unitRef = layerUnitRef(current.layers, { kind: "part", id: hit.id });
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         const store = useAppStore.getState();
-        store.select(togglePartSelection(store.selection, hit.id));
+        store.select(toggleLayerTargetSelection(store.selection, unitRef));
         return;
       }
       event.preventDefault();
@@ -1458,6 +1463,9 @@ function RasterStage() {
       const part = current.parts.find((candidate) => candidate.id === hit.id);
       if (!part) {
         return;
+      }
+      if (unitRef.kind === "group") {
+        useAppStore.getState().select(unitRef);
       }
       const pointerWorld = cam
         ? unprojectToTopPlane(cam, u, v, current.enclosure.h)
@@ -2158,7 +2166,7 @@ function RasterStage() {
   /* Selection rectangles project each selected part's oriented footprint
      corners through the 3D camera, so they follow perspective. */
   const selectionBoxes: SelectionBox[] = [];
-  const selectedPartIds = selectionPartIds(selection);
+  const selectedPartIds = selectionPartIds(selection, project);
   if (selectedPartIds.length > 0 && meta?.camera) {
     const cam = meta.camera;
     for (const id of selectedPartIds) {
@@ -2321,6 +2329,7 @@ function RasterStage() {
             >
               <PartSelectionOverlay
                 boxes={selectionBoxes}
+                forceGroupFrame={selection.kind === "group"}
                 onCornerPointerDown={(event, id, corner) =>
                   beginPartTransform(event, id, "resize", corner)
                 }

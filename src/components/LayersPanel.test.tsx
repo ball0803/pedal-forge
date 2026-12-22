@@ -83,6 +83,7 @@ function makeProject(): Project {
       {
         kind: "group",
         group: {
+          group_type: "organize",
           id: 10,
           name: "Parts",
           collapsed: false,
@@ -98,6 +99,7 @@ function makeProject(): Project {
       {
         kind: "group",
         group: {
+          group_type: "organize",
           id: 11,
           name: "Labels",
           collapsed: false,
@@ -298,6 +300,37 @@ describe("LayersPanel", () => {
     expect(remove.disabled).toBe(false);
     fireEvent.click(remove);
     expect(dispatch).toHaveBeenCalledWith({ type: "deleteLayerGroup", id: 10 });
+  });
+
+  it("selects a whole part group when clicking one of its child layers", () => {
+    const project = makeProject();
+    project.layers = [
+      {
+        kind: "group",
+        group: {
+          group_type: "part",
+          id: 10,
+          name: "Drive unit",
+          collapsed: false,
+          visible: true,
+          locked: false,
+          color_tag: 0,
+          children: [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+        },
+      },
+    ];
+    useAppStore.setState({ project });
+    const { container } = render(<LayersPanel project={project} />);
+    const group = container.querySelector('[data-layer-key="group:10"]') as HTMLElement;
+    expect(group.getAttribute("data-group-type")).toBe("part");
+    expect(container.querySelector(".layer-group-badge")?.textContent).toBe("Part");
+
+    const child = container.querySelector('[data-layer-key="part:1"]') as HTMLElement;
+    fireEvent.click(child);
+    expect(select).toHaveBeenCalledWith({ kind: "group", id: 10 });
   });
 
   it("summarises a colour backdrop without a studio floor", () => {

@@ -61,11 +61,12 @@ import { labelTextAlign, labelTypographyStyle } from "@/lib/labelStyle";
 import { snapPartMove, snapThresholdMm, type SnapGuide } from "@/lib/snapping";
 import {
   effectiveLayerFlags,
+  findGroup,
   labelsInDrawOrder,
+  layerUnitRef,
   selectionPartIds,
   selectionTargets,
   toggleLayerTargetSelection,
-  togglePartSelection,
 } from "@/lib/layers";
 import {
   CANVAS_FAST_LABEL,
@@ -983,7 +984,7 @@ export function FastStage() {
       }
       parts.push(part);
     }
-    if (parts.length < 2) {
+    if (parts.length < 1) {
       return;
     }
     const enc = current.enclosure;
@@ -1210,10 +1211,11 @@ export function FastStage() {
     }
     const hitId = pickFast(current, u, v);
     if (hitId !== null) {
+      const unitRef = layerUnitRef(current.layers, { kind: "part", id: hitId });
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         const store = useAppStore.getState();
-        store.select(togglePartSelection(store.selection, hitId));
+        store.select(toggleLayerTargetSelection(store.selection, unitRef));
         return;
       }
       event.preventDefault();
@@ -1227,8 +1229,16 @@ export function FastStage() {
       if (!hitPart) {
         return;
       }
-      const selectedIds = selectionPartIds(store.selection);
-      const inMulti = selectedIds.length > 1 && selectedIds.includes(hitId);
+      if (unitRef.kind === "group") {
+        store.select(unitRef);
+      }
+      const activeSelection = useAppStore.getState().selection;
+      const partGroupSelected =
+        activeSelection.kind === "group" &&
+        findGroup(current.layers, activeSelection.id)?.group_type === "part";
+      const selectedIds = selectionPartIds(activeSelection, current);
+      const inMulti =
+        (selectedIds.length > 1 || partGroupSelected) && selectedIds.includes(hitId);
       let dragParts: Part[] = [hitPart];
       if (inMulti) {
         const others: Part[] = [];
@@ -1250,7 +1260,7 @@ export function FastStage() {
           dragParts = [hitPart, ...others];
         }
       }
-      const isGroup = dragParts.length > 1;
+      const isGroup = partGroupSelected || dragParts.length > 1;
       if (!isGroup) {
         store.select({ kind: "part", id: hitId });
       }
@@ -1272,7 +1282,7 @@ export function FastStage() {
         pointerId: event.pointerId,
         members,
         startWorld: { x: worldX, z: worldZ },
-        collapseToIdOnClick: isGroup,
+        collapseToIdOnClick: isGroup && !partGroupSelected,
       };
       latestPosRef.current = null;
       pendingMoveRef.current = null;
@@ -2793,7 +2803,7 @@ export function FastStage() {
   });
 
   const selectionBoxes: SelectionBox[] = [];
-  for (const id of selectionPartIds(selection)) {
+  for (const id of selectionPartIds(selection, project)) {
     const rawPart = project.parts.find((candidate) => candidate.id === id);
     if (!rawPart || layerFlags.hiddenParts.has(rawPart.id)) {
       continue;
@@ -3089,6 +3099,7 @@ export function FastStage() {
 
             <PartSelectionOverlay
               boxes={selectionBoxes}
+              forceGroupFrame={selection.kind === "group"}
               onCornerPointerDown={(event, id, corner) =>
                 beginPartTransform(event, id, "resize", corner)
               }

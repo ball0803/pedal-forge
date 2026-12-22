@@ -274,8 +274,19 @@ export type LayerRef =
   | { kind: "light"; id: number }
   | { kind: "group"; id: number };
 
+/**
+ * How a layer group behaves when its children are interacted with.
+ *
+ * - `organize` is a plain folder: clicking a child on the canvas selects that
+ *   individual item. Clicking the folder row selects the whole folder.
+ * - `part` treats its contents as one composite part: clicking any child on
+ *   the canvas selects the whole group and shows the group outline.
+ */
+export type GroupKind = "organize" | "part";
+
 export interface LayerGroup {
   id: number;
+  group_type: GroupKind;
   name: string;
   collapsed: boolean;
   /** When false, every child is hidden on canvas and in exports. */
@@ -519,7 +530,7 @@ export type Action =
   | { type: "duplicateLabel"; id: number }
   | { type: "addLayerGroup"; parent: number | null }
   | { type: "groupLayer"; node: LayerRef }
-  | { type: "groupLayers"; nodes: LayerRef[]; name?: string }
+  | { type: "groupLayers"; nodes: LayerRef[]; name?: string; group_type: GroupKind }
   | { type: "pasteParts"; parts: Part[] }
   | { type: "updateLayerGroup"; id: number; patch: LayerGroupPatch }
   | { type: "ungroupLayer"; id: number }

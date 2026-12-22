@@ -77,6 +77,7 @@ import {
   LAYERS_LOCKED_BANNER_TITLE,
   LAYERS_LOCKED_GROUP_DETAIL,
   LAYERS_LOCKED_GROUP_TITLE,
+  LAYERS_PART_GROUP_TITLE,
   LAYERS_UNGROUP,
   LAYERS_UNLOCK_ACTION,
   LAYERS_UNLOCK_GROUP_ACTION,
@@ -1510,11 +1511,14 @@ function GroupInspector({ group, count }: { group: LayerGroup; count: number }) 
     return name === value;
   };
 
+  const kindTitle =
+    group.group_type === "part" ? LAYERS_PART_GROUP_TITLE : INSPECTOR_GROUP_TITLE;
+
   return (
     <div className="inspector-content">
       <div className="inspector-head">
         <span className="inspector-tile">
-          <IconFolder size={20} />
+          {group.group_type === "part" ? <IconBox size={20} /> : <IconFolder size={20} />}
         </span>
         <div className="inspector-head-main">
           <TextField
@@ -1525,12 +1529,12 @@ function GroupInspector({ group, count }: { group: LayerGroup; count: number }) 
             placeholder={INSPECTOR_GROUP_TITLE}
           />
           <span className="inspector-sub">
-            {INSPECTOR_GROUP_TITLE} · {count} {count === 1 ? "layer" : "layers"}
+            {kindTitle} · {count} {count === 1 ? "layer" : "layers"}
           </span>
         </div>
       </div>
 
-      <Section title={INSPECTOR_GROUP_TITLE}>
+      <Section title={kindTitle}>
         <Switch
           label={INSPECTOR_GROUP_VISIBLE}
           checked={group.visible}

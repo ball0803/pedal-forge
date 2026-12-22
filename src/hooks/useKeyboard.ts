@@ -246,7 +246,7 @@ export function useKeyboard(): void {
         if (lower === "g") {
           event.preventDefault();
           if (!event.repeat) {
-            runCommand("edit.group");
+            runCommand(event.shiftKey ? "edit.ungroup" : "edit.group");
           }
           return;
         }

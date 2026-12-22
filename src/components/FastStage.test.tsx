@@ -1055,6 +1055,84 @@ describe("FastStage", () => {
       expect(view.container.querySelectorAll("[data-rotate-handle]")).toHaveLength(1);
     });
 
+    it("selects a whole part group when clicking one of its parts", async () => {
+      const project = makeProject();
+      project.layers = [
+        {
+          kind: "group",
+          group: {
+            group_type: "part",
+            id: 10,
+            name: "Drive unit",
+            collapsed: false,
+            visible: true,
+            locked: false,
+            color_tag: 0,
+            children: [
+              { kind: "part", id: 1 },
+              { kind: "part", id: 2 },
+            ],
+          },
+        },
+      ];
+      useAppStore.setState({ project, selection: { kind: "enclosure" } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const point = client(0, 0);
+
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...point });
+      expect(useAppStore.getState().selection).toEqual({ kind: "group", id: 10 });
+      const group = view.container.querySelector('[data-group-selection="true"]');
+      expect(group).not.toBeNull();
+      expect(group?.getAttribute("data-group-parts")).toBe("1,2");
+
+      fireEvent.pointerMove(frame, { pointerId: 1, ...client(10, 5) });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...client(10, 5) });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updateParts" });
+      if (action?.type === "updateParts") {
+        const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
+        expect(updates.get(1)?.x).toBeCloseTo(10, 1);
+        expect(updates.get(1)?.z).toBeCloseTo(5, 1);
+        expect(updates.get(2)?.x).toBeCloseTo(10, 1);
+        expect(updates.get(2)?.z).toBeCloseTo(35, 1);
+      }
+    });
+
+    it("selects only the clicked part inside an organize group", () => {
+      const project = makeProject();
+      project.layers = [
+        {
+          kind: "group",
+          group: {
+            group_type: "organize",
+            id: 10,
+            name: "Hardware",
+            collapsed: false,
+            visible: true,
+            locked: false,
+            color_tag: 0,
+            children: [
+              { kind: "part", id: 1 },
+              { kind: "part", id: 2 },
+            ],
+          },
+        },
+      ];
+      useAppStore.setState({ project, selection: { kind: "enclosure" } });
+      const view = render(<FastStage />);
+      const frame = frameOf(view);
+      const point = client(0, 0);
+
+      fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...point });
+      fireEvent.pointerUp(frame, { pointerId: 1, ...point });
+
+      expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
+      expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
+    });
+
     it("resizes a part by dragging a selection corner", async () => {
       useAppStore.setState({ selection: { kind: "part", id: 1 } });
       const view = render(<FastStage />);
