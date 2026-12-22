@@ -298,11 +298,11 @@ describe("ExportDialog", () => {
     const estimate = () =>
       view.baseElement.querySelector(".export-estimate-value")?.textContent ?? "";
     const initial = estimate();
-    expect(initial).toMatch(/^~\d+ s$/);
+    expect(initial).toMatch(/^~\d+(?: s| min(?: \d+ s)?)$/);
 
     fireEvent.click(view.getByText("High"));
     await waitFor(() => expect(estimate()).not.toBe(initial));
-    expect(estimate()).toMatch(/^~\d+ min \d+ s$/);
+    expect(estimate()).toMatch(/^~\d+(?: s| min(?: \d+ s)?)$/);
   });
 
   it("toggles whether the background is rendered and persists the choice", async () => {

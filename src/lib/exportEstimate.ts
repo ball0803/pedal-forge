@@ -103,6 +103,14 @@ export function estimateExportSeconds(project: Project, settings: Settings): num
   const faceWidth = Math.max(64, Math.round(2048 * assetScale));
   const faceHeight = Math.max(64, Math.round(1500 * assetScale));
   samplePixels += faceWidth * faceHeight * samples.faceplate;
+  // The optional separate background plate uses the faceplate camera/size.
+  if (
+    (settings.render_background ?? true) &&
+    project.background?.visible !== false
+  ) {
+    renderCount += 1;
+    samplePixels += faceWidth * faceHeight * samples.faceplate;
+  }
 
   let renderedParts = 0;
   let filmstrips = 0;

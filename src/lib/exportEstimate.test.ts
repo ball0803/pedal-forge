@@ -88,9 +88,10 @@ describe("estimateExportSeconds", () => {
       makePart(8, { kind: "Jack", size: 0 }),
     ]);
     const seconds = estimateExportSeconds(project, settings);
-    // Measured on a desktop GPU: ~270 s for this project and configuration.
-    expect(seconds).toBeGreaterThan(240);
-    expect(seconds).toBeLessThan(300);
+    // Measured on a desktop GPU: ~270 s without the background plate plus the
+    // faceplate-sized background pass when it is included.
+    expect(seconds).toBeGreaterThan(260);
+    expect(seconds).toBeLessThan(330);
   });
 
   it("scales with render quality and image size", () => {

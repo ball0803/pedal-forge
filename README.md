@@ -123,9 +123,13 @@ the part. The **hero render** (`pedal-hero.png`) can use its own orientation
 (drag the tiny outline preview to orbit or type Yaw / Pitch, with **Reset** and
 **Use current view** to copy the 3D preview orbit), pixel size and Cycles
 quality preset (Draft / Standard / High). The **Include background** switch in
-the Export dialog renders the studio backdrop and floor into the faceplate,
-sprites, filmstrips and hero image; turn it off for transparent PNGs. The
-Background layer eye toggle still hides the backdrop everywhere when off. The **export image size** also scales the faceplate, sprites
+the Export dialog renders the studio backdrop and floor as a separate
+`background.png` asset (same size and canonical camera as the faceplate) and
+into the hero image. The faceplate, sprites and filmstrips always stay
+transparent so they can be composited over the background. The Background
+layer eye toggle still hides the backdrop everywhere when off; turning the
+include switch off also makes the hero transparent and omits `background.png`.
+The **export image size** also scales the faceplate, sprites
 and filmstrips by the same factor (width ÷ 1200); those assets keep the
 canonical angled camera and use the selected quality's sample counts.
 
@@ -140,10 +144,13 @@ canonical angled camera and use the selected quality's sample counts.
   same angled camera windowed around each part.
 - `sprites/<slider>.png` — vertical 101-frame filmstrip of a slider's cap
   travelling along its faceplate groove (0–100% value), same angled camera.
+- `background.png` — optional studio backdrop and floor plate rendered without
+  the pedal from the faceplate's canonical camera and size (only when
+  **Include background** is enabled and the Background layer is visible).
 - `pedal-hero.png` — full render from the same angled camera by default
   (1200×900), configurable in the Export dialog for pixel size, orientation and
-  quality; the other PNGs scale with its width (width ÷ 1200). Both renders
-  include the wrapped enclosure artwork when present.
+  quality; the other PNGs scale with its width (width ÷ 1200). Both the hero
+  and faceplate include the wrapped enclosure artwork when present.
 - `pedal.json` — layout with projected canvas coordinates (1024×750 logical),
   frame sizes, defaults and the `projection` used; sprite `x`/`y` is the
   projected part centre and `frame` is the logical square window size.

@@ -781,7 +781,11 @@ pub fn bake_cycles_with(
     }
 
     let ids = part_ids(project);
+    let include_background = options.render_background && project.background.visible;
     let mut files: Vec<String> = vec!["faceplate.png".into(), "pedal-hero.png".into()];
+    if include_background {
+        files.push("background.png".into());
+    }
     let mut json_parts = Vec::new();
     let ppm = px_per_mm(project.enclosure.w, project.enclosure.d);
     for (idx, part) in project.parts.iter().enumerate() {
@@ -912,7 +916,12 @@ pub fn bake_cycles_with(
             "material": format!("{:?}", project.enclosure.material), "color": project.enclosure.color,
             "gradient": gradient_json(project.enclosure.gradient.as_ref()),
         },
-        "assets": { "faceplate": "faceplate.png", "hero": "pedal-hero.png", "labels": null },
+        "assets": {
+            "faceplate": "faceplate.png",
+            "hero": "pedal-hero.png",
+            "background": if include_background { Some("background.png") } else { None },
+            "labels": null,
+        },
         "parts": json_parts,
         "labels": labels_json,
         "lights": lights_json(project),

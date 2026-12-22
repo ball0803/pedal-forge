@@ -2301,16 +2301,23 @@ def main():
     ppm = px_per_mm(w, d)
     background = spec.get("background")
     bg_config = normalize_background(background)
-    # The export option controls whether the studio backdrop and floor are
-    # baked into the rendered images; the Background layer eye still hides it.
-    include_background = bool(spec.get("render_background", True)) and bg_config["visible"]
-    render_background = dict(background) if isinstance(background, dict) else {}
+    # The Background layer eye controls whether the studio backdrop exists at
+    # all; the export option controls whether it is rendered into the hero and
+    # exported as the separate background.png asset. Individual assets always
+    # stay transparent for compositing.
+    backdrop_visible = bg_config["visible"]
+    include_background = bool(spec.get("render_background", True)) and backdrop_visible
+    scene_background = dict(background) if isinstance(background, dict) else {}
+    scene_background["visible"] = backdrop_visible
+    render_background = dict(scene_background)
     render_background["visible"] = include_background
-    floor = build_studio_floor(scene, enc, render_background)
+    floor = build_studio_floor(scene, enc, scene_background)
+    if floor is not None:
+        # Assets stay transparent: the floor still bounces light onto them but
+        # only the background plate and hero show it to the camera.
+        set_camera_visibility([floor], False)
     setup_world_and_lights(scene, args["hdri"], enc, render_background)
     add_scene_lights(scene, spec.get("lights", []))
-    if floor is not None:
-        apply_floor_shadow_strength(scene, floor, render_background)
     log("Scene built (%d parts)" % len(parts_meta))
 
     projection = spec.get("projection", "orthographic")
@@ -2336,7 +2343,7 @@ def main():
     face_h = max(64, int(round(1500 * asset_scale)))
 
     # ---------------- faceplate (angled camera, same as the preview) ----------------
-    setup_cycles(scene, samples=samples["faceplate"], hdri=args["hdri"], transparent=not include_background, width=face_w, height=face_h)
+    setup_cycles(scene, samples=samples["faceplate"], hdri=args["hdri"], transparent=True, width=face_w, height=face_h)
     cam = make_camera(scene, "cam_angled")
     ortho_scale = configure_asset_camera(cam, w, d, h, face_w / float(face_h), projection)
     dyn = [i for i, pm in enumerate(parts_meta) if pm["kind"] in ("Knob", "Toggle", "Led", "Footswitch", "Slider")]
@@ -2368,7 +2375,7 @@ def main():
         configure_sprite_camera(cam, frame_logical, cx, cy, projection, ortho_scale)
         set_visible(enc_objs, labels_objs, groups, visible_indices={idx}, show_labels=False, show_static=False)
         if kind == "Knob":
-            setup_cycles(scene, samples=samples["frame"], hdri=args["hdri"], transparent=not include_background, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["frame"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx].get("data", {})
             rot_objs = data.get("rot") or [parts_meta[idx]["root"]]
             fdir = os.path.join(out, "frames", part_id)
@@ -2384,7 +2391,7 @@ def main():
                 ob.rotation_euler = (0, 0, 0)
             log("knob %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
         elif kind == "Slider":
-            setup_cycles(scene, samples=samples["frame"], hdri=args["hdri"], transparent=not include_background, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["frame"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx].get("data", {})
             slide = data.get("slide")
             travel = data.get("slide_travel", 0.0)
@@ -2400,7 +2407,7 @@ def main():
                 slide.location = (0.0, travel * (max(0.0, min(1.0, p.get("value", 0.5))) - 0.5), 0.0)
             log("slider %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
         elif kind == "Toggle":
-            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=not include_background, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]
             pivot = data["pivot"]
             for on, suffix in ((False, "off"), (True, "on")):
@@ -2408,7 +2415,7 @@ def main():
                 render_to(scene, os.path.join(out, "sprites", "%s-%s.png" % (part_id, suffix)))
             pivot.rotation_euler = (0, 0.34, 0)
         elif kind == "Footswitch":
-            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=not include_background, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]
             cap = data["cap"]
             ring_objs = data.get("ring_objs", [])
@@ -2426,7 +2433,7 @@ def main():
                 ob.data.materials.clear()
                 ob.data.materials.append(data["ring_off_mat"])
         elif kind == "Led":
-            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=not include_background, width=frame_px, height=frame_px)
+            setup_cycles(scene, samples=samples["sprite"], hdri=args["hdri"], transparent=True, width=frame_px, height=frame_px)
             data = parts_meta[idx]["data"]
             glow = data.get("glow")
             for on, suffix in ((False, "off"), (True, "on")):
@@ -2447,7 +2454,30 @@ def main():
                 glow.hide_render = not is_on
         log("sprites for %s done (%.1fs)" % (p.get("name", part_id), time.time() - t0))
 
+    # ---------------- separate background plate ----------------
+    if include_background:
+        if floor is not None:
+            set_camera_visibility([floor], True)
+            apply_floor_shadow_strength(scene, floor, render_background)
+        configure_asset_camera(cam, w, d, h, face_w / float(face_h), projection)
+        # Hide the pedal so the plate contains only the backdrop and floor.
+        for objs in [enc_objs, labels_objs, *groups.values()]:
+            for ob in objs:
+                ob.hide_render = True
+        setup_cycles(scene, samples=samples["faceplate"], hdri=args["hdri"], transparent=False, width=face_w, height=face_h)
+        log(
+            "Rendering background (%s, Cycles, %d samples, %dx%d)…"
+            % (projection, samples["faceplate"], face_w, face_h)
+        )
+        render_to(scene, os.path.join(out, "background.png"))
+        for objs in [enc_objs, labels_objs, *groups.values()]:
+            for ob in objs:
+                ob.hide_render = False
+        log("background done (%.1fs)" % (time.time() - t0))
+
     # ---------------- hero ----------------
+    if floor is not None:
+        set_camera_visibility([floor], include_background)
     setup_cycles(scene, samples=samples["hero"], hdri=args["hdri"], transparent=not include_background, width=hero_w, height=hero_h)
     configure_asset_camera(cam, w, d, h, hero_w / hero_h, projection, hero_yaw, hero_pitch)
     set_visible(enc_objs, labels_objs, groups, visible_indices=None, show_labels=True, show_static=True)

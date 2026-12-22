@@ -560,9 +560,9 @@ export const EXPORT_QUALITY_NOTE =
   "Cycles samples for every PNG pass. Draft is fastest; High is cleanest.";
 export const EXPORT_BACKGROUND_LABEL = "Include background";
 export const EXPORT_BACKGROUND_NOTE =
-  "Render the studio backdrop and floor into the faceplate, sprites, filmstrips and hero image. Turn off for transparent PNGs.";
+  "Render the studio backdrop and floor as a separate background.png asset and into the hero image. Faceplate, sprites and filmstrips stay transparent.";
 export const EXPORT_BACKGROUND_HIDDEN_NOTE =
-  "The Background layer is hidden, so renders stay transparent until it is shown again.";
+  "The Background layer is hidden, so no background asset is rendered and the hero image stays transparent.";
 export const EXPORT_QUALITY_DRAFT = "Draft";
 export const EXPORT_QUALITY_STANDARD = "Standard";
 export const EXPORT_QUALITY_HIGH = "High";
