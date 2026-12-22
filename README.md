@@ -122,7 +122,10 @@ hardware just like the hero render while each sprite stays transparent around
 the part. The **hero render** (`pedal-hero.png`) can use its own orientation
 (drag the tiny outline preview to orbit or type Yaw / Pitch, with **Reset** and
 **Use current view** to copy the 3D preview orbit), pixel size and Cycles
-quality preset (Draft / Standard / High). The **export image size** also scales the faceplate, sprites
+quality preset (Draft / Standard / High). The **Include background** switch in
+the Export dialog renders the studio backdrop and floor into the faceplate,
+sprites, filmstrips and hero image; turn it off for transparent PNGs. The
+Background layer eye toggle still hides the backdrop everywhere when off. The **export image size** also scales the faceplate, sprites
 and filmstrips by the same factor (width ÷ 1200); those assets keep the
 canonical angled camera and use the selected quality's sample counts.
 

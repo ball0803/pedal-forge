@@ -558,6 +558,11 @@ export const EXPORT_SIZE_PRESETS = [
 export const EXPORT_QUALITY_LABEL = "Render quality";
 export const EXPORT_QUALITY_NOTE =
   "Cycles samples for every PNG pass. Draft is fastest; High is cleanest.";
+export const EXPORT_BACKGROUND_LABEL = "Include background";
+export const EXPORT_BACKGROUND_NOTE =
+  "Render the studio backdrop and floor into the faceplate, sprites, filmstrips and hero image. Turn off for transparent PNGs.";
+export const EXPORT_BACKGROUND_HIDDEN_NOTE =
+  "The Background layer is hidden, so renders stay transparent until it is shown again.";
 export const EXPORT_QUALITY_DRAFT = "Draft";
 export const EXPORT_QUALITY_STANDARD = "Standard";
 export const EXPORT_QUALITY_HIGH = "High";

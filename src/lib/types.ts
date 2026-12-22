@@ -357,6 +357,8 @@ export interface Settings {
   render_height: number;
   /** Cycles sampling quality for every PNG pass. */
   render_quality: RenderQuality;
+  /** Render the studio background and floor into the exported images. */
+  render_background?: boolean;
 }
 
 export interface BlenderInfo {

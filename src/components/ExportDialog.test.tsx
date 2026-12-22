@@ -305,6 +305,42 @@ describe("ExportDialog", () => {
     expect(estimate()).toMatch(/^~\d+ min \d+ s$/);
   });
 
+  it("toggles whether the background is rendered and persists the choice", async () => {
+    mocked.saveSettings.mockImplementation(async (settings) => ({
+      ...bootstrapPayload(),
+      settings,
+    }));
+    const view = render(<ExportDialog />);
+    await waitFor(() => expect(view.getByText("Blender ready")).toBeTruthy());
+
+    const toggle = view.getByRole("switch", { name: "Include background" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(view.getByText(/Render the studio backdrop and floor/)).toBeTruthy();
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(useAppStore.getState().settings.render_background).toBe(false),
+    );
+    expect(mocked.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ render_background: false }),
+    );
+    expect(
+      view.getByRole("switch", { name: "Include background" }).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("notes that a hidden Background layer keeps renders transparent", async () => {
+    useAppStore.setState({
+      project: {
+        ...makeProject(),
+        background: { ...DEFAULT_BACKGROUND, visible: false },
+      },
+    });
+    const view = render(<ExportDialog />);
+    await waitFor(() => expect(view.getByText("Blender ready")).toBeTruthy());
+    expect(view.getByText(/The Background layer is hidden/)).toBeTruthy();
+  });
+
   it("disables Start export and offers Preferences when Blender is missing", async () => {
     mocked.preflight.mockResolvedValueOnce({
       ok: false,

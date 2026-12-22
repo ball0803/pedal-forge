@@ -89,6 +89,7 @@ export function createInitialData() {
       render_width: 1200,
       render_height: 900,
       render_quality: "standard",
+      render_background: true,
     } as Settings,
     blender: { found: false, path: null, error: null } as BlenderInfo,
     exportRoot: "",

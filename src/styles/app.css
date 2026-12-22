@@ -2653,6 +2653,10 @@
   padding: 0 8px;
 }
 
+.export-background-option {
+  grid-column: 1 / -1;
+}
+
 .export-footer-split {
   display: flex;
   align-items: center;

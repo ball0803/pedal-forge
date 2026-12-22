@@ -440,6 +440,7 @@ pub fn spec_json_with_options(
         },
         "asset_scale": options.asset_scale(),
         "quality": options.quality.as_str(),
+        "render_background": options.render_background,
         "enclosure": {
             "w": project.enclosure.w, "d": project.enclosure.d, "h": project.enclosure.h,
             "corner": project.enclosure.corner, "material": mat,
@@ -1233,6 +1234,7 @@ mod tests {
         assert!(bg.get("floor_color").is_none());
         assert_eq!(bg["floor"], true);
         assert_eq!(bg["visible"], true);
+        assert_eq!(spec["render_background"], true);
         assert!((bg["shadow"].as_f64().unwrap() - 0.65).abs() < 1e-6);
         let color = bg["color"].as_array().unwrap();
         assert!((color[0].as_f64().unwrap() - 22.0 / 255.0).abs() < 1e-6);
@@ -1299,6 +1301,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(resolved, "background image path did not resolve");
+
+        let mut options = crate::settings::RenderOptions::default();
+        options.render_background = false;
+        let without_bg = spec_json_with_options(&p, options);
+        assert_eq!(without_bg["render_background"], false);
     }
 }
 

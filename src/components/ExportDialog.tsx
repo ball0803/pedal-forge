@@ -16,6 +16,9 @@ import {
 } from "@/lib/format";
 import { estimateExportSeconds } from "@/lib/exportEstimate";
 import {
+  EXPORT_BACKGROUND_HIDDEN_NOTE,
+  EXPORT_BACKGROUND_LABEL,
+  EXPORT_BACKGROUND_NOTE,
   EXPORT_BLENDER_HINT,
   EXPORT_CANCEL,
   EXPORT_CANCELLED_TITLE,
@@ -88,7 +91,7 @@ import {
   type RenderQuality,
   type Settings,
 } from "@/lib/types";
-import { Button, Modal, NumberField, Segmented } from "./ui";
+import { Button, Modal, NumberField, Segmented, Switch } from "./ui";
 import { ExportOrientationPreview } from "./ExportOrientationPreview";
 import {
   IconArchive,
@@ -232,6 +235,8 @@ export function ExportDialog() {
   const renderWidth = settings.render_width ?? DEFAULT_RENDER_WIDTH;
   const renderHeight = settings.render_height ?? DEFAULT_RENDER_HEIGHT;
   const renderQuality: RenderQuality = settings.render_quality ?? DEFAULT_RENDER_QUALITY;
+  const renderBackground = settings.render_background ?? true;
+  const backgroundVisible = project?.background?.visible !== false;
   const activeSizePreset =
     EXPORT_SIZE_PRESETS.find(
       (preset) => preset.width === renderWidth && preset.height === renderHeight,
@@ -302,6 +307,8 @@ export function ExportDialog() {
   };
   const changeQuality = (next: RenderQuality): void =>
     persistSettings({ render_quality: next });
+  const changeBackground = (next: boolean): void =>
+    persistSettings({ render_background: next });
 
   /* Refresh Blender discovery and the destination when the dialog opens. */
   useEffect(() => {
@@ -848,6 +855,19 @@ export function ExportDialog() {
           onChange={changeQuality}
         />
         <span className="export-dest-note selectable">{EXPORT_QUALITY_NOTE}</span>
+      </div>
+
+      <div className="export-dest export-background-option">
+        <span className="field-label">{EXPORT_BACKGROUND_LABEL}</span>
+        <Switch
+          label={EXPORT_BACKGROUND_LABEL}
+          checked={renderBackground}
+          disabled={bake.running}
+          onChange={changeBackground}
+        />
+        <span className="export-dest-note selectable">
+          {backgroundVisible ? EXPORT_BACKGROUND_NOTE : EXPORT_BACKGROUND_HIDDEN_NOTE}
+        </span>
       </div>
       </div>
 

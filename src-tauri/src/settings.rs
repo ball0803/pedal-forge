@@ -92,6 +92,13 @@ pub struct Settings {
     pub render_height: u32,
     /// Cycles sampling quality for the PNG passes.
     pub render_quality: RenderQuality,
+    /// Render the studio background and floor into the exported images.
+    #[serde(default = "default_true")]
+    pub render_background: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -106,6 +113,7 @@ impl Default for Settings {
             render_width: RENDER_DEFAULT_WIDTH,
             render_height: RENDER_DEFAULT_HEIGHT,
             render_quality: RenderQuality::Standard,
+            render_background: true,
         }
     }
 }
@@ -119,6 +127,7 @@ pub struct RenderOptions {
     pub hero_width: u32,
     pub hero_height: u32,
     pub quality: RenderQuality,
+    pub render_background: bool,
 }
 
 impl RenderOptions {
@@ -131,6 +140,7 @@ impl RenderOptions {
             hero_width: settings.render_width.clamp(RENDER_SIZE_MIN, RENDER_SIZE_MAX),
             hero_height: settings.render_height.clamp(RENDER_SIZE_MIN, RENDER_SIZE_MAX),
             quality: settings.render_quality,
+            render_background: settings.render_background,
         }
     }
 
@@ -159,6 +169,7 @@ impl Default for RenderOptions {
             hero_width: RENDER_DEFAULT_WIDTH,
             hero_height: RENDER_DEFAULT_HEIGHT,
             quality: RenderQuality::Standard,
+            render_background: true,
         }
     }
 }
@@ -292,12 +303,13 @@ mod tests {
         assert_eq!(defaults.render_width, RENDER_DEFAULT_WIDTH);
         assert_eq!(defaults.render_height, RENDER_DEFAULT_HEIGHT);
         assert_eq!(defaults.render_quality, RenderQuality::Standard);
+        assert!(defaults.render_background);
         assert_eq!(RenderQuality::Draft.as_str(), "draft");
         assert_eq!(RenderQuality::Standard.as_str(), "standard");
         assert_eq!(RenderQuality::High.as_str(), "high");
 
         let parsed: Settings = serde_json::from_str(
-            r#"{"render_projection":"perspective","render_yaw":45.0,"render_pitch":30.0,"render_width":2400,"render_height":1800,"render_quality":"high"}"#,
+            r#"{"render_projection":"perspective","render_yaw":45.0,"render_pitch":30.0,"render_width":2400,"render_height":1800,"render_quality":"high","render_background":false}"#,
         )
         .unwrap();
         assert_eq!(parsed.render_yaw, 45.0);
@@ -305,6 +317,7 @@ mod tests {
         assert_eq!(parsed.render_width, 2400);
         assert_eq!(parsed.render_height, 1800);
         assert_eq!(parsed.render_quality, RenderQuality::High);
+        assert!(!parsed.render_background);
 
         // Older settings files keep the default camera, size and quality.
         let legacy: Settings = serde_json::from_str(r#"{"export_dir":"/tmp/out"}"#).unwrap();
@@ -313,6 +326,7 @@ mod tests {
         assert_eq!(legacy.render_width, RENDER_DEFAULT_WIDTH);
         assert_eq!(legacy.render_height, RENDER_DEFAULT_HEIGHT);
         assert_eq!(legacy.render_quality, RenderQuality::Standard);
+        assert!(legacy.render_background);
     }
 
     #[test]
@@ -347,6 +361,7 @@ mod tests {
             render_width: 3600,
             render_height: 2700,
             render_quality: RenderQuality::Draft,
+            render_background: false,
             ..Default::default()
         });
         assert_eq!(options.projection, RenderProjection::Perspective);
@@ -355,6 +370,7 @@ mod tests {
         assert_eq!(options.hero_width, 3600);
         assert_eq!(options.hero_height, 2700);
         assert_eq!(options.quality, RenderQuality::Draft);
+        assert!(!options.render_background);
         assert!((options.asset_scale() - 3.0).abs() < 1e-5);
         assert!((RenderOptions::default().asset_scale() - 1.0).abs() < 1e-5);
     }
