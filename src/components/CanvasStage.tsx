@@ -607,8 +607,8 @@ function RasterStage() {
   const pendingGroupTransformRef = useRef<PartUpdate[] | null>(null);
   const pendingGroupLabelTransformRef = useRef<LabelTransformPatch[] | null>(null);
   const pendingLabelTransformRef = useRef<{ id: number; patch: LabelPatch } | null>(null);
-  const valueDragIdRef = useRef<number | null>(null);
-  const pendingStateValueRef = useRef<{ id: number; value: number } | null>(null);
+  const valueDragIdsRef = useRef<number[] | null>(null);
+  const pendingStateValueRef = useRef<{ ids: number[]; value: number } | null>(null);
   const stateRafRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -875,8 +875,8 @@ function RasterStage() {
       stateRafRef.current = null;
     }
     pendingStateValueRef.current = null;
-    const valueDragId = valueDragIdRef.current;
-    valueDragIdRef.current = null;
+    const valueDragIds = valueDragIdsRef.current;
+    valueDragIdsRef.current = null;
     const drag = dragRef.current;
     dragRef.current = null;
     const lightDrag = lightDragRef.current;
@@ -905,7 +905,7 @@ function RasterStage() {
       releasePointerCapture(frameRef.current, groupTransformDrag.pointerId);
       void useAppStore.getState().endGesture();
     }
-    if (valueDragId !== null) {
+    if (valueDragIds !== null) {
       void useAppStore.getState().endGesture();
     }
     if (labelTransformDrag) {
@@ -1116,47 +1116,61 @@ function RasterStage() {
     setDragging(true);
   };
 
-  const setPartStatePatch = (id: number, patch: PartPatch): void => {
+  const dispatchPartStateUpdates = (updates: PartUpdate[]): void => {
     const store = useAppStore.getState();
     const current = store.project;
     if (!current) {
       return;
     }
-    const part = current.parts.find((candidate) => candidate.id === id);
-    if (!part) {
-      return;
-    }
     const flags = effectiveLayerFlags(current);
-    if (flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
-      return;
+    const applicable: PartUpdate[] = [];
+    for (const update of updates) {
+      const part = current.parts.find((candidate) => candidate.id === update.id);
+      if (
+        !part ||
+        flags.hiddenParts.has(update.id) ||
+        flags.lockedParts.has(update.id) ||
+        !partPatchChanges(part, update.patch)
+      ) {
+        continue;
+      }
+      applicable.push(update);
     }
-    if (!partPatchChanges(part, patch)) {
-      return;
+    if (applicable.length === 1) {
+      void store.dispatch({
+        type: "updatePart",
+        id: applicable[0].id,
+        patch: applicable[0].patch,
+      });
+    } else if (applicable.length > 1) {
+      void store.dispatch({ type: "updateParts", updates: applicable });
     }
-    void store.dispatch({ type: "updatePart", id, patch });
   };
 
-  const togglePartState = (id: number): void => {
-    const current = useAppStore
-      .getState()
-      .project?.parts.find((candidate) => candidate.id === id);
-    if (!current) {
+  const samePartIds = (a: readonly number[], b: readonly number[]): boolean =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+
+  const togglePartState = (ids: number[]): void => {
+    const project = useAppStore.getState().project;
+    const primary = project?.parts.find((candidate) => candidate.id === ids[0]);
+    if (!primary) {
       return;
     }
-    setPartStatePatch(id, { on: !current.on });
+    const on = !primary.on;
+    dispatchPartStateUpdates(ids.map((id) => ({ id, patch: { on } })));
   };
 
-  const beginValueState = (id: number): void => {
-    if (valueDragIdRef.current === id) {
+  const beginValueState = (ids: number[]): void => {
+    if (valueDragIdsRef.current && samePartIds(valueDragIdsRef.current, ids)) {
       return;
     }
-    valueDragIdRef.current = id;
+    valueDragIdsRef.current = ids;
     pendingStateValueRef.current = null;
     useAppStore.getState().beginGesture();
   };
 
-  const inputValueState = (id: number, value: number): void => {
-    pendingStateValueRef.current = { id, value: clamp(value, 0, 1) };
+  const inputValueState = (ids: number[], value: number): void => {
+    pendingStateValueRef.current = { ids, value: clamp(value, 0, 1) };
     if (stateRafRef.current !== null) {
       return;
     }
@@ -1167,34 +1181,37 @@ function RasterStage() {
       if (!pending) {
         return;
       }
-      void useAppStore
-        .getState()
-        .gestureAction({
-          type: "updatePart",
-          id: pending.id,
-          patch: { value: pending.value },
-        });
+      const updates: PartUpdate[] = pending.ids.map((id) => ({
+        id,
+        patch: { value: pending.value },
+      }));
+      void useAppStore.getState().gestureAction(
+        updates.length === 1
+          ? { type: "updatePart", id: updates[0].id, patch: updates[0].patch }
+          : { type: "updateParts", updates },
+      );
     });
   };
 
-  const commitValueState = (id: number, value: number): void => {
+  const commitValueState = (ids: number[], value: number): void => {
     const next = clamp(value, 0, 1);
-    if (valueDragIdRef.current === id) {
-      valueDragIdRef.current = null;
+    if (valueDragIdsRef.current && samePartIds(valueDragIdsRef.current, ids)) {
+      valueDragIdsRef.current = null;
       if (stateRafRef.current !== null) {
         cancelAnimationFrame(stateRafRef.current);
         stateRafRef.current = null;
       }
       pendingStateValueRef.current = null;
       const store = useAppStore.getState();
-      void store.gestureAction({
-        type: "updatePart",
-        id,
-        patch: { value: next },
-      });
+      const updates: PartUpdate[] = ids.map((id) => ({ id, patch: { value: next } }));
+      void store.gestureAction(
+        updates.length === 1
+          ? { type: "updatePart", id: updates[0].id, patch: updates[0].patch }
+          : { type: "updateParts", updates },
+      );
       void store.endGesture();
     } else {
-      setPartStatePatch(id, { value: next });
+      dispatchPartStateUpdates(ids.map((id) => ({ id, patch: { value: next } })));
     }
   };
 

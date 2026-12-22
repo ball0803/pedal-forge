@@ -301,6 +301,62 @@ describe("CanvasStage 3D preview pointer controls", () => {
     expect(view.container.querySelectorAll('[data-state-control="value"]')).toHaveLength(1);
   });
 
+  it("shows one state control per kind for a multi-selection and drives every matching part", async () => {
+    mocked.renderPreview.mockResolvedValue(makeFrame());
+    const project = makeProject();
+    project.parts = [
+      makeKnob(1, { kind: "Toggle", name: "Tilt", on: false }),
+      makeKnob(2, { kind: "Led", name: "LED", on: false }),
+      makeKnob(3, {
+        kind: "Slider",
+        name: "Fader",
+        component: "slidepot-60mm-alps",
+        value: 0.5,
+      }),
+      makeKnob(4, { kind: "Knob", name: "Gain", value: 0.5 }),
+    ];
+    useAppStore.setState({
+      project,
+      selection: { kind: "parts", ids: [1, 2, 3, 4] },
+    });
+    const view = render(<CanvasStage />);
+    await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
+
+    expect(view.container.querySelectorAll('[data-state-control="toggle"]')).toHaveLength(1);
+    expect(view.container.querySelectorAll('[data-state-control="value"]')).toHaveLength(1);
+    const toggle = view.container.querySelector(
+      '[data-state-control="toggle"]',
+    ) as SVGGElement;
+    expect(toggle.getAttribute("data-state-parts")).toBe("1,2");
+
+    fireEvent.pointerDown(toggle, { pointerId: 1, button: 0 });
+    await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+    let action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    expect(action).toMatchObject({ type: "updateParts" });
+    if (action?.type === "updateParts") {
+      expect(action.updates).toEqual([
+        { id: 1, patch: { on: true } },
+        { id: 2, patch: { on: true } },
+      ]);
+    }
+
+    const value = view.container.querySelector(
+      '[data-state-control="value"]',
+    ) as SVGGElement;
+    expect(value.getAttribute("data-state-parts")).toBe("3,4");
+    const plus = value.querySelector('[data-state-step="up"]') as SVGGElement;
+    fireEvent.pointerDown(plus, { pointerId: 2, button: 0 });
+    await waitFor(() => expect(mocked.applyAction).toHaveBeenCalledTimes(2));
+    action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    expect(action).toMatchObject({ type: "updateParts" });
+    if (action?.type === "updateParts") {
+      expect(action.updates.map((update) => update.id)).toEqual([3, 4]);
+      for (const update of action.updates) {
+        expect(update.patch.value).toBeCloseTo(0.6, 3);
+      }
+    }
+  });
+
   it("ctrl-clicks labels and assets in the 3D preview into a mixed selection", async () => {
     const project = makeProject();
     project.parts = [

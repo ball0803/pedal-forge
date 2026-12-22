@@ -108,7 +108,6 @@ import {
   type LightPatch,
   type Part,
   type PartKind,
-  type PartPatch,
   type PartUpdate,
   type PreviewFrame,
   type Project,
@@ -677,10 +676,7 @@ export function FastStage() {
   const [transformOverrides, setTransformOverrides] = useState<PartUpdate[] | null>(
     null,
   );
-  const [stateOverride, setStateOverride] = useState<{
-    id: number;
-    patch: PartPatch;
-  } | null>(null);
+  const [stateOverride, setStateOverride] = useState<PartUpdate[] | null>(null);
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [pendingCommit, setPendingCommit] = useState<DragPosition[] | null>(null);
@@ -1132,54 +1128,65 @@ export function FastStage() {
     startTransformDrag(event, mode, corner, members, center, labelMembers);
   };
 
-  /** Commits a quick state patch with instant optimistic feedback. */
-  const commitPartStatePatch = (id: number, patch: PartPatch): void => {
+  /** Commits quick state patches with instant optimistic feedback. */
+  const commitPartStateUpdates = (updates: PartUpdate[]): void => {
     const projectNow = useAppStore.getState().project;
-    const current = projectNow?.parts.find((candidate) => candidate.id === id);
-    if (!projectNow || !current) {
+    if (!projectNow) {
       return;
     }
     const flags = effectiveLayerFlags(projectNow);
-    if (flags.lockedParts.has(id)) {
-      return;
+    const applicable: PartUpdate[] = [];
+    for (const update of updates) {
+      const current = projectNow.parts.find((candidate) => candidate.id === update.id);
+      if (
+        !current ||
+        flags.hiddenParts.has(update.id) ||
+        flags.lockedParts.has(update.id) ||
+        !partPatchChanges(current, update.patch)
+      ) {
+        continue;
+      }
+      applicable.push(update);
     }
-    if (!partPatchChanges(current, patch)) {
-      setStateOverride((override) =>
-        override && override.id === id ? null : override,
-      );
-      return;
-    }
-    const stablePatch = patch;
-    setStateOverride({ id, patch: stablePatch });
-    void useAppStore
-      .getState()
-      .dispatch({ type: "updatePart", id, patch: stablePatch })
-      .finally(() => {
-        if (mountedRef.current) {
-          setStateOverride((override) =>
-            override &&
-            override.id === id &&
-            override.patch === stablePatch
-              ? null
-              : override,
-          );
+    if (applicable.length === 0) {
+      setStateOverride((override) => {
+        if (!override) {
+          return override;
         }
+        const touched = new Set(updates.map((update) => update.id));
+        return override.some((entry) => touched.has(entry.id)) ? null : override;
       });
-  };
-
-  const togglePartState = (id: number): void => {
-    const current = useAppStore
-      .getState()
-      .project?.parts.find((candidate) => candidate.id === id);
-    if (!current) {
       return;
     }
-    commitPartStatePatch(id, { on: !current.on });
+    const stableUpdates = applicable;
+    setStateOverride(stableUpdates);
+    const store = useAppStore.getState();
+    const action: Action =
+      stableUpdates.length === 1
+        ? { type: "updatePart", id: stableUpdates[0].id, patch: stableUpdates[0].patch }
+        : { type: "updateParts", updates: stableUpdates };
+    void store.dispatch(action).finally(() => {
+      if (mountedRef.current) {
+        setStateOverride((override) =>
+          override === stableUpdates ? null : override,
+        );
+      }
+    });
   };
 
-  const inputPartValue = (id: number, value: number): void => {
+  const togglePartState = (ids: number[]): void => {
+    const projectNow = useAppStore.getState().project;
+    const primary = projectNow?.parts.find((candidate) => candidate.id === ids[0]);
+    if (!primary) {
+      return;
+    }
+    const on = !primary.on;
+    commitPartStateUpdates(ids.map((id) => ({ id, patch: { on } })));
+  };
+
+  const inputPartValue = (ids: number[], value: number): void => {
     const clamped = clamp(value, 0, 1);
-    setStateOverride({ id, patch: { value: clamped } });
+    setStateOverride(ids.map((id) => ({ id, patch: { value: clamped } })));
   };
 
   const beginLabelTransform = (
@@ -2156,8 +2163,9 @@ export function FastStage() {
     if (override) {
       next = applyPartPatch(next, override.patch);
     }
-    if (stateOverride && stateOverride.id === part.id) {
-      next = applyPartPatch(next, stateOverride.patch);
+    const stateUpdate = stateOverride?.find((update) => update.id === part.id);
+    if (stateUpdate) {
+      next = applyPartPatch(next, stateUpdate.patch);
     }
     return next;
   };
@@ -4291,7 +4299,11 @@ export function FastStage() {
               }
               onToggleState={togglePartState}
               onValueInput={inputPartValue}
-              onValueCommit={(id, value) => commitPartStatePatch(id, { value })}
+              onValueCommit={(ids, value) =>
+                commitPartStateUpdates(
+                  ids.map((id) => ({ id, patch: { value: clamp(value, 0, 1) } })),
+                )
+              }
             />
 
             {fastLights.map((light: Light) => (

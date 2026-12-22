@@ -42,10 +42,10 @@ interface PartSelectionOverlayProps {
   onGroupRotatePointerDown?: (
     event: ReactPointerEvent<SVGGElement>,
   ) => void;
-  onToggleState?: (id: number) => void;
-  onValueStart?: (id: number) => void;
-  onValueInput?: (id: number, value: number) => void;
-  onValueCommit?: (id: number, value: number) => void;
+  onToggleState?: (ids: number[]) => void;
+  onValueStart?: (ids: number[]) => void;
+  onValueInput?: (ids: number[], value: number) => void;
+  onValueCommit?: (ids: number[], value: number) => void;
 }
 
 const HALF_HANDLE = SELECTION_HANDLE_SIZE * 0.5;
@@ -74,13 +74,45 @@ const STATE_MUTED = "#9aa3af";
 const STATE_FONT = '"Barlow Condensed", system-ui, sans-serif';
 
 interface StateControlProps {
+  /** Representative part id used for the control's anchor and data attribute. */
   id: number;
+  /** Every part the control drives (all share the same state kind). */
+  ids: number[];
   state: PartStateDescriptor;
   corners: { x: number; y: number }[];
-  onToggleState?: (id: number) => void;
-  onValueStart?: (id: number) => void;
-  onValueInput?: (id: number, value: number) => void;
-  onValueCommit?: (id: number, value: number) => void;
+  onToggleState?: (ids: number[]) => void;
+  onValueStart?: (ids: number[]) => void;
+  onValueInput?: (ids: number[], value: number) => void;
+  onValueCommit?: (ids: number[], value: number) => void;
+}
+
+interface GroupedStateControl {
+  id: number;
+  ids: number[];
+  state: PartStateDescriptor;
+  corners: { x: number; y: number }[];
+}
+
+/** One state control per state kind, anchored on its first matching box. */
+function groupStateControls(boxes: SelectionBox[]): GroupedStateControl[] {
+  const groups = new Map<PartStateDescriptor["kind"], GroupedStateControl>();
+  for (const box of boxes) {
+    if (!box.state) {
+      continue;
+    }
+    const existing = groups.get(box.state.kind);
+    if (existing) {
+      existing.ids.push(box.id);
+      continue;
+    }
+    groups.set(box.state.kind, {
+      id: box.id,
+      ids: [box.id],
+      state: box.state,
+      corners: box.corners,
+    });
+  }
+  return [...groups.values()];
 }
 
 function stateControlOrigin(corners: { x: number; y: number }[], width: number) {
@@ -111,6 +143,7 @@ function stateControlOrigin(corners: { x: number; y: number }[], width: number) 
 
 function PartStateControl({
   id,
+  ids,
   state,
   corners,
   onToggleState,
@@ -159,12 +192,13 @@ function PartStateControl({
         className="part-state-control part-state-toggle"
         data-state-control="toggle"
         data-state-part={id}
+        data-state-parts={ids.join(",")}
         data-state-value={state.on ? "on" : "off"}
         transform={`translate(${origin.x.toFixed(1)} ${origin.y.toFixed(1)})`}
         onPointerDown={(event) => {
           event.stopPropagation();
           event.preventDefault();
-          onToggleState?.(id);
+          onToggleState?.(ids);
         }}
         onPointerUp={(event) => event.stopPropagation()}
       >
@@ -234,15 +268,15 @@ function PartStateControl({
       // Pointer capture is best-effort.
     }
     draggingRef.current = event.pointerId;
-    onValueStart?.(id);
-    onValueInput?.(id, valueAt(event));
+    onValueStart?.(ids);
+    onValueInput?.(ids, valueAt(event));
   };
   const handleTrackMove = (event: ReactPointerEvent<SVGGElement>): void => {
     if (draggingRef.current !== event.pointerId) {
       return;
     }
     event.stopPropagation();
-    onValueInput?.(id, valueAt(event));
+    onValueInput?.(ids, valueAt(event));
   };
   const handleTrackEnd = (event: ReactPointerEvent<SVGGElement>): void => {
     if (draggingRef.current !== event.pointerId) {
@@ -257,12 +291,12 @@ function PartStateControl({
       // The pointer was already released.
     }
     event.stopPropagation();
-    onValueCommit?.(id, valueAt(event));
+    onValueCommit?.(ids, valueAt(event));
   };
   const stepBy = (event: ReactPointerEvent<SVGGElement>, delta: number): void => {
     event.stopPropagation();
     event.preventDefault();
-    onValueCommit?.(id, clamp(value + delta, 0, 1));
+    onValueCommit?.(ids, clamp(value + delta, 0, 1));
   };
 
   return (
@@ -270,6 +304,7 @@ function PartStateControl({
       className="part-state-control part-state-value"
       data-state-control="value"
       data-state-part={id}
+      data-state-parts={ids.join(",")}
       data-state-value={value.toFixed(3)}
       transform={`translate(${origin.x.toFixed(1)} ${origin.y.toFixed(1)})`}
       onPointerUp={(event) => event.stopPropagation()}
@@ -533,20 +568,19 @@ export function PartSelectionOverlay({
               </g>
             ))}
           </g>
-          {boxes.map((box) =>
-            box.state ? (
-              <PartStateControl
-                key={`state-${box.id}`}
-                id={box.id}
-                state={box.state}
-                corners={box.corners}
-                onToggleState={onToggleState}
-                onValueStart={onValueStart}
-                onValueInput={onValueInput}
-                onValueCommit={onValueCommit}
-              />
-            ) : null,
-          )}
+          {groupStateControls(boxes).map((control) => (
+            <PartStateControl
+              key={`state-${control.state.kind}`}
+              id={control.id}
+              ids={control.ids}
+              state={control.state}
+              corners={control.corners}
+              onToggleState={onToggleState}
+              onValueStart={onValueStart}
+              onValueInput={onValueInput}
+              onValueCommit={onValueCommit}
+            />
+          ))}
         </g>
       );
     }
@@ -684,6 +718,7 @@ export function PartSelectionOverlay({
             {box.state && (
               <PartStateControl
                 id={box.id}
+                ids={[box.id]}
                 state={box.state}
                 corners={box.corners}
                 onToggleState={onToggleState}

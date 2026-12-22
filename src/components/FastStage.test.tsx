@@ -922,7 +922,7 @@ describe("FastStage", () => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     });
 
-    it("renders quick state controls only for parts that carry state", () => {
+    it("renders one quick state control per state kind for a multi-selection", () => {
       const project = makeProject();
       project.labels = [];
       project.parts = [
@@ -945,18 +945,112 @@ describe("FastStage", () => {
       });
       const view = render(<FastStage />);
 
-      expect(view.container.querySelectorAll('[data-state-control="toggle"]')).toHaveLength(3);
-      expect(view.container.querySelectorAll('[data-state-control="value"]')).toHaveLength(2);
-      expect(
-        view.container.querySelector('[data-state-part="1"][data-state-control="toggle"]'),
-      ).not.toBeNull();
-      expect(
-        view.container.querySelector('[data-state-part="4"][data-state-control="value"]'),
-      ).not.toBeNull();
-      expect(view.container.querySelectorAll('[data-state-hint="Space"]')).toHaveLength(3);
+      expect(view.container.querySelectorAll('[data-state-control="toggle"]')).toHaveLength(1);
+      expect(view.container.querySelectorAll('[data-state-control="value"]')).toHaveLength(1);
+      const toggle = view.container.querySelector(
+        '[data-state-part="1"][data-state-control="toggle"]',
+      );
+      expect(toggle).not.toBeNull();
+      expect(toggle?.getAttribute("data-state-parts")).toBe("1,2,3");
+      const value = view.container.querySelector(
+        '[data-state-part="4"][data-state-control="value"]',
+      );
+      expect(value).not.toBeNull();
+      expect(value?.getAttribute("data-state-parts")).toBe("4,5");
+      expect(view.container.querySelectorAll('[data-state-hint="Space"]')).toHaveLength(1);
       expect(
         view.container.querySelectorAll('[data-state-hint="Scroll / ← →"]'),
-      ).toHaveLength(2);
+      ).toHaveLength(1);
+    });
+
+    it("toggles every matching stateful part from the grouped toggle control", async () => {
+      const project = makeProject();
+      project.labels = [];
+      project.parts = [
+        makeKnob(1, { kind: "Footswitch", name: "Footswitch", size: 0, on: false }),
+        makeKnob(2, { kind: "Toggle", name: "Tilt", on: false }),
+        makeKnob(3, { kind: "Led", name: "LED", on: false }),
+        makeKnob(4, { kind: "Knob", name: "Gain", value: 0.25 }),
+      ];
+      useAppStore.setState({
+        project,
+        selection: { kind: "parts", ids: [1, 2, 3, 4] },
+      });
+      const view = render(<FastStage />);
+      const control = view.container.querySelector(
+        '[data-state-control="toggle"]',
+      ) as SVGGElement;
+      expect(control.getAttribute("data-state-value")).toBe("off");
+
+      fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updateParts" });
+      if (action?.type === "updateParts") {
+        expect(action.updates).toEqual([
+          { id: 1, patch: { on: true } },
+          { id: 2, patch: { on: true } },
+          { id: 3, patch: { on: true } },
+        ]);
+      }
+    });
+
+    it("sets every value part from the grouped value control", async () => {
+      const project = makeProject();
+      project.labels = [];
+      project.parts = [
+        makeKnob(1, { kind: "Knob", name: "Gain", x: -10, z: -20, value: 0.25 }),
+        makeKnob(2, {
+          kind: "Slider",
+          name: "Fader",
+          component: "slidepot-60mm-alps",
+          x: 10,
+          z: 0,
+          value: 0.75,
+        }),
+      ];
+      useAppStore.setState({
+        project,
+        selection: { kind: "parts", ids: [1, 2] },
+      });
+      const view = render(<FastStage />);
+      const svg = view.container.querySelector(".fast-svg") as SVGSVGElement;
+      svg.getBoundingClientRect = () => rect;
+      const control = view.container.querySelector(
+        '[data-state-control="value"]',
+      ) as SVGGElement;
+      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
+        control.getAttribute("transform") ?? "",
+      );
+      expect(match).not.toBeNull();
+      const originX = Number(match?.[1]);
+      const track = view.container.querySelector(
+        '[data-state-track="1"]',
+      ) as SVGGElement;
+      const logicalX = originX + 38 + 112 * 0.8;
+      const clientX = (logicalX / LOGICAL_WIDTH) * rect.width;
+
+      fireEvent.pointerDown(track, { pointerId: 1, clientX, clientY: 100 });
+      await waitFor(() =>
+        expect(
+          view.container
+            .querySelector('[data-state-control="value"]')
+            ?.getAttribute("data-state-value"),
+        ).toBe("0.800"),
+      );
+      fireEvent.pointerUp(track, { pointerId: 1, clientX, clientY: 100 });
+
+      await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
+      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      expect(action).toMatchObject({ type: "updateParts" });
+      if (action?.type === "updateParts") {
+        expect(action.updates).toHaveLength(2);
+        for (const update of action.updates) {
+          expect(update.patch.value).toBeCloseTo(0.8, 3);
+        }
+        expect(action.updates.map((update) => update.id)).toEqual([1, 2]);
+      }
     });
 
     it("adjusts a selected slider value with the mouse wheel", async () => {
@@ -1364,6 +1458,8 @@ describe("FastStage", () => {
       expect(group).not.toBeNull();
       expect(group?.getAttribute("data-group-parts")).toBe("1,2");
       expect(group?.getAttribute("data-group-kinds")).toBe("part,part");
+      expect(view.container.querySelectorAll('[data-state-control="value"]')).toHaveLength(1);
+      expect(view.container.querySelectorAll('[data-state-control="toggle"]')).toHaveLength(1);
 
       const frame = frameOf(view);
       const point = client(0, 0);
