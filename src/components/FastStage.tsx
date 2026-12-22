@@ -66,7 +66,12 @@ import {
   sliderHalfExtents,
 } from "@/lib/components";
 import { labelTextAlign, labelTypographyStyle } from "@/lib/labelStyle";
-import { snapPartMove, snapThresholdMm, type SnapGuide } from "@/lib/snapping";
+import {
+  snapLabelMove,
+  snapPartMove,
+  snapThresholdMm,
+  type SnapGuide,
+} from "@/lib/snapping";
 import {
   effectiveLayerFlags,
   findGroup,
@@ -1721,17 +1726,45 @@ export function FastStage() {
     if (drag.kind === "Label") {
       const primaryLabel = drag.labelMembers[0];
       if (primaryLabel) {
+        const labelMemberIds = new Set(drag.labelMembers.map((member) => member.id));
+        const partMemberIds = new Set(drag.members.map((member) => member.id));
+        const snapProject = {
+          ...current,
+          parts: current.parts.filter((part) => !partMemberIds.has(part.id)),
+          labels: current.labels
+            .filter(
+              (label) =>
+                label.id === primaryLabel.id || !labelMemberIds.has(label.id),
+            )
+            .map((label) =>
+              label.id === primaryLabel.id ? primaryLabel.startLabel : label,
+            ),
+        };
         let x = primaryLabel.startX + deltaX;
         let z = primaryLabel.startZ + deltaZ;
+        let lockAxis: "x" | "z" | null = null;
         if (event.shiftKey) {
           if (Math.abs(deltaX) >= Math.abs(deltaZ)) {
             z = primaryLabel.startZ;
+            lockAxis = "z";
           } else {
             x = primaryLabel.startX;
+            lockAxis = "x";
           }
         }
-        finalDx = x - primaryLabel.startX;
-        finalDz = z - primaryLabel.startZ;
+        const snapped = snapLabelMove(
+          snapProject,
+          primaryLabel.id,
+          { x, z },
+          {
+            thresholdMm: snapThresholdMm(rect.width, ppm),
+            enabled: useAppStore.getState().snapEnabled && !event.altKey,
+            lockAxis,
+          },
+        );
+        finalDx = snapped.x - primaryLabel.startX;
+        finalDz = snapped.z - primaryLabel.startZ;
+        guides = snapped.guides;
       }
     } else {
       const primary = drag.members[0];
@@ -1739,12 +1772,16 @@ export function FastStage() {
         return;
       }
       const memberIds = new Set(drag.members.map((member) => member.id));
+      const labelMemberIds = new Set(drag.labelMembers.map((member) => member.id));
       const snapProject =
-        drag.members.length > 1
+        drag.members.length > 1 || drag.labelMembers.length > 0
           ? {
               ...current,
               parts: current.parts.filter(
                 (part) => part.id === primary.id || !memberIds.has(part.id),
+              ),
+              labels: current.labels.filter(
+                (label) => !labelMemberIds.has(label.id),
               ),
             }
           : current;

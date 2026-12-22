@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ANGLE_STEP_DEG,
+  snapLabelMove,
   snapPartMove,
   snapThresholdMm,
   type SnapGuide,
   type SnapOptions,
 } from "./snapping";
-import type { Enclosure, Part, Project } from "./types";
+import { labelSelectionBox } from "./labelTransform";
+import type { Enclosure, Label, Part, Project } from "./types";
 import { DEFAULT_BACKGROUND } from "./background";
 
 const ENCLOSURE: Enclosure = {
@@ -58,15 +60,32 @@ function makePart(id: number, overrides: Partial<Part> = {}): Part {
   };
 }
 
-function makeProject(parts: Part[]): Project {
+function makeLabel(id: number, overrides: Partial<Label> = {}): Label {
+  return {
+    id,
+    text: "GAIN",
+    x: 0,
+    z: 0,
+    size: 2.4,
+    color: [0.95, 0.95, 0.9],
+    rotation: 0,
+    font: 0,
+    visible: true,
+    locked: false,
+    color_tag: 0,
+    ...overrides,
+  };
+}
+
+function makeProject(parts: Part[], labels: Label[] = []): Project {
   return {
     schema_version: 1,
-    next_id: parts.length + 1,
+    next_id: Math.max(parts.length, labels.length) + 1,
     name: "Snap test",
     enclosure: ENCLOSURE,
     background: { ...DEFAULT_BACKGROUND },
     parts,
-    labels: [],
+    labels,
     lights: [],
     layers: [],
   };
@@ -442,6 +461,60 @@ describe("snapPartMove — angle", () => {
     expect(result.x).toBeCloseTo(20, 6);
     expect(result.z).toBeCloseTo(16.5, 6);
     expect(result.guides).toHaveLength(0);
+  });
+});
+
+describe("snapLabelMove", () => {
+  it("snaps a label centre to a part's centre line", () => {
+    const project = makeProject(
+      [makePart(1, { x: -15, z: -20 })],
+      [makeLabel(1)],
+    );
+    const result = snapLabelMove(project, 1, { x: -14.2, z: 0 }, opts());
+
+    expect(result.x).toBeCloseTo(-15, 6);
+    expect(result.z).toBeCloseTo(0, 6);
+    expect(result.snappedX).toBe(true);
+    expect(result.guides[0]).toMatchObject({ kind: "align", axis: "x", at: -15 });
+  });
+
+  it("snaps a label to another label", () => {
+    const project = makeProject(
+      [],
+      [makeLabel(1, { x: -10, z: 0 }), makeLabel(2)],
+    );
+    const result = snapLabelMove(project, 2, { x: -9.4, z: 0 }, opts());
+
+    expect(result.x).toBeCloseTo(-10, 6);
+    expect(result.snappedX).toBe(true);
+    expect(result.guides[0]).toMatchObject({ kind: "align", axis: "x", at: -10 });
+  });
+
+  it("snaps a label to the enclosure centre and bypasses when disabled", () => {
+    const project = makeProject([], [makeLabel(1, { z: 10 })]);
+    const result = snapLabelMove(project, 1, { x: 0.5, z: 10 }, opts());
+    expect(result.x).toBeCloseTo(0, 6);
+    expect(result.snappedX).toBe(true);
+
+    const bypassed = snapLabelMove(
+      project,
+      1,
+      { x: 0.5, z: 10 },
+      opts({ enabled: false }),
+    );
+    expect(bypassed.x).toBeCloseTo(0.5, 6);
+    expect(bypassed.guides).toHaveLength(0);
+  });
+
+  it("keeps the label anchor when the selection box is left-aligned", () => {
+    const label = makeLabel(1, { text_align: "Left" });
+    const box = labelSelectionBox(label);
+    const anchorCenter = (box.x0 + box.x1) / 2;
+    const project = makeProject([makePart(1, { x: 0, z: 0 })], [label]);
+    const result = snapLabelMove(project, 1, { x: 0.6 - anchorCenter, z: 0 }, opts());
+    expect(result.snappedX).toBe(true);
+    // The snapped box centre lands on the part's centre line x = 0.
+    expect(result.x + anchorCenter).toBeCloseTo(0, 6);
   });
 });
 

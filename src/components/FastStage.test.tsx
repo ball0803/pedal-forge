@@ -1845,6 +1845,39 @@ describe("FastStage", () => {
       expect(view.container.querySelector("[data-snap-guide]")).toBeNull();
     });
 
+    it("snaps a dragged label to a part's centre line with guides", async () => {
+      const view = render(<FastStage />);
+      const frame = view.container.querySelector(".stage-frame") as HTMLElement;
+      const labelSpan = view.container.querySelector(
+        '[data-label-id="1"]',
+      ) as HTMLElement;
+
+      fireEvent.pointerDown(labelSpan, {
+        pointerId: 1,
+        button: 0,
+        ...client(0, -20),
+      });
+      fireEvent.pointerMove(frame, { pointerId: 1, ...client(0.6, -15) });
+
+      await waitFor(() =>
+        expect(
+          view.container.querySelector(
+            '[data-snap-guide="align"][data-guide-axis="x"]',
+          ),
+        ).toBeTruthy(),
+      );
+
+      fireEvent.pointerUp(frame, { pointerId: 1, ...client(0.6, -15) });
+      await waitFor(() => {
+        const label = useAppStore
+          .getState()
+          .project?.labels.find((candidate) => candidate.id === 1);
+        expect(label?.x).toBeCloseTo(0, 3);
+        expect(label?.z).toBeCloseTo(-15, 3);
+      });
+      expect(view.container.querySelector("[data-snap-guide]")).toBeNull();
+    });
+
     it("bypasses snapping while Alt is held", async () => {
       const view = render(<FastStage />);
       const frame = startDrag(view);

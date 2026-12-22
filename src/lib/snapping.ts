@@ -1,5 +1,6 @@
+import { labelSelectionTopCorners } from "./labelTransform";
 import { partBoundsAt, type PartBounds } from "./partGeometry";
-import { LOGICAL_WIDTH, type Project } from "./types";
+import { LOGICAL_WIDTH, type Label, type Project } from "./types";
 
 /**
  * Smart alignment snapping for dragging parts on the faceplate.
@@ -116,14 +117,14 @@ interface Rect {
 interface AlignmentLine {
   axis: Axis;
   center: number;
-  /** Reference part that owns the anchor line; null for the enclosure centre. */
-  refId: number | null;
+  /** Reference item key that owns the anchor line; null for the enclosure centre. */
+  refId: string | null;
   guides: AxisGuide[];
 }
 
 /** One angular reference ray, already known to pass within capture range. */
 interface AngleRay {
-  refId: number;
+  refId: string;
   originX: number;
   originZ: number;
   angle: number;
@@ -139,6 +140,70 @@ interface PointCandidate {
   z: number;
   distance: number;
   guides: SnapGuide[];
+}
+
+interface SnapReference {
+  key: string;
+  bounds: PartBounds;
+  skipAngle: boolean;
+}
+
+type SnapProject = Pick<Project, "enclosure" | "parts"> &
+  Partial<Pick<Project, "labels">>;
+
+/** Axis-aligned bounds of a label's selection rectangle at `(x, z)`. */
+function labelBoundsAt(label: Label, x: number, z: number): PartBounds {
+  const corners = labelSelectionTopCorners(label, x, z);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const corner of corners) {
+    minX = Math.min(minX, corner.x);
+    maxX = Math.max(maxX, corner.x);
+    minZ = Math.min(minZ, corner.z);
+    maxZ = Math.max(maxZ, corner.z);
+  }
+  return {
+    cx: (minX + maxX) / 2,
+    cz: (minZ + maxZ) / 2,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+  };
+}
+
+function collectReferences(
+  project: SnapProject,
+  movingKey: string,
+): SnapReference[] {
+  const refs: SnapReference[] = [];
+  for (const part of project.parts) {
+    const key = `part:${part.id}`;
+    if (key === movingKey) {
+      continue;
+    }
+    refs.push({
+      key,
+      bounds: partBoundsAt(part, project.enclosure, part.x, part.z),
+      skipAngle: part.kind === "Jack",
+    });
+  }
+  if (movingKey.startsWith("label:")) {
+    for (const label of project.labels ?? []) {
+      const key = `label:${label.id}`;
+      if (key === movingKey) {
+        continue;
+      }
+      refs.push({
+        key,
+        bounds: labelBoundsAt(label, label.x, label.z),
+        skipAngle: false,
+      });
+    }
+  }
+  return refs;
 }
 
 function anchorsOf(bounds: PartBounds, axis: Axis): [number, number, number] {
@@ -192,14 +257,11 @@ function isBetter(candidate: AxisCandidate, current: AxisCandidate | null): bool
  * Returns the final position (including the clamp) plus the guides to draw.
  */
 export function snapPartMove(
-  project: Pick<Project, "enclosure" | "parts">,
+  project: SnapProject,
   movingId: number,
   raw: { x: number; z: number },
   options: SnapOptions = {},
 ): SnapResult {
-  const threshold = Math.max(0, options.thresholdMm ?? 2.5);
-  const angleStep = options.angleStepDeg ?? DEFAULT_ANGLE_STEP_DEG;
-  const clampPosition = options.clampPosition ?? ((x: number, z: number) => ({ x, z }));
   const part = project.parts.find((candidate) => candidate.id === movingId);
   if (!part) {
     return {
@@ -211,11 +273,67 @@ export function snapPartMove(
       angleSnapped: false,
     };
   }
-
   const isJack = part.kind === "Jack";
-  const lockAxis = options.lockAxis ?? null;
+  const clampPosition = options.clampPosition ?? ((x: number, z: number) => ({ x, z }));
   const clampedRaw = clampPosition(isJack ? 0 : raw.x, raw.z);
   const base = isJack ? { x: 0, z: clampedRaw.z } : clampedRaw;
+  const moving = partBoundsAt(part, project.enclosure, base.x, base.z);
+  return snapBoundsMove(
+    project,
+    `part:${part.id}`,
+    moving,
+    base,
+    isJack,
+    options,
+  );
+}
+
+/**
+ * Snaps a dragged label to nearby alignments, equal gaps and angle rays
+ * against parts, other labels and the enclosure centre.
+ */
+export function snapLabelMove(
+  project: SnapProject & Pick<Project, "labels">,
+  movingId: number,
+  raw: { x: number; z: number },
+  options: SnapOptions = {},
+): SnapResult {
+  const label = project.labels.find((candidate) => candidate.id === movingId);
+  if (!label) {
+    return {
+      x: raw.x,
+      z: raw.z,
+      guides: [],
+      snappedX: false,
+      snappedZ: false,
+      angleSnapped: false,
+    };
+  }
+  const clampPosition = options.clampPosition ?? ((x: number, z: number) => ({ x, z }));
+  const base = clampPosition(raw.x, raw.z);
+  const moving = labelBoundsAt(label, base.x, base.z);
+  return snapBoundsMove(
+    project,
+    `label:${label.id}`,
+    moving,
+    base,
+    false,
+    options,
+  );
+}
+
+function snapBoundsMove(
+  project: SnapProject,
+  movingKey: string,
+  moving: PartBounds,
+  base: { x: number; z: number },
+  isJack: boolean,
+  options: SnapOptions,
+): SnapResult {
+  const threshold = Math.max(0, options.thresholdMm ?? 2.5);
+  const angleStep = options.angleStepDeg ?? DEFAULT_ANGLE_STEP_DEG;
+  const clampPosition = options.clampPosition ?? ((x: number, z: number) => ({ x, z }));
+  const lockAxis = options.lockAxis ?? null;
   const unsnapped: SnapResult = {
     x: base.x,
     z: base.z,
@@ -228,15 +346,10 @@ export function snapPartMove(
     return unsnapped;
   }
 
-  const enc = project.enclosure;
-  const moving = partBoundsAt(part, enc, base.x, base.z);
-  const refEntries = project.parts
-    .filter((candidate) => candidate.id !== movingId)
-    .map((candidate) => ({
-      part: candidate,
-      bounds: partBoundsAt(candidate, enc, candidate.x, candidate.z),
-    }));
+  const refEntries = collectReferences(project, movingKey);
   const refs = refEntries.map((entry) => entry.bounds);
+  const anchorOffsetX = base.x - moving.cx;
+  const anchorOffsetZ = base.z - moving.cz;
 
   const axisResult: Record<Axis, AxisCandidate | null> = { x: null, z: null };
   const alignmentLines: Record<Axis, AlignmentLine[]> = { x: [], z: [] };
@@ -293,7 +406,7 @@ export function snapPartMove(
           alignmentLines[axis].push({
             axis,
             center,
-            refId: entry.part.id,
+            refId: entry.key,
             guides: [guide],
           });
           consider({
@@ -390,14 +503,15 @@ export function snapPartMove(
         const gap = (r.min - l.max - movingHalf * 2) / 2;
         if (gap >= -EPS && r.min - l.max >= 0) {
           const targetCenter = (l.max + r.min) / 2;
-          const delta = targetCenter - rawAlong;
+          const delta = targetCenter - movingAlong.center;
           if (Math.abs(delta) <= threshold + EPS && nonOverlapping(targetCenter)) {
-            const px = axis === "x" ? targetCenter : base.x;
-            const pz = axis === "x" ? base.z : targetCenter;
+            const center = rawAlong + delta;
+            const px = axis === "x" ? center : base.x;
+            const pz = axis === "x" ? base.z : center;
             if (isAllowed(clampPosition, px, pz)) {
               const safeGap = Math.max(0, gap);
               consider({
-                center: targetCenter,
+                center,
                 delta,
                 guides: [
                   spacingGuide(
@@ -448,12 +562,13 @@ export function snapPartMove(
           const n = alongOf(neighbor, axis);
           const targetCenter =
             side === "right" ? n.max + gap + movingHalf : n.min - gap - movingHalf;
-          const delta = targetCenter - rawAlong;
+          const delta = targetCenter - movingAlong.center;
           if (Math.abs(delta) > threshold + EPS || !nonOverlapping(targetCenter)) {
             continue;
           }
-          const px = axis === "x" ? targetCenter : base.x;
-          const pz = axis === "x" ? base.z : targetCenter;
+          const center = rawAlong + delta;
+          const px = axis === "x" ? center : base.x;
+          const pz = axis === "x" ? base.z : center;
           if (!isAllowed(clampPosition, px, pz)) {
             continue;
           }
@@ -484,7 +599,7 @@ export function snapPartMove(
             perpCenterOf(b, axis),
           );
           consider({
-            center: targetCenter,
+            center,
             delta,
             guides: [newGuide, referenceGuide],
             bias: 0.003,
@@ -529,7 +644,7 @@ export function snapPartMove(
     const firstRay = Math.floor(-180 / angleStep) + 1;
     const lastRay = Math.floor(180 / angleStep);
     for (const entry of refEntries) {
-      if (entry.part.kind === "Jack") {
+      if (entry.skipAngle) {
         continue;
       }
       const ref = entry.bounds;
@@ -560,7 +675,7 @@ export function snapPartMove(
         }
         const angle = rawAngle === -180 ? 180 : rawAngle;
         angleRays.push({
-          refId: entry.part.id,
+          refId: entry.key,
           originX: ref.cx,
           originZ: ref.cz,
           angle,
@@ -571,13 +686,15 @@ export function snapPartMove(
         });
         const candX = ref.cx + dirX * along;
         const candZ = ref.cz + dirZ * along;
-        if (!isAllowed(clampPosition, candX, candZ)) {
+        const anchorX = candX + anchorOffsetX;
+        const anchorZ = candZ + anchorOffsetZ;
+        if (!isAllowed(clampPosition, anchorX, anchorZ)) {
           continue;
         }
         if (!angleSnap || perpDistance < angleSnap.distance - EPS) {
           angleSnap = {
-            x: candX,
-            z: candZ,
+            x: anchorX,
+            z: anchorZ,
             distance: perpDistance,
             guide: {
               kind: "angle",
@@ -602,14 +719,19 @@ export function snapPartMove(
     guides: SnapGuide[],
   ): void => {
     const distance = Math.hypot(x - moving.cx, z - moving.cz);
-    if (distance > threshold + EPS || !isAllowed(clampPosition, x, z)) {
+    if (distance > threshold + EPS) {
+      return;
+    }
+    const anchorX = x + anchorOffsetX;
+    const anchorZ = z + anchorOffsetZ;
+    if (!isAllowed(clampPosition, anchorX, anchorZ)) {
       return;
     }
     if (
       !intersectionSnap.best ||
       distance < intersectionSnap.best.distance - EPS
     ) {
-      intersectionSnap.best = { x, z, distance, guides };
+      intersectionSnap.best = { x: anchorX, z: anchorZ, distance, guides };
     }
   };
   const angleGuideTo = (ray: AngleRay, x: number, z: number): AngleGuide => ({
