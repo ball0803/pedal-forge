@@ -756,17 +756,19 @@ describe("FastStage", () => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     });
 
-    it("draws a dashed rectangle with corner and rotate handles for every selected part", () => {
+    it("draws a dashed group rectangle with corner and rotate handles for multiple selected parts", () => {
       useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
       const view = render(<FastStage />);
 
-      expect(view.container.querySelectorAll("[data-part-selection-id]")).toHaveLength(2);
-      expect(view.container.querySelectorAll("polygon.part-selection-line")).toHaveLength(2);
+      const group = view.container.querySelector('[data-group-selection="true"]');
+      expect(group).not.toBeNull();
+      expect(group?.getAttribute("data-group-parts")).toBe("1,2");
+      expect(view.container.querySelectorAll("polygon.part-selection-line")).toHaveLength(1);
       expect(
         view.container.querySelector("polygon.part-selection-line")?.getAttribute("stroke-dasharray"),
       ).toBe("10 6");
-      expect(view.container.querySelectorAll("[data-resize-handle]")).toHaveLength(8);
-      expect(view.container.querySelectorAll("[data-rotate-handle]")).toHaveLength(2);
+      expect(view.container.querySelectorAll("[data-resize-handle]")).toHaveLength(4);
+      expect(view.container.querySelectorAll("[data-rotate-handle]")).toHaveLength(1);
     });
 
     it("resizes a part by dragging a selection corner", async () => {
