@@ -8,6 +8,7 @@ import type {
   BakeEvent,
   BlenderInfo,
   LayerTarget,
+  Part,
   PresetInfo,
   Project,
   Projection,
@@ -80,6 +81,8 @@ export function createInitialData() {
     isDesktop: false,
     bootError: null as string | null,
     selection: { kind: "enclosure" } as Selection,
+    /** Parts copied with Ctrl+C, kept outside history for Ctrl+V. */
+    partClipboard: null as Part[] | null,
     viewMode: "3d" as ViewMode,
     /** Projection of the live 3D preview. */
     projection: "orthographic" as Projection,
@@ -219,6 +222,16 @@ function selectionAfterAction(
       }
       break;
     }
+    case "pasteParts": {
+      const known = new Set(before.parts.map((part) => part.id));
+      const created = after.parts.filter((part) => !known.has(part.id)).map((part) => part.id);
+      if (created.length === 1) {
+        next = { kind: "part", id: created[0] };
+      } else if (created.length > 1) {
+        next = { kind: "parts", ids: created };
+      }
+      break;
+    }
     case "duplicateLabel": {
       const known = new Set(before.labels.map((label) => label.id));
       const created = after.labels.find((label) => !known.has(label.id));
@@ -281,6 +294,8 @@ export interface AppState {
 
   /* View state (never part of history) */
   selection: Selection;
+  /** Parts copied with Ctrl+C, kept outside history for Ctrl+V. */
+  partClipboard: Part[] | null;
   viewMode: ViewMode;
   projection: Projection;
   zoom: number;

@@ -520,6 +520,7 @@ export type Action =
   | { type: "addLayerGroup"; parent: number | null }
   | { type: "groupLayer"; node: LayerRef }
   | { type: "groupLayers"; nodes: LayerRef[]; name?: string }
+  | { type: "pasteParts"; parts: Part[] }
   | { type: "updateLayerGroup"; id: number; patch: LayerGroupPatch }
   | { type: "ungroupLayer"; id: number }
   | { type: "deleteLayerGroup"; id: number }

@@ -92,6 +92,8 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Paste copies of parts with fresh ids, names and offset positions.
+    PasteParts { parts: Vec<Part> },
     UpdateLayerGroup { id: u64, patch: LayerGroupPatch },
     /// Remove a group and promote its children into its place.
     UngroupLayer { id: u64 },
@@ -1434,6 +1436,29 @@ fn group_layers_impl(
     layers::insert_node(&mut project.layers, parent, index, LayerNode::Group { group })
 }
 
+fn paste_parts_impl(project: &mut Project, parts: &[Part]) -> Result<(), String> {
+    let enclosure = project.enclosure.clone();
+    let mut new_ids = Vec::with_capacity(parts.len());
+    for source in parts {
+        let mut copy = source.clone();
+        copy.id = alloc_id(project);
+        copy.name = format!("{} copy", source.name);
+        copy.x += 3.0;
+        copy.z += 3.0;
+        copy.locked = false;
+        clamp_part(&enclosure, &mut copy);
+        let id = copy.id;
+        project.parts.push(copy);
+        new_ids.push(id);
+    }
+    // Insert in reverse so the pasted order matches the clipboard order at the
+    // top of the Parts group.
+    for id in new_ids.into_iter().rev() {
+        layers::insert_new_item(project, LayerNode::Part { id }, "Parts");
+    }
+    Ok(())
+}
+
 fn move_layer_impl(
     project: &mut Project,
     node: &LayerRef,
@@ -1879,6 +1904,9 @@ pub fn apply(project: &Project, action: &Action) -> Result<Project, String> {
         }
         Action::GroupLayers { nodes, name } => {
             group_layers_impl(&mut next, nodes, name.as_deref())?;
+        }
+        Action::PasteParts { parts } => {
+            paste_parts_impl(&mut next, parts)?;
         }
         Action::UpdateLayerGroup { id, patch } => {
             update_layer_group_impl(&mut next, *id, patch)?;
@@ -3621,6 +3649,35 @@ mod tests {
     }
 
     #[test]
+    fn paste_parts_creates_copies_with_new_ids_and_offsets() {
+        let p = default_project();
+        let mut source = p.parts[0].clone();
+        source.locked = true;
+        let next = apply_ok(&p, Action::PasteParts { parts: vec![source] });
+        assert_eq!(next.parts.len(), p.parts.len() + 1);
+        assert_eq!(next.next_id, p.next_id + 1);
+        let copy = next.parts.last().unwrap();
+        assert_eq!(copy.id, 15);
+        assert_eq!(copy.name, "Drive copy");
+        assert_eq!(copy.x, p.parts[0].x + 3.0);
+        assert_eq!(copy.z, p.parts[0].z + 3.0);
+        assert!(!copy.locked);
+        let parts_group = layers::find_group(&next.layers, 1).unwrap();
+        assert_eq!(parts_group.children[0], LayerNode::Part { id: 15 });
+
+        // Multiple pasted parts keep their clipboard order in the layer tree.
+        let pair = apply_ok(
+            &p,
+            Action::PasteParts { parts: vec![p.parts[0].clone(), p.parts[1].clone()] },
+        );
+        let parts_group = layers::find_group(&pair.layers, 1).unwrap();
+        assert_eq!(
+            &parts_group.children[..2],
+            &[LayerNode::Part { id: 15 }, LayerNode::Part { id: 16 }]
+        );
+    }
+
+    #[test]
     fn background_layer_visibility_and_lock_guard_edits() {
         let p = default_project();
         assert!(p.background.visible);
@@ -3836,6 +3893,14 @@ mod tests {
             wrap_many_default,
             Action::GroupLayers { nodes, name: None } if nodes.len() == 1
         ));
+
+        let part_value = serde_json::to_value(&default_project().parts[0]).unwrap();
+        let paste: Action = serde_json::from_value(json!({
+            "type": "pasteParts",
+            "parts": [part_value]
+        }))
+        .unwrap();
+        assert!(matches!(paste, Action::PasteParts { parts } if parts.len() == 1));
         for (type_name, expected) in [
             ("ungroupLayer", "ungroup"),
             ("deleteLayerGroup", "delete"),

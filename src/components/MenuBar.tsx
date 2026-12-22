@@ -59,6 +59,8 @@ function buildMenu(
         { kind: "item", id: "edit.undo" },
         { kind: "item", id: "edit.redo" },
         { kind: "separator" },
+        { kind: "item", id: "edit.copy" },
+        { kind: "item", id: "edit.paste" },
         { kind: "item", id: "edit.duplicate" },
         { kind: "item", id: "edit.group" },
         { kind: "item", id: "edit.delete" },

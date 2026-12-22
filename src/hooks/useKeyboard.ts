@@ -201,6 +201,20 @@ export function useKeyboard(): void {
           useAppStore.getState().redo();
           return;
         }
+        if (lower === "c") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("edit.copy");
+          }
+          return;
+        }
+        if (lower === "v") {
+          event.preventDefault();
+          if (!event.repeat) {
+            runCommand("edit.paste");
+          }
+          return;
+        }
         if (lower === "g") {
           event.preventDefault();
           if (!event.repeat) {

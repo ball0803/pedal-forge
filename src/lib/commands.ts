@@ -6,9 +6,10 @@ import {
   collectGroupIds,
   isSelectionLocked,
   selectionLayerRefs,
+  selectionPartIds,
   selectionTargets,
 } from "./layers";
-import type { LayerTarget, Selection, ViewMode } from "./types";
+import type { LayerTarget, Part, Selection, ViewMode } from "./types";
 
 /**
  * The command table shared by the menu bar, toolbar tooltips, the shortcuts
@@ -24,6 +25,8 @@ export type CommandId =
   | "file.preferences"
   | "edit.undo"
   | "edit.redo"
+  | "edit.copy"
+  | "edit.paste"
   | "edit.duplicate"
   | "edit.delete"
   | "edit.deselect"
@@ -62,6 +65,16 @@ export const COMMANDS: Record<CommandId, CommandDef> = {
 
   "edit.undo": { id: "edit.undo", label: "Undo", accelerator: ["Ctrl", "Z"] },
   "edit.redo": { id: "edit.redo", label: "Redo", accelerator: ["Ctrl", "Shift", "Z"] },
+  "edit.copy": {
+    id: "edit.copy",
+    label: "Copy",
+    accelerator: ["Ctrl", "C"],
+  },
+  "edit.paste": {
+    id: "edit.paste",
+    label: "Paste",
+    accelerator: ["Ctrl", "V"],
+  },
   "edit.duplicate": {
     id: "edit.duplicate",
     label: "Duplicate",
@@ -155,6 +168,14 @@ export function commandDisabledReason(id: CommandId, ctx: CommandContext): strin
       return selectionLayerRefs(ctx.selection).length > 0
         ? null
         : "Select parts or layers to group";
+    case "edit.copy":
+      return selectionTargets(ctx.selection).some(
+        (target) => target.kind === "part" || target.kind === "group",
+      )
+        ? null
+        : "Select a part to copy";
+    case "edit.paste":
+      return null;
     default:
       return null;
   }
@@ -207,6 +228,46 @@ export function deleteSelection(): void {
     } else if (target.kind === "group") {
       void state.dispatch({ type: "deleteLayerGroup", id: target.id });
     }
+  }
+}
+
+/** Copies the selected parts into the in-memory part clipboard. */
+export function copySelection(): void {
+  const state = useAppStore.getState();
+  const project = state.project;
+  if (!project) {
+    return;
+  }
+  const parts: Part[] = [];
+  for (const id of selectionPartIds(state.selection, project)) {
+    const part = project.parts.find((candidate) => candidate.id === id);
+    if (part) {
+      parts.push(structuredClone(part));
+    }
+  }
+  if (parts.length === 0) {
+    return;
+  }
+  useAppStore.setState({ partClipboard: parts });
+}
+
+/** Pastes the copied parts as fresh parts, cascading each paste by 3 mm. */
+export async function pasteClipboard(): Promise<void> {
+  const state = useAppStore.getState();
+  const clipboard = state.partClipboard;
+  if (!state.project || !clipboard || clipboard.length === 0) {
+    return;
+  }
+  await state.dispatch({ type: "pasteParts", parts: clipboard });
+  const latest = useAppStore.getState();
+  if (latest.partClipboard === clipboard) {
+    useAppStore.setState({
+      partClipboard: clipboard.map((part) => ({
+        ...part,
+        x: part.x + 3,
+        z: part.z + 3,
+      })),
+    });
   }
 }
 
@@ -282,6 +343,12 @@ export function runCommand(id: CommandId): void {
       break;
     case "edit.redo":
       state.redo();
+      break;
+    case "edit.copy":
+      copySelection();
+      break;
+    case "edit.paste":
+      void pasteClipboard();
       break;
     case "edit.duplicate":
       if (state.selection.kind === "part") {
