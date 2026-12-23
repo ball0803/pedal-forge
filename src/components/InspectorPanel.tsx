@@ -23,6 +23,7 @@ import {
   paintToBackgroundGradient,
   resolveBackground,
 } from "@/lib/background";
+import { LED_COLOR_CUSTOM, ledColorPreset, matchLedColorPreset } from "@/lib/ledColors";
 import { matchMaterialPreset, materialPreset } from "@/lib/materials";
 import {
   BACKGROUND_COLOR_HINT,
@@ -155,6 +156,7 @@ import { EnclosurePresetGrid } from "./EnclosurePresetGrid";
 import { FontList } from "./FontList";
 import { HardwareFinishGrid } from "./HardwareFinishGrid";
 import { HardwareModelGrid } from "./HardwareModelGrid";
+import { LedColorPresetGrid } from "./LedColorPresetGrid";
 import { MaterialPresetGrid } from "./MaterialPresetGrid";
 import { DialScaleGrid, FaderScaleGrid, IndicatorStyleGrid } from "./StylePreviewGrids";
 import {
@@ -1039,6 +1041,23 @@ function PartInspector({ part }: { part: Part }) {
 
       {part.kind === "Led" && (
         <Section title={SECTION_COLOUR}>
+          <LedColorPresetGrid
+            label="LED colour"
+            value={part.color_gradient ? LED_COLOR_CUSTOM : matchLedColorPreset(part.color)}
+            onChange={(presetId) => {
+              const preset = ledColorPreset(presetId);
+              if (!preset) {
+                return;
+              }
+              if (part.color_gradient) {
+                setGradient("color", null);
+              }
+              if (part.aux_gradient) {
+                setGradient("aux", null);
+              }
+              update({ color: preset.color, aux_color: preset.offColor });
+            }}
+          />
           <ColorField
             label="LED colour"
             value={part.color}

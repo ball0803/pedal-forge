@@ -2308,6 +2308,81 @@
   color: var(--text-muted);
 }
 
+/* LED colour presets ------------------------------------------------------ */
+
+.led-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.led-preset {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 5px 4px 4px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast),
+    box-shadow var(--motion-fast);
+}
+
+.led-preset:hover {
+  border-color: var(--border-strong);
+}
+
+.led-preset.is-active {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
+.led-preset:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.led-preset.is-active:focus-within {
+  box-shadow:
+    var(--focus-ring),
+    0 0 0 1px var(--accent-border);
+}
+
+.led-preset-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.led-preset-swatch {
+  display: block;
+  width: 100%;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.led-preset-name {
+  max-width: 100%;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.led-preset.is-active .led-preset-name {
+  color: var(--text-primary);
+}
+
 /* Hardware finish picker --------------------------------------------------- */
 
 .finish-grid,

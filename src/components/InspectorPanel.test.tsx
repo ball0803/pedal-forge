@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { Background, BackgroundGradient, EnclosureArt, Project } from "@/lib/types";
+import type {
+  Background,
+  BackgroundGradient,
+  EnclosureArt,
+  Gradient,
+  Part,
+  Project,
+  Rgb,
+} from "@/lib/types";
 import { DEFAULT_BACKGROUND } from "@/lib/background";
+import { hexToRgb } from "@/lib/format";
+import { LED_COLOR_PRESETS, ledColorPreset } from "@/lib/ledColors";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -770,6 +780,123 @@ describe("InspectorPanel group inspector", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Delete group and contents" }));
     expect(dispatch).toHaveBeenLastCalledWith({ type: "deleteLayerGroup", id: 7 });
+  });
+});
+
+describe("InspectorPanel LED colour presets", () => {
+  const dispatch = vi.fn<AppState["dispatch"]>();
+
+  const hex = (value: string): Rgb => hexToRgb(value) ?? [0, 0, 0];
+
+  const makeLed = (overrides: Partial<Part> = {}): Part => ({
+    id: 1,
+    kind: "Led",
+    name: "Status LED",
+    x: 0,
+    z: 0,
+    size: 6,
+    style: 0,
+    finish: "Brass",
+    color: hex("#ff3b2f"),
+    aux_color: hex("#4a0b08"),
+    on: true,
+    side: 0,
+    value: 0.5,
+    component: "",
+    embed: 0,
+    scale: 1,
+    pointer_scale: 1,
+    cap_top_color: true,
+    color_metallic: 0,
+    color_roughness: 0.36,
+    aux_metallic: 0,
+    aux_roughness: 0.4,
+    rotation: 0,
+    asset_data: "",
+    asset_aspect: 1,
+    indicator_style: 0,
+    dial_scale_style: 0,
+    dial_scale_steps: 10,
+    dial_scale_labels: true,
+    dial_scale_size: 1,
+    dial_scale_color: null,
+    fader_scale_style: 0,
+    fader_scale_steps: 10,
+    fader_scale_labels: true,
+    fader_scale_size: 1,
+    fader_scale_color: null,
+    visible: true,
+    locked: false,
+    color_tag: 0,
+    ...overrides,
+  });
+
+  const setLed = (overrides: Partial<Part> = {}): void => {
+    const project = makeProject();
+    project.parts = [makeLed(overrides)];
+    useAppStore.setState({
+      ...createInitialData(),
+      project,
+      selection: { kind: "part", id: 1 },
+      dispatch,
+    });
+  };
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("marks the matching preset and applies its lit and off colours", () => {
+    setLed();
+    render(<InspectorPanel />);
+    const group = screen.getByRole("radiogroup", { name: "LED colour preset" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(LED_COLOR_PRESETS.length);
+    const red = within(group).getByRole("radio", { name: "Red" }) as HTMLInputElement;
+    expect(red.checked).toBe(true);
+
+    fireEvent.click(within(group).getByRole("radio", { name: "Blue" }));
+    const blue = ledColorPreset("blue")!;
+    expect(dispatch).toHaveBeenLastCalledWith(
+      { type: "updatePart", id: 1, patch: { color: blue.color, aux_color: blue.offColor } },
+      undefined,
+    );
+  });
+
+  it("shows no active preset while a gradient is set and clears gradients on apply", () => {
+    const gradient: Gradient = {
+      kind: "linear",
+      angle: 180,
+      stops: [
+        { position: 0, color: [1, 0, 0] },
+        { position: 100, color: [0, 0, 1] },
+      ],
+    };
+    setLed({ color_gradient: gradient, aux_gradient: gradient });
+    render(<InspectorPanel />);
+    const group = screen.getByRole("radiogroup", { name: "LED colour preset" });
+    for (const radio of within(group).getAllByRole("radio")) {
+      expect((radio as HTMLInputElement).checked).toBe(false);
+    }
+
+    fireEvent.click(within(group).getByRole("radio", { name: "Green" }));
+    const green = ledColorPreset("green")!;
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(dispatch.mock.calls[0]).toEqual([
+      { type: "setPartGradient", id: 1, slot: "color", gradient: null },
+      { coalesce: "part:1:color:gradient" },
+    ]);
+    expect(dispatch.mock.calls[1]).toEqual([
+      { type: "setPartGradient", id: 1, slot: "aux", gradient: null },
+      { coalesce: "part:1:aux:gradient" },
+    ]);
+    expect(dispatch.mock.calls[2]).toEqual([
+      { type: "updatePart", id: 1, patch: { color: green.color, aux_color: green.offColor } },
+      undefined,
+    ]);
   });
 });
 
