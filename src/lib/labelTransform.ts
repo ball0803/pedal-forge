@@ -1,12 +1,19 @@
 import { clamp } from "./format";
 import { applyLabelTextTransform } from "./labelStyle";
+import { dot3, type Vec3 } from "./vec3";
+import { sub3, unprojectToTopPlane } from "./cameraMath";
 import {
+  assignMovedCenterIfChanged,
   normalizePartRotation,
   partSelectionTopCorners,
-  rotateTopLocal,
-  snapPartRotation,
+  rotatePointAroundCenter,
+  scalePointAroundCenter,
+  selectionBoxTopCorners,
+  selectionCornersGroupCenter,
   type Vec2,
 } from "./partTransform";
+
+export { snappedGroupRotationDelta as groupRotationDelta } from "./partTransform";
 import type {
   AssetMeta,
   CameraMeta,
@@ -35,16 +42,6 @@ export const LABEL_SIZE_MIN = 0.8;
 export const LABEL_SIZE_MAX = 8;
 /** Extra room around the glyph box so resize handles stay easy to grab. */
 export const LABEL_SELECTION_PADDING_MM = 1.2;
-
-type Vec3 = [number, number, number];
-
-function sub3(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function dot3(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
 
 /** World height of the label plane (enclosure top face + label offset). */
 export function labelTopY(enc: Pick<Enclosure, "h">): number {
@@ -150,27 +147,14 @@ export function labelSelectionHalfExtents(
   return { hx: Math.max(Math.abs(x0), Math.abs(x1)), hz };
 }
 
-/**
- * Four selection-rectangle corners in top-view millimetres, ordered
- * top-left, top-right, bottom-right, bottom-left before rotation.
- */
+/** Label selection-box corners in top-view millimetres. */
 export function labelSelectionTopCorners(
   label: Pick<Label, "text" | "size" | "font" | "rotation"> & Partial<Label>,
   x: number,
   z: number,
 ): { x: number; z: number }[] {
   const { x0, x1, hz } = labelSelectionBox(label);
-  const rotation = label.rotation ?? 0;
-  const local: [number, number][] = [
-    [x0, -hz],
-    [x1, -hz],
-    [x1, hz],
-    [x0, hz],
-  ];
-  return local.map(([lx, lz]) => {
-    const offset = rotateTopLocal(lx, lz, rotation);
-    return { x: x + offset.x, z: z + offset.z };
-  });
+  return selectionBoxTopCorners(x0, x1, hz, label.rotation ?? 0, x, z);
 }
 
 /** Selection corners on the label's top-face plane (world millimetres). */
@@ -219,43 +203,10 @@ export function selectionGroupTopCenterWithLabels(
   labels: readonly Label[],
   enclosure: Pick<Enclosure, "w">,
 ): Vec2 {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  for (const part of parts) {
-    for (const corner of partSelectionTopCorners(part, enclosure)) {
-      minX = Math.min(minX, corner.x);
-      maxX = Math.max(maxX, corner.x);
-      minZ = Math.min(minZ, corner.z);
-      maxZ = Math.max(maxZ, corner.z);
-    }
-  }
-  for (const label of labels) {
-    for (const corner of labelSelectionTopCorners(label, label.x, label.z)) {
-      minX = Math.min(minX, corner.x);
-      maxX = Math.max(maxX, corner.x);
-      minZ = Math.min(minZ, corner.z);
-      maxZ = Math.max(maxZ, corner.z);
-    }
-  }
-  if (!Number.isFinite(minX) || !Number.isFinite(minZ)) {
-    return { x: 0, z: 0 };
-  }
-  return { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 };
-}
-
-/** Shared rotation delta for a group, snapped from one reference rotation. */
-export function groupRotationDelta(
-  referenceRotation: number,
-  deltaDeg: number,
-  snap: boolean,
-): number {
-  return snap
-    ? normalizePartRotation(
-        snapPartRotation(referenceRotation + deltaDeg, true) - referenceRotation,
-      )
-    : normalizePartRotation(deltaDeg);
+  return selectionCornersGroupCenter([
+    ...parts.map((part) => partSelectionTopCorners(part, enclosure)),
+    ...labels.map((label) => labelSelectionTopCorners(label, label.x, label.z)),
+  ]);
 }
 
 /** Uniformly scales every label around the group centre. */
@@ -266,17 +217,9 @@ export function resizeLabelsAround(
 ): LabelTransformPatch[] {
   const safe = Number.isFinite(factor) ? Math.max(0.05, factor) : 1;
   return members.map((member) => {
-    const newCenter = {
-      x: center.x + (member.center.x - center.x) * safe,
-      z: center.z + (member.center.z - center.z) * safe,
-    };
+    const newCenter = scalePointAroundCenter(center, member.center, safe);
     const patch: LabelPatch = { ...labelResizePatch(member.label, safe) };
-    if (Math.abs(newCenter.x - member.label.x) > 1e-4) {
-      patch.x = newCenter.x;
-    }
-    if (Math.abs(newCenter.z - member.label.z) > 1e-4) {
-      patch.z = newCenter.z;
-    }
+    assignMovedCenterIfChanged(patch, member.label, newCenter);
     return { id: member.id, patch };
   });
 }
@@ -291,19 +234,9 @@ export function rotateLabelsAround(
     const rotation = normalizePartRotation(
       (member.label.rotation ?? 0) + appliedDelta,
     );
-    const offset = rotateTopLocal(
-      member.center.x - center.x,
-      member.center.z - center.z,
-      appliedDelta,
-    );
-    const newCenter = { x: center.x + offset.x, z: center.z + offset.z };
+    const newCenter = rotatePointAroundCenter(center, member.center, appliedDelta);
     const patch: LabelPatch = { rotation };
-    if (Math.abs(newCenter.x - member.label.x) > 1e-4) {
-      patch.x = newCenter.x;
-    }
-    if (Math.abs(newCenter.z - member.label.z) > 1e-4) {
-      patch.z = newCenter.z;
-    }
+    assignMovedCenterIfChanged(patch, member.label, newCenter);
     return { id: member.id, patch };
   });
 }
@@ -329,48 +262,6 @@ export function labelPatchChanges(
     return true;
   }
   return false;
-}
-
-/** Intersects the camera ray through a normalized preview point with a horizontal plane. */
-function unprojectToTopPlane(
-  cam: CameraMeta,
-  u: number,
-  v: number,
-  planeY: number,
-): { x: number; z: number } | null {
-  let origin: Vec3 = cam.origin;
-  let dir: Vec3;
-  if (cam.orthographic) {
-    const halfW = cam.ortho_half_w ?? 0;
-    const halfH = cam.ortho_half_h ?? 0;
-    if (halfW <= 1e-6 || halfH <= 1e-6) {
-      return null;
-    }
-    const xs = (u - 0.5) * 2 * halfW;
-    const ys = -(v - 0.5) * 2 * halfH;
-    origin = [
-      cam.origin[0] + xs * cam.right[0] + ys * cam.up[0],
-      cam.origin[1] + xs * cam.right[1] + ys * cam.up[1],
-      cam.origin[2] + xs * cam.right[2] + ys * cam.up[2],
-    ];
-    dir = cam.fwd;
-  } else {
-    const xs = (u - 0.5) * 2 * cam.tan_w;
-    const ys = -(v - 0.5) * 2 * cam.tan_h;
-    dir = [
-      cam.fwd[0] + xs * cam.right[0] + ys * cam.up[0],
-      cam.fwd[1] + xs * cam.right[1] + ys * cam.up[1],
-      cam.fwd[2] + xs * cam.right[2] + ys * cam.up[2],
-    ];
-  }
-  if (Math.abs(dir[1]) < 1e-6) {
-    return null;
-  }
-  const t = (planeY - origin[1]) / dir[1];
-  if (t <= 0) {
-    return null;
-  }
-  return { x: origin[0] + dir[0] * t, z: origin[2] + dir[2] * t };
 }
 
 /**

@@ -1,21 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { PresetInfo } from "@/lib/types";
+import { PRESETS, radioChecked } from "@/test/factories";
 import { EnclosurePresetGrid } from "./EnclosurePresetGrid";
 
 afterEach(cleanup);
-
-const PRESETS: PresetInfo[] = [
-  { name: "1590B · 60.5 × 112 × 31", w: 60.5, d: 112, h: 31, corner: 4.2 },
-  { name: "125B · 66 × 121 × 36", w: 66, d: 121, h: 36, corner: 4.6 },
-  { name: "1590A · 38.5 × 92.5 × 31", w: 38.5, d: 92.5, h: 31, corner: 3.6 },
-  { name: "1590BB · 94 × 119 × 34", w: 94, d: 119, h: 34, corner: 4.4 },
-  { name: "1590B landscape · 112 × 60.5 × 31", w: 112, d: 60.5, h: 31, corner: 4.2 },
-];
-
-function radioChecked(radio: HTMLElement): boolean {
-  return (radio as HTMLInputElement).checked;
-}
 
 describe("EnclosurePresetGrid", () => {
   it("clamps the grid to two mounted rows and reveals the rest with Show more", () => {

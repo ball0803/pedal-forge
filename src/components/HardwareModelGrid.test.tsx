@@ -3,13 +3,10 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { COMPONENT_OPTIONS, componentsFor } from "@/lib/components";
 import { HARDWARE_ART } from "@/lib/hardwareArt";
 import { COMPONENT_BUILTIN_LABEL, COMPONENT_MODEL_LABEL } from "@/lib/labels";
+import { radioChecked } from "@/test/factories";
 import { HardwareModelGrid } from "./HardwareModelGrid";
 
 afterEach(cleanup);
-
-function radioChecked(radio: HTMLElement): boolean {
-  return (radio as HTMLInputElement).checked;
-}
 
 describe("HardwareModelGrid", () => {
   it("offers the built-in hardware plus every model for the kind as a radio grid", () => {

@@ -1,39 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
-import type { Project } from "@/lib/types";
-import { DEFAULT_BACKGROUND } from "@/lib/background";
 import { DEFAULT_ORBIT } from "@/lib/format";
-import { useKeyboard } from "@/hooks/useKeyboard";
 import { registerStagePointResolver } from "@/lib/stagePoint";
 import { createInitialData, useAppStore } from "@/state/store";
-
-function makeProject(): Project {
-  return {
-    schema_version: 1,
-    next_id: 1,
-    name: "Screamer",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
-    parts: [],
-    labels: [],
-    lights: [],
-    layers: [],
-  };
-}
-
-function Harness() {
-  useKeyboard();
-  return null;
-}
+import { Harness, makeProject } from "@/test/factories";
 
 let unregister: (() => void) | null = null;
 
@@ -73,6 +43,20 @@ describe("global shortcuts", () => {
       y: 150,
       world: { x: 12.5, z: -8 },
     });
+  });
+
+  it("saves with Ctrl+S and saves as with Ctrl+Shift+S", () => {
+    render(<Harness />);
+    const state = useAppStore.getState();
+    const save = vi.spyOn(state, "saveProject").mockResolvedValue(undefined);
+    const saveAs = vi.spyOn(state, "saveProjectAs").mockResolvedValue(undefined);
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saveAs).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true, shiftKey: true });
+    expect(saveAs).toHaveBeenCalledTimes(1);
+    save.mockRestore();
+    saveAs.mockRestore();
   });
 
   it("resets the 3D preview orbit with Ctrl+R without reloading", () => {

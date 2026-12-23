@@ -38,6 +38,7 @@ export function CommandIcon({ id, size = 14 }: { id: CommandId; size?: number })
     case "file.open":
       return <IconFolderOpen size={size} />;
     case "file.save":
+    case "file.saveAs":
       return <IconSave size={size} />;
     case "file.export":
       return <IconSpark size={size} />;

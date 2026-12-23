@@ -513,6 +513,7 @@ export const STATUS_PREVIEW_PREFIX = "Preview";
 export const BLENDER_READY = "Blender ready";
 export const BLENDER_MISSING = "Blender not found";
 export const OPEN_EXPORT_FOLDER = "Open export folder";
+export const OPEN_PREVIEW = "Open preview";
 
 /* Export dialog ---------------------------------------------------------- */
 
@@ -671,7 +672,8 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     entries: [
       { keys: ["Ctrl", "N"], label: "New project" },
       { keys: ["Ctrl", "O"], label: "Open project…" },
-      { keys: ["Ctrl", "S"], label: "Save project…" },
+      { keys: ["Ctrl", "S"], label: "Save project" },
+      { keys: ["Ctrl", "Shift", "S"], label: "Save project as…" },
       { keys: ["Ctrl", "E"], label: "Export bundle with Cycles…" },
     ],
   },

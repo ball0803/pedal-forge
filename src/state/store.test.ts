@@ -1,13 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  Action,
-  BakeEvent,
-  Bootstrap,
-  Label,
-  Light,
-  Part,
-  Project,
-} from "@/lib/types";
+import type { Action, BakeEvent, Bootstrap, Project } from "@/lib/types";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -25,156 +17,48 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { runCommand } from "@/lib/commands";
 import { DEFAULT_ORBIT } from "@/lib/format";
-import { DEFAULT_BACKGROUND } from "@/lib/background";
 import {
   COALESCE_WINDOW_MS,
   MAX_BAKE_LOG,
   createInitialData,
   useAppStore,
 } from "@/state/store";
-
-const mocked = vi.mocked(ipc);
+import {
+  controlBake,
+  makeBootstrap,
+  makeKnob,
+  makeLabel,
+  makeLight,
+  makeProject as makeProjectFixture,
+  mocked,
+} from "@/test/factories";
 
 /* Fixtures and a controllable in-memory core ------------------------------- */
 
-function makeKnob(id: number, overrides: Partial<Part> = {}): Part {
-  return {
-    id,
-    kind: "Knob",
-    name: `Knob ${id}`,
-    x: 0,
-    z: 0,
-    size: 18,
-    style: 0,
-    finish: "Brass",
-    color: [0.1, 0.1, 0.1],
-    aux_color: [0.9, 0.9, 0.9],
-    on: false,
-    side: 0,
-    value: 0.5,
-    component: "",
-    embed: 0,
-    scale: 1,
-    pointer_scale: 1,
-    cap_top_color: true,
-    color_metallic: 0,
-    color_roughness: 0.36,
-    aux_metallic: 0,
-    aux_roughness: 0.4,
-    rotation: 0,
-    asset_data: "",
-    asset_aspect: 1,
-    indicator_style: 0,
-    dial_scale_style: 0,
-    dial_scale_steps: 10,
-    dial_scale_labels: true,
-    dial_scale_size: 1,
-    dial_scale_color: null,
-    fader_scale_style: 0,
-    fader_scale_steps: 10,
-    fader_scale_labels: true,
-    fader_scale_size: 1,
-    fader_scale_color: null,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
-}
-
-function makeLabel(id: number, overrides: Partial<Label> = {}): Label {
-  return {
-    id,
-    text: "GAIN",
-    x: 0,
-    z: -20,
-    size: 2.4,
-    color: [0.95, 0.95, 0.9],
-    rotation: 0,
-    font: 0,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
-}
-
-function makeLight(id: number, overrides: Partial<Light> = {}): Light {
-  return {
-    id,
-    name: `Light ${id}`,
-    kind: "Point",
-    x: 45,
-    y: 80,
-    z: 55,
-    yaw: -37,
-    pitch: 43,
-    color: [1, 0.96, 0.9],
-    power: 60,
-    size: 25,
-    spot_angle: 45,
-    spot_blend: 0.15,
-    enabled: true,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
-}
-
 function makeProject(): Project {
-  return {
-    schema_version: 1,
+  return makeProjectFixture({
     next_id: 3,
-    name: "Screamer",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
     parts: [
       makeKnob(1),
       makeKnob(2, { kind: "Footswitch", name: "Footswitch", size: 0 }),
     ],
     labels: [makeLabel(1)],
-    lights: [],
-    layers: [],
-  };
+  });
 }
 
 function bootstrapPayload(overrides: Partial<Bootstrap> = {}): Bootstrap {
-  return {
-    project: makeProject(),
+  return makeBootstrap(makeProject(), {
     presets: [
       { name: "1590B", w: 60.5, d: 112, h: 31, corner: 5 },
       { name: "125B", w: 65.5, d: 122, h: 35, corner: 6 },
     ],
-    templates: [],
-    settings: {
-      blender_path: null,
-      export_dir: null,
-      render_projection: "orthographic",
-      render_yaw: 0,
-      render_pitch: 72,
-      render_width: 1200,
-      render_height: 900,
-      render_quality: "standard",
-    },
     blender: { found: true, path: "/usr/bin/blender", error: null },
     export_root: "/home/test/PedalForge/exports",
     view3d: true,
-    is_desktop: true,
     ...overrides,
-  };
+  });
 }
 
 async function fakeApply(project: Project, action: Action): Promise<Project> {
@@ -937,12 +821,37 @@ describe("project files", () => {
     await useAppStore.getState().dispatch({ type: "setProjectName", name: "Dirty" });
     expect(useAppStore.getState().isDirty).toBe(true);
 
+    // Saving again reuses the current path without opening a dialog.
+    mocked.saveProject.mockResolvedValueOnce("/tmp/screamer.pedalforge.json");
+    await useAppStore.getState().saveProject();
+    expect(mocked.saveProject).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      "/tmp/screamer.pedalforge.json",
+    );
+    state = useAppStore.getState();
+    expect(state.isDirty).toBe(false);
+    expect(state.savedPath).toBe("/tmp/screamer.pedalforge.json");
+
+    // Save as always asks for a destination and switches the current path.
+    await useAppStore.getState().dispatch({ type: "setProjectName", name: "Dirty again" });
+    mocked.saveProject.mockResolvedValueOnce("/tmp/copy.pedalforge.json");
+    await useAppStore.getState().saveProjectAs();
+    expect(mocked.saveProject).toHaveBeenLastCalledWith(expect.any(Object), null);
+    state = useAppStore.getState();
+    expect(state.isDirty).toBe(false);
+    expect(state.savedPath).toBe("/tmp/copy.pedalforge.json");
+    expect(state.status).toEqual({
+      kind: "success",
+      message: "Saved to /tmp/copy.pedalforge.json",
+    });
+
     // Cancelling the save dialog changes nothing.
+    await useAppStore.getState().dispatch({ type: "setProjectName", name: "Dirty" });
     mocked.saveProject.mockResolvedValueOnce(null);
     await useAppStore.getState().saveProject();
     state = useAppStore.getState();
     expect(state.isDirty).toBe(true);
-    expect(state.savedPath).toBe("/tmp/screamer.pedalforge.json");
+    expect(state.savedPath).toBe("/tmp/copy.pedalforge.json");
 
     useAppStore.getState().select({ kind: "part", id: 1 });
     useAppStore.getState().setZoom(1.8);
@@ -1270,24 +1179,6 @@ describe("view state", () => {
 
 /* Blender bake ------------------------------------------------------------- */
 
-interface BakeControl {
-  emit: ((event: BakeEvent) => void) | null;
-  finish: (() => void) | null;
-  project: Project | null;
-}
-
-function controlBake(): BakeControl {
-  const control: BakeControl = { emit: null, finish: null, project: null };
-  // Starting the job resolves as soon as the Blender process has been
-  // spawned; progress and the final result arrive on the channel.
-  mocked.startBake.mockImplementation((project, onEvent) => {
-    control.project = project;
-    control.emit = onEvent;
-    return Promise.resolve();
-  });
-  return control;
-}
-
 const doneOk: BakeEvent = {
   type: "done",
   ok: true,
@@ -1316,7 +1207,7 @@ describe("startBake", () => {
   });
 
   it("streams progress, caps the log at 200 lines and records a successful result", async () => {
-    const control = controlBake();
+    const control = controlBake(true);
     const pending = useAppStore.getState().startBake();
     let state = useAppStore.getState();
     expect(mocked.startBake).toHaveBeenCalledTimes(1);
@@ -1357,7 +1248,7 @@ describe("startBake", () => {
   });
 
   it("records a cancelled export as an informational status", async () => {
-    const control = controlBake();
+    const control = controlBake(true);
     const pending = useAppStore.getState().startBake();
     control.emit?.({ type: "progress", message: "Rendering hero pass" });
     control.emit?.({
@@ -1380,7 +1271,7 @@ describe("startBake", () => {
   });
 
   it("records a failed export with its error message", async () => {
-    const control = controlBake();
+    const control = controlBake(true);
     const pending = useAppStore.getState().startBake();
     control.emit?.({ type: "progress", message: "Loading Blender scene" });
     control.emit?.({
@@ -1403,7 +1294,7 @@ describe("startBake", () => {
   });
 
   it("falls back to a generic failure when the core reports none", async () => {
-    const control = controlBake();
+    const control = controlBake(true);
     const pending = useAppStore.getState().startBake();
     control.emit?.({
       type: "done",
@@ -1433,7 +1324,7 @@ describe("startBake", () => {
   });
 
   it("stays running after the start command resolves until a result arrives", async () => {
-    const control = controlBake();
+    const control = controlBake(true);
     await useAppStore.getState().startBake();
     let state = useAppStore.getState();
     expect(state.bake.running).toBe(true);
@@ -1450,7 +1341,7 @@ describe("startBake", () => {
   });
 
   it("ignores events from a stale bake run", async () => {
-    const first = controlBake();
+    const first = controlBake(true);
     await useAppStore.getState().startBake();
     const staleEmit = first.emit;
     first.emit?.({
@@ -1464,7 +1355,7 @@ describe("startBake", () => {
       cancelled: false,
     });
 
-    const second = controlBake();
+    const second = controlBake(true);
     await useAppStore.getState().startBake();
     const startedAt = useAppStore.getState().bake.startedAt;
     // Replaying the first run's callback must not disturb the new bake.
@@ -1479,7 +1370,7 @@ describe("startBake", () => {
   });
 
   it("cancels through the bridge and reports cancel failures", async () => {
-    const control = controlBake();
+    const control = controlBake(true);
     const pending = useAppStore.getState().startBake();
     await useAppStore.getState().cancelBake();
     expect(mocked.cancelBake).toHaveBeenCalledTimes(1);

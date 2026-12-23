@@ -1,7 +1,7 @@
 import { normalizeYaw } from "./format";
+import { cross3, dot3, type Vec3 } from "./vec3";
 
-/** Three-component vector in the preview's world space (mm, y up, z toward the footswitch). */
-export type Vec3 = readonly [number, number, number];
+export type { Vec3 } from "./vec3";
 
 /** One direction of the Blender-style axis gizmo, written in Blender's axis convention. */
 export type AxisDir = "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
@@ -75,18 +75,6 @@ export interface OrbitBasis {
 }
 
 const DEG = Math.PI / 180;
-
-function dot3(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: Vec3, b: Vec3): Vec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
 
 /**
  * Camera basis for the orbit camera. Matches the Rust preview camera: the

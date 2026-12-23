@@ -1,74 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { estimateExportSeconds } from "./exportEstimate";
-import { DEFAULT_BACKGROUND } from "./background";
 import type { Part, Project, Settings } from "./types";
+import {
+  makePart as makePartFixture,
+  makeProject as makeProjectFixture,
+} from "@/test/factories";
 
 function makePart(id: number, overrides: Partial<Part> = {}): Part {
-  return {
-    id,
-    kind: "Knob",
-    name: `Part ${id}`,
-    x: 0,
-    z: 0,
-    size: 17,
-    style: 0,
-    finish: "Brass",
-    color: [0.1, 0.1, 0.1],
-    aux_color: [0.9, 0.9, 0.9],
-    on: false,
-    side: 0,
-    value: 0.5,
-    component: "",
-    embed: 0,
-    scale: 1,
-    pointer_scale: 1,
-    cap_top_color: true,
-    color_metallic: 0,
-    color_roughness: 0.36,
-    aux_metallic: 0,
-    aux_roughness: 0.4,
-    rotation: 0,
-    asset_data: "",
-    asset_aspect: 1,
-    indicator_style: 0,
-    dial_scale_style: 0,
-    dial_scale_steps: 10,
-    dial_scale_labels: true,
-    dial_scale_size: 1,
-    dial_scale_color: null,
-    fader_scale_style: 0,
-    fader_scale_steps: 10,
-    fader_scale_labels: true,
-    fader_scale_size: 1,
-    fader_scale_color: null,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
+  return makePartFixture(id, { name: `Part ${id}`, size: 17, ...overrides });
 }
 
 function makeProject(parts: Part[]): Project {
-  return {
-    schema_version: 1,
+  return makeProjectFixture({
     next_id: parts.length + 1,
     name: "Test Pedal",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.1, 0.1, 0.1],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
+    enclosure: { color: [0.1, 0.1, 0.1] },
     parts,
-    labels: [],
-    lights: [],
-    layers: [],
-  };
+  });
 }
 
 const settings: Settings = {

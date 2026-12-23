@@ -6,7 +6,6 @@ import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   type Gradient,
-  type Label,
   type Part,
   type PreviewFrame,
   type Project,
@@ -20,173 +19,70 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { FastStage } from "@/components/FastStage";
-import { createInitialData, useAppStore } from "@/state/store";
-
-const mocked = vi.mocked(ipc);
-
-function makeKnob(id: number, overrides: Partial<Part> = {}): Part {
-  return {
-    id,
-    kind: "Knob",
-    name: `Knob ${id}`,
-    x: 0,
-    z: 0,
-    size: 18,
-    style: 0,
-    finish: "Brass",
-    color: [0.1, 0.1, 0.1],
-    aux_color: [0.9, 0.9, 0.9],
-    on: false,
-    side: 0,
-    value: 0.5,
-    component: "",
-    embed: 0,
-    scale: 1,
-    pointer_scale: 1,
-    cap_top_color: true,
-    color_metallic: 0,
-    color_roughness: 0.36,
-    aux_metallic: 0,
-    aux_roughness: 0.4,
-    rotation: 0,
-    asset_data: "",
-    asset_aspect: 1,
-    indicator_style: 0,
-    dial_scale_style: 0,
-    dial_scale_steps: 10,
-    dial_scale_labels: true,
-    dial_scale_size: 1,
-    dial_scale_color: null,
-    fader_scale_style: 0,
-    fader_scale_steps: 10,
-    fader_scale_labels: true,
-    fader_scale_size: 1,
-    fader_scale_color: null,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
-}
-
-function makeLabel(id: number, overrides: Partial<Label> = {}): Label {
-  return {
-    id,
-    text: "GAIN",
-    x: 0,
-    z: -20,
-    size: 2.4,
-    color: [0.95, 0.95, 0.9],
-    rotation: 0,
-    font: 0,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
-}
+import { useAppStore } from "@/state/store";
+import {
+  makeKnob,
+  makeLabel,
+  makePreviewFrame as makePreviewFrameFixture,
+  makeProject as makeProjectFixture,
+  mocked,
+  rect,
+} from "@/test/factories";
+import {
+  frameOf,
+  groupResizeHandle,
+  groupRotateHandle,
+  groupSelectionOf,
+  installStageIpcMock,
+  labelSpanOf,
+  lastApplyAction,
+  makeGroupLayer,
+  partResizeHandle,
+  resetStageStore,
+  rotatePartHandle,
+  stageClient,
+  stageTranslatePoint,
+  translateOf,
+} from "@/test/stageMocks";
 
 function makeProject(): Project {
-  return {
-    schema_version: 1,
+  return makeProjectFixture({
     next_id: 3,
-    name: "Screamer",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
     parts: [
       makeKnob(1),
       makeKnob(2, { kind: "Footswitch", name: "Footswitch", size: 0, x: 0, z: 30 }),
     ],
     labels: [makeLabel(1)],
-    lights: [],
-    layers: [],
-  };
+  });
 }
 
 function makePreviewFrame(): PreviewFrame {
-  return {
-    meta: {
-      width: 2,
-      height: 2,
-      render_ms: 4,
-      top_ppm: 8,
-      labels: [
-        {
-          id: 1,
-          text: "GAIN",
-          u: 0.5,
-          v: 0.5,
-          font_rel: 0.04,
-          rotation: 0,
-          font: 0,
-          color: [0.95, 0.95, 0.9],
-          visible: true,
-        },
-      ],
-      camera: null,
-    },
-    pixels: new Uint8ClampedArray(16),
-  };
+  return makePreviewFrameFixture({
+    render_ms: 4,
+    labels: [
+      {
+        id: 1,
+        text: "GAIN",
+        u: 0.5,
+        v: 0.5,
+        font_rel: 0.04,
+        rotation: 0,
+        font: 0,
+        color: [0.95, 0.95, 0.9],
+        visible: true,
+      },
+    ],
+  });
+}
+
+function client(worldX: number, worldZ: number): { clientX: number; clientY: number } {
+  return stageClient(makeProject(), worldX, worldZ);
 }
 
 beforeEach(() => {
-  cleanup();
-  useAppStore.setState(createInitialData());
-  useAppStore.setState({
-    project: makeProject(),
-    viewMode: "fast",
-  });
-  mocked.artworkSrc.mockReset().mockResolvedValue("data:image/png;base64,");
-  mocked.renderPreview.mockReset();
-  mocked.applyAction
-    .mockReset()
-    .mockImplementation(async (project, action) => {
-      if (action.type === "movePart") {
-        return {
-          ...project,
-          parts: project.parts.map((part) =>
-            part.id === action.id ? { ...part, x: action.x, z: action.z } : part,
-          ),
-        };
-      }
-      if (action.type === "updatePart") {
-        return {
-          ...project,
-          parts: project.parts.map((part) =>
-            part.id === action.id ? { ...part, ...action.patch } : part,
-          ),
-        };
-      }
-      if (action.type === "updateParts") {
-        return {
-          ...project,
-          parts: project.parts.map((part) => {
-            const update = action.updates.find((entry) => entry.id === part.id);
-            return update ? { ...part, ...update.patch } : part;
-          }),
-        };
-      }
-      if (action.type === "updateLabel") {
-        return {
-          ...project,
-          labels: project.labels.map((label) =>
-            label.id === action.id ? { ...label, ...action.patch } : label,
-          ),
-        };
-      }
-      return project;
-    });
+  resetStageStore(makeProject(), "fast");
+  installStageIpcMock();
 });
 
 afterEach(() => {
@@ -196,17 +92,7 @@ afterEach(() => {
 
 describe("FastStage", () => {
   it("renders parts and labels without calling renderPreview on mount or project changes", () => {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 0,
-      width: 800,
-      height: 600,
-      top: 0,
-      left: 0,
-      right: 800,
-      bottom: 600,
-      toJSON: () => ({}),
-    } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     const view = render(<FastStage />);
 
     expect(view.container.querySelectorAll("[data-part-id]")).toHaveLength(2);
@@ -227,17 +113,7 @@ describe("FastStage", () => {
   });
 
   it("shows the grid ruler overlay only while enabled", () => {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 0,
-      width: 800,
-      height: 600,
-      top: 0,
-      left: 0,
-      right: 800,
-      bottom: 600,
-      toJSON: () => ({}),
-    } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     const view = render(<FastStage />);
 
     expect(view.container.querySelector("[data-grid-ruler]")).toBeNull();
@@ -438,17 +314,7 @@ describe("FastStage", () => {
   });
 
   it("renders enclosure, part and label gradients in the fast stage", () => {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 0,
-      width: 800,
-      height: 600,
-      top: 0,
-      left: 0,
-      right: 800,
-      bottom: 600,
-      toJSON: () => ({}),
-    } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     const gradient: Gradient = {
       kind: "linear",
       angle: 90,
@@ -565,9 +431,7 @@ describe("FastStage", () => {
     expect(
       view.container.querySelector(`[data-part-id="${project.parts[1].id}"]`),
     ).not.toBeNull();
-    expect(
-      view.container.querySelector(`[data-label-id="${project.labels[0].id}"]`),
-    ).toBeNull();
+    expect(labelSpanOf(view, project.labels[0].id)).toBeNull();
   });
 
   it("renders standard hardware models with their model-specific markers", () => {
@@ -957,30 +821,6 @@ describe("FastStage", () => {
   });
 
   describe("box selection", () => {
-    const rect = {
-      x: 0,
-      y: 0,
-      width: 800,
-      height: 600,
-      top: 0,
-      left: 0,
-      right: 800,
-      bottom: 600,
-      toJSON: () => ({}),
-    } as DOMRect;
-
-    function client(worldX: number, worldZ: number): { clientX: number; clientY: number } {
-      const ppm = topPpm(makeProject().enclosure);
-      return {
-        clientX: rect.left + (0.5 + (worldX * ppm) / LOGICAL_WIDTH) * rect.width,
-        clientY: rect.top + (0.5 + (worldZ * ppm) / LOGICAL_HEIGHT) * rect.height,
-      };
-    }
-
-    function frameOf(view: ReturnType<typeof render>): HTMLElement {
-      return view.container.querySelector(".stage-frame") as HTMLElement;
-    }
-
     beforeEach(() => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     });
@@ -1084,30 +924,6 @@ describe("FastStage", () => {
   });
 
   describe("selection frames and transforms", () => {
-    const rect = {
-      x: 0,
-      y: 0,
-      width: 800,
-      height: 600,
-      top: 0,
-      left: 0,
-      right: 800,
-      bottom: 600,
-      toJSON: () => ({}),
-    } as DOMRect;
-
-    function client(worldX: number, worldZ: number): { clientX: number; clientY: number } {
-      const ppm = topPpm(makeProject().enclosure);
-      return {
-        clientX: rect.left + (0.5 + (worldX * ppm) / LOGICAL_WIDTH) * rect.width,
-        clientY: rect.top + (0.5 + (worldZ * ppm) / LOGICAL_HEIGHT) * rect.height,
-      };
-    }
-
-    function frameOf(view: ReturnType<typeof render>): HTMLElement {
-      return view.container.querySelector(".stage-frame") as HTMLElement;
-    }
-
     beforeEach(() => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     });
@@ -1175,7 +991,7 @@ describe("FastStage", () => {
       fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updateParts" });
       if (action?.type === "updateParts") {
         expect(action.updates).toEqual([
@@ -1210,11 +1026,7 @@ describe("FastStage", () => {
       const control = view.container.querySelector(
         '[data-state-control="value"]',
       ) as SVGGElement;
-      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
-        control.getAttribute("transform") ?? "",
-      );
-      expect(match).not.toBeNull();
-      const originX = Number(match?.[1]);
+      const { x: originX } = translateOf(control);
       const track = view.container.querySelector(
         '[data-state-track="1"]',
       ) as SVGGElement;
@@ -1232,7 +1044,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(track, { pointerId: 1, clientX, clientY: 100 });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updateParts" });
       if (action?.type === "updateParts") {
         expect(action.updates).toHaveLength(2);
@@ -1261,7 +1073,7 @@ describe("FastStage", () => {
       fireEvent.wheel(viewport, { deltaY: -100 });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updatePart", id: 1 });
       if (action?.type === "updatePart") {
         expect(action.patch.value).toBeCloseTo(0.55, 3);
@@ -1276,7 +1088,7 @@ describe("FastStage", () => {
       fireEvent.wheel(viewport, { deltaY: -100 });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updatePart", id: 1 });
       if (action?.type === "updatePart") {
         expect(action.patch.value).toBeCloseTo(0.55, 3);
@@ -1299,7 +1111,7 @@ describe("FastStage", () => {
       fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updatePart", id: 1 });
       if (action?.type === "updatePart") {
         expect(action.patch.on).toBe(true);
@@ -1314,10 +1126,7 @@ describe("FastStage", () => {
       const control = view.container.querySelector(
         '[data-state-control="value"][data-state-part="1"]',
       ) as SVGGElement;
-      const transform = control.getAttribute("transform") ?? "";
-      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(transform);
-      expect(match).not.toBeNull();
-      const originX = Number(match?.[1]);
+      const { x: originX } = translateOf(control);
       const track = view.container.querySelector(
         '[data-state-track="1"]',
       ) as SVGGElement;
@@ -1335,7 +1144,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(track, { pointerId: 1, clientX, clientY: 100 });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updatePart", id: 1 });
       if (action?.type === "updatePart") {
         expect(action.patch.value).toBeCloseTo(0.8, 2);
@@ -1352,7 +1161,7 @@ describe("FastStage", () => {
       fireEvent.pointerDown(plus, { pointerId: 1, button: 0 });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updatePart", id: 1 });
       if (action?.type === "updatePart") {
         expect(action.patch.value).toBeCloseTo(0.6, 2);
@@ -1373,7 +1182,7 @@ describe("FastStage", () => {
         ...footswitch,
       });
       expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
-      const group = view.container.querySelector('[data-group-selection="true"]');
+      const group = groupSelectionOf(view);
       expect(group).not.toBeNull();
       expect(group?.getAttribute("data-group-parts")).toBe("1,2");
 
@@ -1413,9 +1222,7 @@ describe("FastStage", () => {
       const view = render(<FastStage />);
       const frame = frameOf(view);
 
-      const labelSpan = view.container.querySelector(
-        '[data-label-id="7"]',
-      ) as HTMLElement;
+      const labelSpan = labelSpanOf(view, 7);
       expect(labelSpan).not.toBeNull();
       fireEvent.pointerDown(labelSpan, {
         pointerId: 1,
@@ -1460,7 +1267,7 @@ describe("FastStage", () => {
       useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
       const view = render(<FastStage />);
 
-      const group = view.container.querySelector('[data-group-selection="true"]');
+      const group = groupSelectionOf(view);
       expect(group).not.toBeNull();
       expect(group?.getAttribute("data-group-parts")).toBe("1,2");
       expect(view.container.querySelectorAll("polygon.part-selection-line")).toHaveLength(1);
@@ -1483,7 +1290,7 @@ describe("FastStage", () => {
       });
       const view = render(<FastStage />);
 
-      const group = view.container.querySelector('[data-group-selection="true"]');
+      const group = groupSelectionOf(view);
       expect(group).not.toBeNull();
       expect(group?.getAttribute("data-group-parts")).toBe("1,1");
       expect(group?.getAttribute("data-group-kinds")).toBe("part,label");
@@ -1536,9 +1343,7 @@ describe("FastStage", () => {
       });
       const view = render(<FastStage />);
       const frame = frameOf(view);
-      const labelSpan = view.container.querySelector(
-        '[data-label-id="1"]',
-      ) as HTMLElement;
+      const labelSpan = labelSpanOf(view, 1);
       fireEvent.pointerDown(labelSpan, {
         pointerId: 1,
         button: 0,
@@ -1575,24 +1380,8 @@ describe("FastStage", () => {
       });
       const view = render(<FastStage />);
       const frame = frameOf(view);
-      const handleAt = (
-        index: number,
-      ): { element: SVGGElement; x: number; y: number } => {
-        const handle = view.container.querySelector(
-          `[data-resize-group="true"][data-resize-handle="${index}"]`,
-        ) as SVGGElement;
-        const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
-          handle.getAttribute("transform") ?? "",
-        );
-        expect(match).not.toBeNull();
-        return {
-          element: handle,
-          x: (Number(match?.[1]) / LOGICAL_WIDTH) * rect.width,
-          y: (Number(match?.[2]) / LOGICAL_HEIGHT) * rect.height,
-        };
-      };
-      const corner = handleAt(2);
-      const opposite = handleAt(0);
+      const corner = stageTranslatePoint(view, 2);
+      const opposite = stageTranslatePoint(view, 0);
       const center = { x: (corner.x + opposite.x) * 0.5, y: (corner.y + opposite.y) * 0.5 };
       const target = {
         x: center.x + (corner.x - center.x) * 1.5,
@@ -1624,27 +1413,15 @@ describe("FastStage", () => {
     it("expands a selected layer group into all of its parts for the group outline", async () => {
       const project = makeProject();
       project.layers = [
-        {
-          kind: "group",
-          group: {
-            group_type: "organize",
-            id: 10,
-            name: "Hardware",
-            collapsed: false,
-            visible: true,
-            locked: false,
-            color_tag: 0,
-            children: [
-              { kind: "part", id: 1 },
-              { kind: "part", id: 2 },
-            ],
-          },
-        },
+        makeGroupLayer(10, "Hardware", [
+          { kind: "part", id: 1 },
+          { kind: "part", id: 2 },
+        ]),
       ];
       useAppStore.setState({ project, selection: { kind: "group", id: 10 } });
       const view = render(<FastStage />);
 
-      const group = view.container.querySelector('[data-group-selection="true"]');
+      const group = groupSelectionOf(view);
       expect(group).not.toBeNull();
       expect(group?.getAttribute("data-group-parts")).toBe("1,2");
       expect(group?.getAttribute("data-group-kinds")).toBe("part,part");
@@ -1658,7 +1435,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...client(10, 5) });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updateParts" });
       if (action?.type === "updateParts") {
         const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
@@ -1672,22 +1449,15 @@ describe("FastStage", () => {
     it("selects a whole part group when clicking one of its parts", async () => {
       const project = makeProject();
       project.layers = [
-        {
-          kind: "group",
-          group: {
-            group_type: "part",
-            id: 10,
-            name: "Drive unit",
-            collapsed: false,
-            visible: true,
-            locked: false,
-            color_tag: 0,
-            children: [
-              { kind: "part", id: 1 },
-              { kind: "part", id: 2 },
-            ],
-          },
-        },
+        makeGroupLayer(
+          10,
+          "Drive unit",
+          [
+            { kind: "part", id: 1 },
+            { kind: "part", id: 2 },
+          ],
+          "part",
+        ),
       ];
       useAppStore.setState({ project, selection: { kind: "enclosure" } });
       const view = render(<FastStage />);
@@ -1696,7 +1466,7 @@ describe("FastStage", () => {
 
       fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...point });
       expect(useAppStore.getState().selection).toEqual({ kind: "group", id: 10 });
-      const group = view.container.querySelector('[data-group-selection="true"]');
+      const group = groupSelectionOf(view);
       expect(group).not.toBeNull();
       expect(group?.getAttribute("data-group-parts")).toBe("1,2");
 
@@ -1704,7 +1474,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...client(10, 5) });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updateParts" });
       if (action?.type === "updateParts") {
         const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
@@ -1718,22 +1488,10 @@ describe("FastStage", () => {
     it("selects only the clicked part inside an organize group", () => {
       const project = makeProject();
       project.layers = [
-        {
-          kind: "group",
-          group: {
-            group_type: "organize",
-            id: 10,
-            name: "Hardware",
-            collapsed: false,
-            visible: true,
-            locked: false,
-            color_tag: 0,
-            children: [
-              { kind: "part", id: 1 },
-              { kind: "part", id: 2 },
-            ],
-          },
-        },
+        makeGroupLayer(10, "Hardware", [
+          { kind: "part", id: 1 },
+          { kind: "part", id: 2 },
+        ]),
       ];
       useAppStore.setState({ project, selection: { kind: "enclosure" } });
       const view = render(<FastStage />);
@@ -1744,54 +1502,28 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...point });
 
       expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
-      expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
+      expect(groupSelectionOf(view)).toBeNull();
     });
 
     it("alt-clicks select the exact part and label inside nested part groups", () => {
       const project = makeProject();
       project.layers = [
-        {
-          kind: "group",
-          group: {
-            group_type: "part",
-            id: 10,
-            name: "Outer unit",
-            collapsed: false,
-            visible: true,
-            locked: false,
-            color_tag: 0,
-            children: [
-              {
-                kind: "group",
-                group: {
-                  group_type: "organize",
-                  id: 11,
-                  name: "Nested",
-                  collapsed: false,
-                  visible: true,
-                  locked: false,
-                  color_tag: 0,
-                  children: [
-                    { kind: "part", id: 1 },
-                    {
-                      kind: "group",
-                      group: {
-                        group_type: "part",
-                        id: 12,
-                        name: "Inner unit",
-                        collapsed: false,
-                        visible: true,
-                        locked: false,
-                        color_tag: 0,
-                        children: [{ kind: "label", id: 1 }],
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-        },
+        makeGroupLayer(
+          10,
+          "Outer unit",
+          [
+            makeGroupLayer(11, "Nested", [
+              { kind: "part", id: 1 },
+              makeGroupLayer(
+                12,
+                "Inner unit",
+                [{ kind: "label", id: 1 }],
+                "part",
+              ),
+            ]),
+          ],
+          "part",
+        ),
       ];
       useAppStore.setState({ project, selection: { kind: "enclosure" } });
       const view = render(<FastStage />);
@@ -1811,9 +1543,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 2, altKey: true, ...point });
       expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
 
-      const labelSpan = view.container.querySelector(
-        '[data-label-id="1"]',
-      ) as HTMLElement;
+      const labelSpan = labelSpanOf(view, 1);
       expect(labelSpan).not.toBeNull();
       fireEvent.pointerDown(labelSpan, {
         pointerId: 3,
@@ -1827,16 +1557,14 @@ describe("FastStage", () => {
         ...client(0, -20),
       });
       expect(useAppStore.getState().selection).toEqual({ kind: "label", id: 1 });
-      expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
+      expect(groupSelectionOf(view)).toBeNull();
     });
 
     it("resizes a part by dragging a selection corner", async () => {
       useAppStore.setState({ selection: { kind: "part", id: 1 } });
       const view = render(<FastStage />);
       const frame = frameOf(view);
-      const handle = view.container.querySelector(
-        '[data-resize-part="1"][data-resize-handle="2"]',
-      ) as SVGGElement;
+      const handle = partResizeHandle(view, 1, 2);
 
       // Corner is 11 mm from the knob centre (radius 9 + 2 mm padding).
       fireEvent.pointerDown(handle, { pointerId: 1, button: 0, ...client(11, 11) });
@@ -1844,7 +1572,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...client(16.5, 16.5) });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updatePart", id: 1 });
       if (action?.type === "updatePart") {
         expect(action.patch.size).toBeCloseTo(27, 1);
@@ -1855,9 +1583,7 @@ describe("FastStage", () => {
       useAppStore.setState({ selection: { kind: "part", id: 1 } });
       const view = render(<FastStage />);
       const frame = frameOf(view);
-      const handle = view.container.querySelector(
-        '[data-rotate-handle="1"]',
-      ) as SVGGElement;
+      const handle = rotatePartHandle(view, 1);
 
       fireEvent.pointerDown(handle, { pointerId: 1, button: 0, ...client(10, 0) });
       const radians = (40 * Math.PI) / 180;
@@ -1871,7 +1597,7 @@ describe("FastStage", () => {
       });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updatePart", id: 1 });
       if (action?.type === "updatePart") {
         expect(action.patch.rotation).toBe(45);
@@ -1888,7 +1614,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...client(10, 5) });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updateParts" });
       if (action?.type === "updateParts") {
         const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
@@ -1904,9 +1630,7 @@ describe("FastStage", () => {
       useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
       const view = render(<FastStage />);
       const frame = frameOf(view);
-      const handle = view.container.querySelector(
-        '[data-resize-group="true"][data-resize-handle="2"]',
-      ) as SVGGElement;
+      const handle = groupResizeHandle(view, 2);
       expect(handle).not.toBeNull();
 
       // Group bounds: x [-16, 16], z [-11, 46], centre (0, 17.5).
@@ -1919,7 +1643,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...client(targetX, targetZ) });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updateParts" });
       if (action?.type === "updateParts") {
         const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
@@ -1934,17 +1658,12 @@ describe("FastStage", () => {
       useAppStore.setState({ selection: { kind: "parts", ids: [1, 2] } });
       const view = render(<FastStage />);
       const frame = frameOf(view);
-      const handle = view.container.querySelector(
-        '[data-rotate-group="true"]',
-      ) as SVGGElement;
+      const handle = groupRotateHandle(view);
       expect(handle).not.toBeNull();
       const ppm = topPpm(makeProject().enclosure);
-      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
-        handle.getAttribute("transform") ?? "",
-      );
-      expect(match).not.toBeNull();
-      const handleX = (Number(match?.[1]) - LOGICAL_WIDTH / 2) / ppm;
-      const handleZ = (Number(match?.[2]) - LOGICAL_HEIGHT / 2) / ppm;
+      const { x, y } = translateOf(handle);
+      const handleX = (x - LOGICAL_WIDTH / 2) / ppm;
+      const handleZ = (y - LOGICAL_HEIGHT / 2) / ppm;
       const radius = 17.5 - handleZ;
       fireEvent.pointerDown(handle, {
         pointerId: 1,
@@ -1955,7 +1674,7 @@ describe("FastStage", () => {
       fireEvent.pointerUp(frame, { pointerId: 1, ...client(radius, 17.5) });
 
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "updateParts" });
       if (action?.type === "updateParts") {
         const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
@@ -1981,28 +1700,8 @@ describe("FastStage", () => {
   });
 
   describe("smart snapping", () => {
-    const rect = {
-      x: 0,
-      y: 0,
-      width: 800,
-      height: 600,
-      top: 0,
-      left: 0,
-      right: 800,
-      bottom: 600,
-      toJSON: () => ({}),
-    } as DOMRect;
-
-    function client(worldX: number, worldZ: number): { clientX: number; clientY: number } {
-      const ppm = topPpm(makeProject().enclosure);
-      return {
-        clientX: rect.left + (0.5 + (worldX * ppm) / LOGICAL_WIDTH) * rect.width,
-        clientY: rect.top + (0.5 + (worldZ * ppm) / LOGICAL_HEIGHT) * rect.height,
-      };
-    }
-
     function startDrag(view: ReturnType<typeof render>): HTMLElement {
-      const frame = view.container.querySelector(".stage-frame") as HTMLElement;
+      const frame = frameOf(view);
       const origin = client(0, 0);
       fireEvent.pointerDown(frame, { pointerId: 1, button: 0, ...origin });
       return frame;
@@ -2049,7 +1748,7 @@ describe("FastStage", () => {
 
       fireEvent.pointerUp(frame, { pointerId: 1, ...client(2, 20) });
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       expect(action).toMatchObject({ type: "movePart", id: 1 });
       if (action?.type === "movePart") {
         expect(action.x).toBeCloseTo(0, 3);
@@ -2060,10 +1759,8 @@ describe("FastStage", () => {
 
     it("snaps a dragged label to a part's centre line with guides", async () => {
       const view = render(<FastStage />);
-      const frame = view.container.querySelector(".stage-frame") as HTMLElement;
-      const labelSpan = view.container.querySelector(
-        '[data-label-id="1"]',
-      ) as HTMLElement;
+      const frame = frameOf(view);
+      const labelSpan = labelSpanOf(view, 1);
 
       fireEvent.pointerDown(labelSpan, {
         pointerId: 1,
@@ -2107,7 +1804,7 @@ describe("FastStage", () => {
 
       fireEvent.pointerUp(frame, { pointerId: 1, altKey: true, ...client(2, 20) });
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       if (action?.type === "movePart") {
         expect(action.x).toBeCloseTo(2, 3);
         expect(action.z).toBeCloseTo(20, 3);
@@ -2135,7 +1832,7 @@ describe("FastStage", () => {
 
       fireEvent.pointerUp(frame, { pointerId: 1, shiftKey: true, ...client(5, 3) });
       await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-      const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+      const action = lastApplyAction();
       if (action?.type === "movePart") {
         expect(action.x).toBeCloseTo(5, 3);
         expect(action.z).toBeCloseTo(0, 3);
@@ -2143,17 +1840,7 @@ describe("FastStage", () => {
     });
   });
   it("opens the quick-add popup on right click with the clicked top-face point", () => {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 0,
-      width: 800,
-      height: 600,
-      top: 0,
-      left: 0,
-      right: 800,
-      bottom: 600,
-      toJSON: () => ({}),
-    } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
     const view = render(<FastStage />);
     const frame = view.container.querySelector(".stage-frame") as HTMLElement;
     const event = new MouseEvent("contextmenu", {

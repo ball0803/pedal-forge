@@ -426,18 +426,27 @@ export const ipc = {
     await invoke("open_folder", { path });
   },
 
+  async openFile(path: string): Promise<void> {
+    if (!isTauri) {
+      return;
+    }
+    await invoke("open_file", { path });
+  },
+
   /**
-   * Asks for a destination and writes the project there.
-   * Returns the chosen path, or null if the user cancelled.
+   * Writes the project to `existingPath` when given, otherwise asks for a
+   * destination. Returns the written path, or null if the user cancelled.
    */
-  async saveProject(project: Project): Promise<string | null> {
+  async saveProject(project: Project, existingPath?: string | null): Promise<string | null> {
     const suggested = `${slugify(project.name)}.pedalforge.json`;
     if (isTauri) {
-      const path = await saveDialog({
-        title: "Save Pedal Forge project",
-        defaultPath: suggested,
-        filters: [{ name: "Pedal Forge project", extensions: ["json"] }],
-      });
+      const path =
+        existingPath ??
+        (await saveDialog({
+          title: "Save Pedal Forge project",
+          defaultPath: suggested,
+          filters: [{ name: "Pedal Forge project", extensions: ["json"] }],
+        }));
       if (!path) {
         return null;
       }

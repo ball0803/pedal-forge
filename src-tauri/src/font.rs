@@ -5,9 +5,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+use crate::managed_files;
 use crate::settings;
 
 /// Maximum accepted font file size in bytes.
@@ -27,38 +27,14 @@ pub fn fonts_dir() -> PathBuf {
 
 /// A safe managed file name: no path separators, no traversal, supported font extension.
 pub fn valid_file_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 140 || name.starts_with('.') {
-        return false;
-    }
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        return false;
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
-        return false;
-    }
-    let Some((_, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "ttf" | "otf" | "woff" | "woff2"
-    )
+    managed_files::valid_file_name(name, 140, |ext| {
+        matches!(ext, "ttf" | "otf" | "woff" | "woff2")
+    })
 }
 
 /// Resolves a managed font file name to an existing path inside the fonts folder.
 pub fn resolve_path(file: &str) -> Option<PathBuf> {
-    if !valid_file_name(file) {
-        return None;
-    }
-    let path = fonts_dir().join(file);
-    if path.is_file() {
-        Some(path)
-    } else {
-        None
-    }
+    managed_files::resolve_path(&fonts_dir(), file, valid_file_name)
 }
 
 /// MIME type for a managed font file.
@@ -82,20 +58,6 @@ pub struct FontInfo {
     pub name: String,
 }
 
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    // FNV-1a 64-bit: tiny, stable, and enough to content-address imported files.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-fn cap_chars(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
-}
-
 fn clean_fallback_name(name: &str) -> String {
     let base = name
         .rsplit(['/', '\\'])
@@ -110,7 +72,7 @@ fn clean_fallback_name(name: &str) -> String {
             c => c,
         })
         .collect();
-    let cleaned = cap_chars(replaced.trim(), 80);
+    let cleaned = managed_files::cap_chars(replaced.trim(), 80);
     if cleaned.is_empty() {
         "Custom font".into()
     } else {
@@ -125,7 +87,7 @@ fn family_name(face: &ttf_parser::Face<'_>) -> Option<String> {
                 if let Some(text) = name.to_string() {
                     let trimmed = text.trim();
                     if !trimmed.is_empty() {
-                        return Some(cap_chars(trimmed, 80));
+                        return Some(managed_files::cap_chars(trimmed, 80));
                     }
                 }
             }
@@ -136,23 +98,7 @@ fn family_name(face: &ttf_parser::Face<'_>) -> Option<String> {
 
 /// Reads a font from a user-chosen path and imports it into the managed folder.
 pub fn import_file(path: &str) -> Result<FontInfo, String> {
-    let source = PathBuf::from(path);
-    let size = fs::metadata(&source)
-        .map_err(|e| format!("Could not read {}: {e}", source.display()))?
-        .len();
-    if size as usize > MAX_FONT_BYTES {
-        return Err(format!(
-            "That font is larger than {} MB.",
-            MAX_FONT_BYTES / (1024 * 1024)
-        ));
-    }
-    let bytes = fs::read(&source)
-        .map_err(|e| format!("Could not read {}: {e}", source.display()))?;
-    let name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "font.ttf".into());
-    import_bytes(&name, &bytes)
+    managed_files::import_file(path, MAX_FONT_BYTES, "font", "font.ttf", import_bytes)
 }
 
 /// Validates and stores font bytes in the managed folder.
@@ -199,7 +145,7 @@ pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<FontInfo, String> {
         }
         _ => unreachable!(),
     };
-    let file = format!("font-{:016x}.{}", hash_bytes(bytes), ext);
+    let file = format!("font-{:016x}.{}", managed_files::hash_bytes(bytes), ext);
     let dir = fonts_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let target = dir.join(&file);
@@ -214,13 +160,16 @@ pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<FontInfo, String> {
 
 /// Returns a `data:` URL for the managed font so the interface can preview it.
 pub fn data_url(file: &str) -> Result<String, String> {
-    let path = resolve_path(file).ok_or_else(|| "Font file not found.".to_string())?;
-    let bytes = fs::read(&path).map_err(|e| format!("Could not read font: {e}"))?;
-    if bytes.len() > MAX_FONT_BYTES {
-        return Err("Font file is too large to preview.".into());
-    }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok(format!("data:{};base64,{}", mime_for(file), encoded))
+    managed_files::managed_data_url(
+        &fonts_dir(),
+        file,
+        valid_file_name,
+        MAX_FONT_BYTES,
+        "Font file not found.",
+        "font",
+        "Font file is too large to preview.",
+        |file| mime_for(file).to_string(),
+    )
 }
 
 #[cfg(test)]

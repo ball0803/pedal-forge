@@ -8,8 +8,10 @@ pub mod components;
 pub mod cycles;
 pub mod font;
 pub mod layers;
+pub mod managed_files;
 pub mod model;
 pub mod preview;
+pub mod preview_html;
 pub mod raster;
 pub mod scales;
 pub mod settings;
@@ -429,6 +431,37 @@ fn open_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_file(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.is_file() {
+        return Err(format!("File does not exist: {}", target.display()));
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&target);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(&target);
+        c
+    };
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&target);
+        c
+    };
+    cmd.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open {}: {e}", target.display()))
+}
+
+#[tauri::command]
 fn write_project(path: String, project: Project) -> Result<(), String> {
     let mut target = PathBuf::from(&path);
     if target.extension().is_none() {
@@ -699,6 +732,7 @@ pub fn run(startup_view3d: bool) {
             preflight,
             save_settings,
             open_folder,
+            open_file,
             write_project,
             read_project,
             import_artwork,
@@ -872,6 +906,12 @@ mod tests {
         count_leaves(&broken.layers, &mut part_count, &mut label_count);
         assert_eq!(part_count, broken.parts.len());
         assert_eq!(label_count, broken.labels.len());
+    }
+
+    #[test]
+    fn open_file_rejects_missing_paths() {
+        let err = open_file("/definitely/not/a/real/preview.html".into()).unwrap_err();
+        assert!(err.contains("File does not exist"), "unexpected error: {err}");
     }
 
     #[test]

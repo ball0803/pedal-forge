@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { Project } from "@/lib/types";
-import { DEFAULT_BACKGROUND } from "@/lib/background";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -9,34 +7,9 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { QuickAddMenu } from "@/components/QuickAddMenu";
 import { createInitialData, useAppStore } from "@/state/store";
-
-const mocked = vi.mocked(ipc);
-
-function makeProject(): Project {
-  return {
-    schema_version: 1,
-    next_id: 1,
-    name: "Screamer",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
-    parts: [],
-    labels: [],
-    lights: [],
-    layers: [],
-  };
-}
+import { makeProject, mocked } from "@/test/factories";
 
 beforeEach(() => {
   cleanup();

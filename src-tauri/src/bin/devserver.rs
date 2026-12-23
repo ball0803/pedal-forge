@@ -12,6 +12,7 @@ use std::time::Duration;
 use pedal_forge_lib::actions::{self, Action};
 use pedal_forge_lib::art;
 use pedal_forge_lib::font;
+use pedal_forge_lib::managed_files::percent_decode;
 use pedal_forge_lib::model::Project;
 use pedal_forge_lib::preview::{self, RenderRequest};
 use pedal_forge_lib::settings::{self, Settings};
@@ -89,30 +90,12 @@ impl Response {
     }
 }
 
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((name, value)) = pair.split_once('=') {
             if name == key {
-                return Some(percent_decode(value));
+                let bytes = percent_decode(value, true);
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
             }
         }
     }

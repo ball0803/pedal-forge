@@ -1,14 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { PresetInfo } from "./types";
+import { PRESETS } from "@/test/factories";
 import { buildEnclosureArt } from "./enclosureArt";
-
-const PRESETS: PresetInfo[] = [
-  { name: "1590B · 60.5 × 112 × 31", w: 60.5, d: 112, h: 31, corner: 4.2 },
-  { name: "125B · 66 × 121 × 36", w: 66, d: 121, h: 36, corner: 4.6 },
-  { name: "1590A · 38.5 × 92.5 × 31", w: 38.5, d: 92.5, h: 31, corner: 3.6 },
-  { name: "1590BB · 94 × 119 × 34", w: 94, d: 119, h: 34, corner: 4.4 },
-  { name: "1590B landscape · 112 × 60.5 × 31", w: 112, d: 60.5, h: 31, corner: 4.2 },
-];
 
 function size(art: { bounds: { minX: number; minY: number; maxX: number; maxY: number } }) {
   return {

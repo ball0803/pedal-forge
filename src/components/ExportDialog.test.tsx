@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import type { BakeEvent, Bootstrap, PreviewFrame, Project } from "@/lib/types";
+import type { Bootstrap, PreviewFrame, Project } from "@/lib/types";
 import { DEFAULT_BACKGROUND } from "@/lib/background";
 
 vi.mock("@/lib/ipc", () => ({
@@ -15,6 +15,7 @@ vi.mock("@/lib/ipc", () => ({
     saveSettings: vi.fn(),
     chooseExportFolder: vi.fn(),
     openFolder: vi.fn(),
+    openFile: vi.fn(),
     saveProject: vi.fn(),
     openProject: vi.fn(),
   },
@@ -25,33 +26,22 @@ vi.mock("@/lib/ipc", () => ({
       .replace(/^-+|-+$/g, "") || "pedal",
 }));
 
-import { ipc } from "@/lib/ipc";
 import { ExportDialog } from "@/components/ExportDialog";
 import { createInitialData, useAppStore } from "@/state/store";
-
-const mocked = vi.mocked(ipc);
+import {
+  controlBake,
+  makeBootstrap,
+  makePreviewFrame,
+  makeProject as makeProjectFixture,
+  mocked,
+} from "@/test/factories";
 
 function makeProject(): Project {
-  return {
-    schema_version: 1,
+  return makeProjectFixture({
     next_id: 2,
     name: "My Pedal",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.1, 0.1, 0.12],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
-    parts: [],
-    labels: [],
-    lights: [],
-    layers: [],
-  };
+    enclosure: { color: [0.1, 0.1, 0.12] },
+  });
 }
 
 const blenderFound = { found: true, path: "/opt/blender/blender", error: null };
@@ -64,25 +54,7 @@ const preflightOk = {
 };
 
 function bootstrapPayload(): Bootstrap {
-  return {
-    project: makeProject(),
-    presets: [{ name: "1590B", w: 60.5, d: 112, h: 31, corner: 5 }],
-    templates: [],
-    settings: {
-      blender_path: null,
-      export_dir: null,
-      render_projection: "orthographic",
-      render_yaw: 0,
-      render_pitch: 72,
-      render_width: 1200,
-      render_height: 900,
-      render_quality: "standard",
-    },
-    blender: blenderFound,
-    export_root: "/exports",
-    view3d: false,
-    is_desktop: true,
-  };
+  return makeBootstrap(makeProject());
 }
 
 function pressableButton(text: string): HTMLButtonElement {
@@ -95,34 +67,8 @@ function pressableButton(text: string): HTMLButtonElement {
   return button;
 }
 
-interface BakeControl {
-  emit: ((event: BakeEvent) => void) | null;
-  finish: (() => void) | null;
-}
-
 function previewFrame(): PreviewFrame {
-  return {
-    meta: {
-      width: 2,
-      height: 2,
-      render_ms: 1,
-      top_ppm: 8,
-      labels: [],
-      camera: null,
-    },
-    pixels: new Uint8ClampedArray(16),
-  };
-}
-
-function controlBake(): BakeControl {
-  const control: BakeControl = { emit: null, finish: null };
-  // The command resolves once the job has started; the result arrives later
-  // on the channel through `emit`.
-  mocked.startBake.mockImplementation((_project, onEvent) => {
-    control.emit = onEvent;
-    return Promise.resolve();
-  });
-  return control;
+  return makePreviewFrame();
 }
 
 beforeEach(() => {
@@ -141,6 +87,7 @@ beforeEach(() => {
   mocked.startBake.mockReset().mockResolvedValue(undefined);
   mocked.cancelBake.mockReset().mockResolvedValue(undefined);
   mocked.openFolder.mockReset().mockResolvedValue(undefined);
+  mocked.openFile.mockReset().mockResolvedValue(undefined);
   mocked.renderPreview.mockReset().mockResolvedValue(previewFrame());
   mocked.saveSettings.mockReset();
   mocked.chooseExportFolder.mockReset();
@@ -189,6 +136,7 @@ describe("ExportDialog", () => {
         zip_path: "/exports/my-pedal/my-pedal-assets.zip",
         files: [
           { path: "pedal.json", bytes: 1024 },
+          { path: "preview.html", bytes: 5120 },
           { path: "pedal-hero.png", bytes: 2048 },
           { path: "sprites/knob-01.png", bytes: 512 },
           { path: "sprites/knob-02.png", bytes: 768 },
@@ -205,6 +153,7 @@ describe("ExportDialog", () => {
     expect(view.getByText("Export complete")).toBeTruthy();
     expect(view.getByText("12 files · 48 MB")).toBeTruthy();
     expect(view.getByText("pedal-hero.png")).toBeTruthy();
+    expect(view.getByText("preview.html")).toBeTruthy();
     expect(view.getByText("sprites/")).toBeTruthy();
     expect(view.getByText("2 files")).toBeTruthy();
     expect(view.getByText("1 KB")).toBeTruthy();
@@ -212,6 +161,11 @@ describe("ExportDialog", () => {
     fireEvent.click(pressableButton("Open export folder"));
     await waitFor(() =>
       expect(mocked.openFolder).toHaveBeenCalledWith("/exports/my-pedal"),
+    );
+
+    fireEvent.click(pressableButton("Open preview"));
+    await waitFor(() =>
+      expect(mocked.openFile).toHaveBeenCalledWith("/exports/my-pedal/preview.html"),
     );
   });
 

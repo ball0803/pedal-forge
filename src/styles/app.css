@@ -1420,17 +1420,29 @@
   user-select: none;
 }
 
-.stage-hint {
+.stage-footer {
   position: absolute;
   left: var(--space-4);
+  right: var(--space-5);
   bottom: var(--space-5);
   z-index: 2;
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  pointer-events: none;
+}
+.stage-hint {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px 8px;
-  max-width: calc(100% - 395px);
+  min-width: 0;
+  max-width: 100%;
+  height: 36px;
   padding: 4px 8px;
+  overflow: hidden;
   border-radius: 10px;
   border: 1px solid var(--border-hairline);
   background: rgba(13, 15, 20, 0.78);
@@ -1505,20 +1517,18 @@
 }
 
 .stage-zoom {
-  position: absolute;
-  right: var(--space-5);
-  bottom: var(--space-5);
-  z-index: 2;
   display: flex;
+  flex: none;
   align-items: center;
   gap: 2px;
-  height: 32px;
+  height: 36px;
   padding: 0 var(--space-2);
   border-radius: var(--radius);
   border: 1px solid var(--border-hairline);
   background: rgba(13, 15, 20, 0.78);
   backdrop-filter: blur(8px);
   box-shadow: var(--shadow-sm);
+  pointer-events: auto;
 }
 
 .stage-zoom-value {
@@ -2894,10 +2904,19 @@
   .status-hint--optional {
     display: none;
   }
-  /* No room beside the zoom controls: sit just above them at full width. */
+  /* No room beside the zoom controls: stack the hints just above them. */
+  .stage-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
   .stage-hint {
-    bottom: calc(var(--space-5) + 40px);
-    max-width: calc(100% - 16px);
+    flex-wrap: wrap;
+    height: auto;
+    max-width: 100%;
+  }
+  .stage-zoom {
+    align-self: flex-end;
   }
 }
 
@@ -3286,6 +3305,11 @@
   font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.export-estimate--running {
+  flex: none;
+  margin-right: 0;
 }
 
 .export-estimate-value {

@@ -317,7 +317,7 @@ export function useKeyboard(): void {
         if (lower === "s") {
           event.preventDefault();
           if (!event.repeat) {
-            runCommand("file.save");
+            runCommand(event.shiftKey ? "file.saveAs" : "file.save");
           }
           return;
         }

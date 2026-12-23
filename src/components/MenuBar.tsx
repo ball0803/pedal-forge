@@ -49,6 +49,7 @@ function buildMenu(
         { kind: "item", id: "file.new" },
         { kind: "item", id: "file.open" },
         { kind: "item", id: "file.save" },
+        { kind: "item", id: "file.saveAs" },
         { kind: "separator" },
         { kind: "item", id: "file.export" },
         { kind: "item", id: "file.openExports" },

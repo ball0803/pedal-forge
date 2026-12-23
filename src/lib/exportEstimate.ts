@@ -1,3 +1,4 @@
+import { clamp } from "@/lib/format";
 import { effectiveLayerFlags } from "@/lib/layers";
 import {
   RENDER_SIZE_MAX,
@@ -34,13 +35,6 @@ const SAMPLE_PIXELS_PER_SECOND = 14_000_000;
 const SAFETY_FACTOR = 1.05;
 
 const FILMSTRIP_FRAMES = 101;
-
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.min(max, Math.max(min, value));
-}
 
 function positiveOr(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0

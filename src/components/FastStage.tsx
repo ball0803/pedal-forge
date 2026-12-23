@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -8,8 +7,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { ipc } from "@/lib/ipc";
-import { commandHint, runCommand } from "@/lib/commands";
-import { registerStagePointResolver, resolveStagePoint } from "@/lib/stagePoint";
+import { resolveStagePoint } from "@/lib/stagePoint";
 import { backgroundImagePreserveAspect, resolveBackground } from "@/lib/background";
 import {
   clamp,
@@ -36,34 +34,73 @@ import {
   type GradientFrame,
 } from "@/lib/gradient";
 import {
-  SLIDER_VALUE_COARSE_STEP,
-  SLIDER_VALUE_STEP,
   applyPartPatch,
   partPatchChanges,
   partSelectionTopCorners,
   partStateDescriptor,
   partTopCenter,
-  resizePartsAround,
-  rotatePartsAround,
-  snapPartRotation,
-  stepPartValuePatch,
   type PartTransformMember,
 } from "@/lib/partTransform";
 import {
   assetOverlayTransform,
-  groupRotationDelta,
   labelOverlayTransform,
   labelPatchChanges,
-  labelResizePatch,
   labelSelectionTopCorners,
-  labelTopCenter,
   labelTransformOrigin,
-  resizeLabelsAround,
-  rotateLabelsAround,
-  selectionGroupTopCenterWithLabels,
   type LabelTransformMember,
   type LabelTransformPatch,
 } from "@/lib/labelTransform";
+import {
+  activePointerDrag,
+  baseMoveDragFields,
+  beginDragUi,
+  beginStagePointerDown,
+  buildPartUpdatesAction,
+  cancelPendingFrame,
+  capturePointer,
+  createBeginLabelTransformHandler,
+  createTransformDragInfo,
+  currentFrameTarget,
+  currentGroupTransformSelection,
+  draggedTargetSelection,
+  drawPixelsToCanvas,
+  endDragUi,
+  filterApplicablePartUpdates,
+  findEditablePart,
+  finishMarqueeDrag,
+  flushPendingLightGesture,
+  frameStagePoint,
+  handleStagePointerMove,
+  lightMovePatch,
+  partValueUpdates,
+  prepareMoveDrag,
+  primePartTargetDrag,
+  queueMoveFrame,
+  rawFrameStagePoint,
+  releasePointerCapture,
+  snapEnabledForEvent,
+  startLabelPointerDrag,
+  startLightDragUi,
+  startMarqueeDrag,
+  togglePartStateUpdates,
+  type DragInfo,
+  type DragPosition,
+  type GroupTransformDragInfo,
+  type LabelTransformDragInfo,
+  type LightDragInfo,
+  type MarqueeDragInfo,
+  type PartLabelTransformStartHandler,
+  type PendingLightPatch,
+  type PendingMove,
+  type TransformStartHandler,
+} from "@/lib/stageDrag";
+import {
+  assetHitScore,
+  marqueeHitTargets,
+  pickPartByScore,
+  pickPointerLight,
+  sliderHitScore,
+} from "@/lib/stageHitTest";
 import {
   componentDef,
   sliderGrooveHalfExtents,
@@ -84,13 +121,8 @@ import {
 } from "@/lib/snapping";
 import {
   effectiveLayerFlags,
-  findGroup,
   labelsInDrawOrder,
-  layerTargetKey,
-  layerUnitRef,
-  selectionFromTargets,
   selectionLeafRefs,
-  toggleLayerTargetSelection,
 } from "@/lib/layers";
 import { stageHintsFor } from "@/lib/hints";
 import {
@@ -98,18 +130,13 @@ import {
   FONT_FAMILIES,
   FONT_WEIGHTS,
   MATERIAL_USES_COLOR,
-  PREVIEW_TITLE,
   STAGE_FAST_LIVE,
   STAGE_FAST_LIVE_HINT,
-  STAGE_GRID_RULER,
-  STAGE_GRID_RULER_HINT,
   STAGE_PREVIEW,
   STAGE_PREVIEW_CLOSE,
   STAGE_PREVIEW_HINT,
   STAGE_PREVIEW_LOADING,
   STAGE_PREVIEW_TITLE,
-  STAGE_SNAP,
-  STAGE_SNAP_HINT,
 } from "@/lib/labels";
 import {
   FULL_SIZE,
@@ -117,14 +144,13 @@ import {
   LOGICAL_WIDTH,
   PREVIEW_ASPECT,
   type Action,
+  type Enclosure,
   type Finish,
   type Gradient,
   type Label,
   type LabelPatch,
   type Light,
-  type LightPatch,
   type Part,
-  type PartKind,
   type PartUpdate,
   type PreviewFrame,
   type Project,
@@ -133,30 +159,27 @@ import {
 } from "@/lib/types";
 import { useAppStore } from "@/state/store";
 import { GridRuler } from "./GridRuler";
-import { StageHintBar } from "./StageHint";
-import { LightGizmo, pickLightGizmo, type PointProjector } from "./LightGizmo";
+import { StageFooter, StageHeader } from "./StageChrome";
+import {
+  StageFrame,
+  StageLabelLayer,
+  StageViewport,
+} from "./StageLayout";
+import {
+  useStageMountCleanup,
+  useStagePointResolver,
+  useStageViewportFit,
+  useStageWheelZoom,
+} from "./stageHooks";
+import { LightGizmo, type PointProjector } from "./LightGizmo";
 import {
   PartSelectionOverlay,
   type SelectionBox,
 } from "./PartSelectionOverlay";
 import { SelectionMarquee, type MarqueeBox } from "./SelectionMarquee";
 import { SnapGuides } from "./SnapGuides";
-import { IconButton } from "./ui";
-import {
-  IconCube,
-  IconFit,
-  IconGrid,
-  IconMagnet,
-  IconMinus,
-  IconPlus,
-  IconX,
-} from "./icons";
+import { IconCube, IconX } from "./icons";
 
-const WHEEL_ZOOM_STEP = 0.1;
-const VIEWPORT_MARGIN = 48;
-const MIN_FRAME_WIDTH = 160;
-/** Pointer travel below this many pixels counts as a click, not a box drag. */
-const MARQUEE_CLICK_THRESHOLD_PX = 4;
 const FACE_CX = LOGICAL_WIDTH / 2;
 const FACE_CY = LOGICAL_HEIGHT / 2;
 const RADIAL_GRADIENT_RADIUS = (LOGICAL_WIDTH / Math.SQRT2).toFixed(2);
@@ -193,19 +216,6 @@ function loadArtworkSrc(file: string): Promise<string> {
   return request;
 }
 
-function releasePointerCapture(element: HTMLElement | null, pointerId: number): void {
-  if (!element) {
-    return;
-  }
-  try {
-    if (element.hasPointerCapture(pointerId)) {
-      element.releasePointerCapture(pointerId);
-    }
-  } catch {
-    // The pointer was already released.
-  }
-}
-
 function pickFast(
   project: Project,
   u: number,
@@ -216,45 +226,15 @@ function pickFast(
   const ppm = topPpm(enc);
   const wx = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
   const wz = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-  let best: { id: number; distance: number } | null = null;
-  for (const part of project.parts) {
-    if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
-      continue;
-    }
+  const best = pickPartByScore(project, flags, (part) => {
     const center = partCenter(part, enc);
-    const s = partScale(part);
-    const dx = wx - center.x;
-    const dz = wz - center.z;
-    const rotationRad = ((part.rotation ?? 0) * Math.PI) / 180;
-    const cosR = Math.cos(rotationRad);
-    const sinR = Math.sin(rotationRad);
-    const lx = dx * cosR + dz * sinR;
-    const lz = -dx * sinR + dz * cosR;
     if (part.kind === "Slider") {
-      const ext = sliderHalfExtents(part) ?? { hx: 8, hz: 36 };
-      const halfW = ext.hx + 2;
-      const halfL = ext.hz + 2;
-      if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
-        continue;
-      }
-      const score = Math.max(Math.abs(lx) / halfW, Math.abs(lz) / halfL);
-      if (!best || score < best.distance) {
-        best = { id: part.id, distance: score };
-      }
-      continue;
+      return sliderHitScore(part, wx, wz, center);
     }
     if (part.kind === "Asset") {
-      const halfW = (part.size * Math.max(0.05, part.asset_aspect ?? 1)) * 0.5 + 2;
-      const halfL = part.size * 0.5 + 2;
-      if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
-        continue;
-      }
-      const score = Math.max(Math.abs(lx) / halfW, Math.abs(lz) / halfL);
-      if (!best || score < best.distance) {
-        best = { id: part.id, distance: score };
-      }
-      continue;
+      return assetHitScore(part, wx, wz, center);
     }
+    const s = partScale(part);
     let radius: number;
     switch (part.kind) {
       case "Knob":
@@ -274,11 +254,9 @@ function pickFast(
         break;
     }
     const r = Math.max(radius, 6);
-    const distance = Math.hypot(dx, dz);
-    if (distance <= r && (!best || distance / r < best.distance)) {
-      best = { id: part.id, distance: distance / r };
-    }
-  }
+    const distance = Math.hypot(wx - center.x, wz - center.z);
+    return distance <= r ? distance / r : null;
+  });
   return best ? best.id : null;
 }
 
@@ -286,36 +264,21 @@ function pickFast(
 function fastMarqueeTargets(project: Project, box: MarqueeBox): LayerRef[] {
   const enc = project.enclosure;
   const ppm = topPpm(enc);
-  const flags = effectiveLayerFlags(project);
-  const minX = Math.min(box.x0, box.x1);
-  const maxX = Math.max(box.x0, box.x1);
-  const minY = Math.min(box.y0, box.y1);
-  const maxY = Math.max(box.y0, box.y1);
-  const inside = (px: number, py: number): boolean =>
-    px >= minX && px <= maxX && py >= minY && py <= maxY;
-  const targets: LayerRef[] = [];
-  for (const part of project.parts) {
-    if (flags.hiddenParts.has(part.id) || flags.lockedParts.has(part.id)) {
-      continue;
-    }
-    const center = partCenter(part, enc);
-    const px = FACE_CX + center.x * ppm;
-    const py = FACE_CY + center.z * ppm;
-    if (inside(px, py)) {
-      targets.push({ kind: "part", id: part.id });
-    }
-  }
-  for (const label of project.labels) {
-    if (flags.hiddenLabels.has(label.id) || flags.lockedLabels.has(label.id)) {
-      continue;
-    }
-    const px = FACE_CX + label.x * ppm;
-    const py = FACE_CY + label.z * ppm;
-    if (inside(px, py)) {
-      targets.push({ kind: "label", id: label.id });
-    }
-  }
-  return targets;
+  return marqueeHitTargets(
+    project,
+    box,
+    (part) => {
+      const center = partCenter(part, enc);
+      return {
+        x: FACE_CX + center.x * ppm,
+        y: FACE_CY + center.z * ppm,
+      };
+    },
+    (label) => ({
+      x: FACE_CX + label.x * ppm,
+      y: FACE_CY + label.z * ppm,
+    }),
+  );
 }
 
 function roundSvgCoordinate(value: number): number {
@@ -623,93 +586,9 @@ function renderKnobIndicator(
   );
 }
 
-interface FastDragMember {
-  id: number;
-  kind: PartKind;
-  startPart: Part;
-  startX: number;
-  startZ: number;
-  /** Centre at drag start, used by the Shift axis lock. */
-  centerX: number;
-  centerZ: number;
-}
-
-interface FastLabelDragMember {
-  id: number;
-  startLabel: Label;
-  startX: number;
-  startZ: number;
-}
-
-interface FastDragInfo {
-  id: number;
-  kind: PartKind | "Label";
-  pointerId: number;
-  /** Selected parts moving together; the grabbed part is always first. */
-  members: FastDragMember[];
-  /** Selected labels moving together with the parts; grabbed label first. */
-  labelMembers: FastLabelDragMember[];
-  /** Pointer position in top-view millimetres when the drag began. */
-  startWorld: { x: number; z: number };
-  /** A click without movement collapses a multi-selection to the grabbed item. */
-  collapseToIdOnClick: boolean;
-}
-
-interface DragPosition {
-  id: number;
-  x: number;
-  z: number;
-}
-
-interface PendingMove {
+interface FastPendingMove extends PendingMove {
   positions: DragPosition[];
   labelPositions: DragPosition[];
-  guides: SnapGuide[];
-}
-
-interface FastMarqueeDragInfo {
-  pointerId: number;
-  startClientX: number;
-  startClientY: number;
-  /** Start corner in logical preview coordinates. */
-  startX: number;
-  startY: number;
-  /** Shift-held drag adds the enclosed parts to the current selection. */
-  additive: boolean;
-}
-
-interface FastLightDragInfo {
-  id: number;
-  mode: "move" | "aim";
-  pointerId: number;
-  offX: number;
-  offZ: number;
-  startX: number;
-  startY: number;
-  startYaw: number;
-  startPitch: number;
-}
-
-interface FastTransformDragInfo {
-  mode: "resize" | "rotate";
-  pointerId: number;
-  corner: number;
-  members: PartTransformMember[];
-  labelMembers: LabelTransformMember[];
-  center: { x: number; z: number };
-  startDistance: number;
-  startAngle: number;
-}
-
-interface FastLabelTransformDragInfo {
-  id: number;
-  mode: "resize" | "rotate";
-  pointerId: number;
-  corner: number;
-  startLabel: Label;
-  startCenter: { x: number; z: number };
-  startDistance: number;
-  startAngle: number;
 }
 
 function topPointProjector(ppm: number): PointProjector {
@@ -730,11 +609,11 @@ export function FastStage() {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const dragRef = useRef<FastDragInfo | null>(null);
-  const labelTransformDragRef = useRef<FastLabelTransformDragInfo | null>(null);
-  const lightDragRef = useRef<FastLightDragInfo | null>(null);
-  const marqueeDragRef = useRef<FastMarqueeDragInfo | null>(null);
-  const transformDragRef = useRef<FastTransformDragInfo | null>(null);
+  const dragRef = useRef<DragInfo | null>(null);
+  const labelTransformDragRef = useRef<LabelTransformDragInfo | null>(null);
+  const lightDragRef = useRef<LightDragInfo | null>(null);
+  const marqueeDragRef = useRef<MarqueeDragInfo | null>(null);
+  const transformDragRef = useRef<GroupTransformDragInfo | null>(null);
   const latestTransformPatchesRef = useRef<PartUpdate[] | null>(null);
   const latestGroupLabelTransformPatchesRef = useRef<LabelTransformPatch[] | null>(
     null,
@@ -743,15 +622,16 @@ export function FastStage() {
     id: number;
     patch: LabelPatch;
   } | null>(null);
-  const pendingLightRef = useRef<{ id: number; patch: LightPatch } | null>(null);
+  const pendingLightRef = useRef<PendingLightPatch | null>(null);
   const rafRef = useRef<number | null>(null);
-  const pendingMoveRef = useRef<PendingMove | null>(null);
-  const latestPosRef = useRef<PendingMove | null>(null);
+  const pendingMoveRef = useRef<FastPendingMove | null>(null);
+  const latestPosRef = useRef<FastPendingMove | null>(null);
   const mountedRef = useRef(true);
   const previewTokenRef = useRef(0);
+  const partNodeCacheRef = useRef(new Map<number, PartNodeCacheEntry>());
 
-  const [fitW, setFitW] = useState(0);
-  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const { fitW, viewportSize } = useStageViewportFit(viewportRef);
+  useStageWheelZoom(viewportRef);
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState<DragPosition[] | null>(null);
   const [transformOverrides, setTransformOverrides] = useState<PartUpdate[] | null>(
@@ -774,156 +654,43 @@ export function FastStage() {
   const [previewFrame, setPreviewFrame] = useState<PreviewFrame | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      previewTokenRef.current += 1;
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      const drag = dragRef.current;
-      if (drag) {
-        dragRef.current = null;
-        releasePointerCapture(frameRef.current, drag.pointerId);
-      }
-      const labelTransformDrag = labelTransformDragRef.current;
-      if (labelTransformDrag) {
-        labelTransformDragRef.current = null;
-        releasePointerCapture(frameRef.current, labelTransformDrag.pointerId);
-      }
-      const lightDrag = lightDragRef.current;
-      if (lightDrag) {
-        lightDragRef.current = null;
-        releasePointerCapture(frameRef.current, lightDrag.pointerId);
-      }
-      const transformDrag = transformDragRef.current;
-      if (transformDrag) {
-        transformDragRef.current = null;
-        releasePointerCapture(frameRef.current, transformDrag.pointerId);
-      }
-      const marqueeDrag = marqueeDragRef.current;
-      if (marqueeDrag) {
-        marqueeDragRef.current = null;
-        releasePointerCapture(frameRef.current, marqueeDrag.pointerId);
-      }
-    };
-  }, []);
-
-  /* Fit the pedal frame inside the viewport; zoom scales only the CSS size. */
-  useLayoutEffect(() => {
-    const element = viewportRef.current;
-    if (!element) {
-      return;
+  useStageMountCleanup(mountedRef, rafRef, () => {
+    previewTokenRef.current += 1;
+    const drag = dragRef.current;
+    if (drag) {
+      dragRef.current = null;
+      releasePointerCapture(frameRef.current, drag.pointerId);
     }
-    const measure = (): void => {
-      const rect = element.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        return;
-      }
-      const base = Math.max(
-        MIN_FRAME_WIDTH,
-        Math.min(rect.width - VIEWPORT_MARGIN, (rect.height - VIEWPORT_MARGIN) * PREVIEW_ASPECT),
-      );
-      setFitW((current) => (Math.abs(current - base) < 0.5 ? current : base));
-      setViewportSize((current) =>
-        Math.abs(current.width - rect.width) < 0.5 &&
-        Math.abs(current.height - rect.height) < 0.5
-          ? current
-          : { width: rect.width, height: rect.height },
-      );
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
+    const labelTransformDrag = labelTransformDragRef.current;
+    if (labelTransformDrag) {
+      labelTransformDragRef.current = null;
+      releasePointerCapture(frameRef.current, labelTransformDrag.pointerId);
     }
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  /* Ctrl/Cmd + wheel over the viewport zooms the frame (no raster work). */
-  useEffect(() => {
-    const element = viewportRef.current;
-    if (!element) {
-      return;
+    const lightDrag = lightDragRef.current;
+    if (lightDrag) {
+      lightDragRef.current = null;
+      releasePointerCapture(frameRef.current, lightDrag.pointerId);
     }
-    const onWheel = (event: WheelEvent): void => {
-      const store = useAppStore.getState();
-      if (event.ctrlKey || event.metaKey) {
-        event.preventDefault();
-        const direction = event.deltaY < 0 ? 1 : -1;
-        store.setZoom(store.zoom + direction * WHEEL_ZOOM_STEP);
-        return;
-      }
-      const project = store.project;
-      const selection = store.selection;
-      if (!project || selection.kind !== "part") {
-        return;
-      }
-      const part = project.parts.find(
-        (candidate) => candidate.id === selection.id,
-      );
-      if (!part || (part.kind !== "Slider" && part.kind !== "Knob")) {
-        return;
-      }
-      const raw = event.deltaY !== 0 ? event.deltaY : event.deltaX;
-      if (raw === 0) {
-        return;
-      }
-      event.preventDefault();
-      const step = event.shiftKey ? SLIDER_VALUE_COARSE_STEP : SLIDER_VALUE_STEP;
-      const delta = raw < 0 ? step : -step;
-      const id = part.id;
-      void store.applyLatest(
-        (latest) => {
-          const target = latest.parts.find((candidate) => candidate.id === id);
-          if (!target || (target.kind !== "Slider" && target.kind !== "Knob")) {
-            return null;
-          }
-          const patch = stepPartValuePatch(target, delta);
-          return patch ? { type: "updatePart", id, patch } : null;
-        },
-        { coalesce: `value-part:${id}` },
-      );
-    };
-    element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
-  }, []);
+    const transformDrag = transformDragRef.current;
+    if (transformDrag) {
+      transformDragRef.current = null;
+      releasePointerCapture(frameRef.current, transformDrag.pointerId);
+    }
+    const marqueeDrag = marqueeDragRef.current;
+    if (marqueeDrag) {
+      marqueeDragRef.current = null;
+      releasePointerCapture(frameRef.current, marqueeDrag.pointerId);
+    }
+  });
 
   /* Map screen points on the Fast frame onto the enclosure top face. */
-  useEffect(
-    () =>
-      registerStagePointResolver((clientX, clientY) => {
-        const frame = frameRef.current;
-        const current = useAppStore.getState().project;
-        if (!frame || !current) {
-          return null;
-        }
-        const rect = frame.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) {
-          return null;
-        }
-        if (
-          clientX < rect.left ||
-          clientX > rect.right ||
-          clientY < rect.top ||
-          clientY > rect.bottom
-        ) {
-          return null;
-        }
-        const u = clamp((clientX - rect.left) / rect.width, 0, 1);
-        const v = clamp((clientY - rect.top) / rect.height, 0, 1);
-        const ppm = topPpm(current.enclosure);
-        return {
-          x: ((u - 0.5) * LOGICAL_WIDTH) / ppm,
-          z: ((v - 0.5) * LOGICAL_HEIGHT) / ppm,
-        };
-      }),
-    [],
-  );
+  useStagePointResolver(frameRef, (current, u, v) => {
+    const ppm = topPpm(current.enclosure);
+    return {
+      x: ((u - 0.5) * LOGICAL_WIDTH) / ppm,
+      z: ((v - 0.5) * LOGICAL_HEIGHT) / ppm,
+    };
+  });
 
   const artFile = project?.enclosure.art?.file ?? null;
   useEffect(() => {
@@ -983,29 +750,10 @@ export function FastStage() {
     if (!previewOpen || !previewFrame) {
       return;
     }
-    const canvas = previewCanvasRef.current;
-    if (!canvas) {
-      return;
-    }
     const nextMeta = previewFrame.meta;
     try {
-      if (canvas.width !== nextMeta.width) {
-        canvas.width = nextMeta.width;
-      }
-      if (canvas.height !== nextMeta.height) {
-        canvas.height = nextMeta.height;
-      }
-      const context = canvas.getContext("2d");
-      if (!context) {
-        return;
-      }
-      const pixels = previewFrame.pixels;
       // jsdom has no ImageData constructor; putImageData only needs its shape.
-      const image =
-        typeof ImageData === "undefined"
-          ? ({ data: pixels, width: nextMeta.width, height: nextMeta.height } as ImageData)
-          : new ImageData(pixels, nextMeta.width, nextMeta.height);
-      context.putImageData(image, 0, 0);
+      if (!drawPixelsToCanvas(previewCanvasRef.current, nextMeta.width, nextMeta.height, previewFrame.pixels, true)) return;
     } catch (error) {
       useAppStore.getState().setStatus("error", `Preview failed: ${toErrorMessage(error)}`);
     }
@@ -1084,37 +832,25 @@ export function FastStage() {
     center: { x: number; z: number },
     labelMembers: LabelTransformMember[] = [],
   ): void => {
-    const frame = frameRef.current;
-    const current = useAppStore.getState().project;
-    if (!frame || !current) {
+    const target = currentFrameTarget(frameRef.current);
+    if (!target) {
       return;
     }
-    const rect = frame.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-    try {
-      frame.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is best-effort.
-    }
-    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const { frame, project: current, rect } = target;
+    capturePointer(frame, event.pointerId);
+    const { u, v } = frameStagePoint(rect, event.clientX, event.clientY);
     const ppm = topPpm(current.enclosure);
     const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
     const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-    const dx = worldX - center.x;
-    const dz = worldZ - center.z;
-    transformDragRef.current = {
+    transformDragRef.current = createTransformDragInfo(
+      event,
       mode,
-      pointerId: event.pointerId,
       corner,
       members,
       labelMembers,
       center,
-      startDistance: Math.max(Math.hypot(dx, dz), 1e-3),
-      startAngle: Math.atan2(dz, dx),
-    };
+      { x: worldX, z: worldZ },
+    );
     if (labelMembers.length > 0) {
       useAppStore.getState().beginGesture();
     }
@@ -1122,26 +858,13 @@ export function FastStage() {
     latestGroupLabelTransformPatchesRef.current = null;
     setTransformOverrides(null);
     setLabelTransformOverride(null);
-    setGuides([]);
-    setDragging(true);
+    beginDragUi(setGuides, setDragging);
   };
 
-  const beginPartTransform = (
-    event: ReactPointerEvent<Element>,
-    id: number,
-    mode: "resize" | "rotate",
-    corner = 0,
-  ): void => {
-    const current = useAppStore.getState().project;
-    if (!current) {
-      return;
-    }
-    const part = current.parts.find((candidate) => candidate.id === id);
+  const beginPartTransform: PartLabelTransformStartHandler = (event, id, mode, corner = 0) => {
+    const current = useAppStore.getState().project; if (!current) return;
+    const part = findEditablePart(current, id);
     if (!part) {
-      return;
-    }
-    const flags = effectiveLayerFlags(current);
-    if (flags.hiddenParts.has(id) || flags.lockedParts.has(id)) {
       return;
     }
     useAppStore.getState().select({ kind: "part", id });
@@ -1155,58 +878,13 @@ export function FastStage() {
     );
   };
 
-  const beginGroupTransform = (
-    event: ReactPointerEvent<Element>,
-    mode: "resize" | "rotate",
-    corner = 0,
-  ): void => {
-    const store = useAppStore.getState();
-    const current = store.project;
-    if (!current) {
+  const beginGroupTransform: TransformStartHandler = (event, mode, corner = 0) => {
+    const start = currentGroupTransformSelection(frameRef.current);
+    if (!start) {
       return;
     }
-    const flags = effectiveLayerFlags(current);
-    const parts: Part[] = [];
-    const labels: Label[] = [];
-    for (const ref of selectionLeafRefs(current, store.selection)) {
-      if (ref.kind === "part") {
-        const part = current.parts.find((candidate) => candidate.id === ref.id);
-        if (
-          !part ||
-          flags.hiddenParts.has(ref.id) ||
-          flags.lockedParts.has(ref.id)
-        ) {
-          continue;
-        }
-        parts.push(part);
-      } else if (ref.kind === "label") {
-        const label = current.labels.find((candidate) => candidate.id === ref.id);
-        if (
-          !label ||
-          flags.hiddenLabels.has(ref.id) ||
-          flags.lockedLabels.has(ref.id)
-        ) {
-          continue;
-        }
-        labels.push(label);
-      }
-    }
-    if (parts.length + labels.length < 1) {
-      return;
-    }
-    const enc = current.enclosure;
-    const members: PartTransformMember[] = parts.map((part) => ({
-      id: part.id,
-      part,
-      center: partTopCenter(part, enc),
-    }));
-    const labelMembers: LabelTransformMember[] = labels.map((label) => ({
-      id: label.id,
-      label,
-      center: labelTopCenter(label),
-    }));
-    const center = selectionGroupTopCenterWithLabels(parts, labels, enc);
-    startTransformDrag(event, mode, corner, members, center, labelMembers);
+    const { selection } = start;
+    startTransformDrag(event, mode, corner, selection.members, selection.center, selection.labelMembers);
   };
 
   /** Commits quick state patches with instant optimistic feedback. */
@@ -1215,20 +893,7 @@ export function FastStage() {
     if (!projectNow) {
       return;
     }
-    const flags = effectiveLayerFlags(projectNow);
-    const applicable: PartUpdate[] = [];
-    for (const update of updates) {
-      const current = projectNow.parts.find((candidate) => candidate.id === update.id);
-      if (
-        !current ||
-        flags.hiddenParts.has(update.id) ||
-        flags.lockedParts.has(update.id) ||
-        !partPatchChanges(current, update.patch)
-      ) {
-        continue;
-      }
-      applicable.push(update);
-    }
+    const applicable = filterApplicablePartUpdates(projectNow, updates);
     if (applicable.length === 0) {
       setStateOverride((override) => {
         if (!override) {
@@ -1242,10 +907,10 @@ export function FastStage() {
     const stableUpdates = applicable;
     setStateOverride(stableUpdates);
     const store = useAppStore.getState();
-    const action: Action =
-      stableUpdates.length === 1
-        ? { type: "updatePart", id: stableUpdates[0].id, patch: stableUpdates[0].patch }
-        : { type: "updateParts", updates: stableUpdates };
+    const action = buildPartUpdatesAction(stableUpdates);
+    if (!action) {
+      return;
+    }
     void store.dispatch(action).finally(() => {
       if (mountedRef.current) {
         setStateOverride((override) =>
@@ -1257,70 +922,33 @@ export function FastStage() {
 
   const togglePartState = (ids: number[]): void => {
     const projectNow = useAppStore.getState().project;
-    const primary = projectNow?.parts.find((candidate) => candidate.id === ids[0]);
-    if (!primary) {
+    if (!projectNow) {
       return;
     }
-    const on = !primary.on;
-    commitPartStateUpdates(ids.map((id) => ({ id, patch: { on } })));
+    const updates = togglePartStateUpdates(projectNow, ids);
+    if (updates) {
+      commitPartStateUpdates(updates);
+    }
   };
 
   const inputPartValue = (ids: number[], value: number): void => {
-    const clamped = clamp(value, 0, 1);
-    setStateOverride(ids.map((id) => ({ id, patch: { value: clamped } })));
+    setStateOverride(partValueUpdates(ids, value));
   };
 
-  const beginLabelTransform = (
-    event: ReactPointerEvent<Element>,
-    id: number,
-    mode: "resize" | "rotate",
-    corner = 0,
-  ): void => {
-    const frame = frameRef.current;
-    const current = useAppStore.getState().project;
-    if (!frame || !current) {
-      return;
-    }
-    const rect = frame.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-    const label = current.labels.find((candidate) => candidate.id === id);
-    if (!label) {
-      return;
-    }
-    const flags = effectiveLayerFlags(current);
-    if (flags.hiddenLabels.has(id) || flags.lockedLabels.has(id)) {
-      return;
-    }
-    try {
-      frame.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is best-effort.
-    }
-    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
-    const ppm = topPpm(current.enclosure);
-    const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
-    const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-    const dx = worldX - label.x;
-    const dz = worldZ - label.z;
-    useAppStore.getState().select({ kind: "label", id });
-    labelTransformDragRef.current = {
-      id,
-      mode,
-      pointerId: event.pointerId,
-      corner,
-      startLabel: label,
-      startCenter: { x: label.x, z: label.z },
-      startDistance: Math.max(Math.hypot(dx, dz), 1e-3),
-      startAngle: Math.atan2(dz, dx),
-    };
-    latestLabelTransformPatchRef.current = null;
-    setLabelTransformOverride(null);
-    setGuides([]);
-    setDragging(true);
-  };
+  const beginLabelTransform: PartLabelTransformStartHandler = createBeginLabelTransformHandler(frameRef, labelTransformDragRef, (current, _label, u, v) => {
+      const ppm = topPpm(current.enclosure);
+      return {
+        x: ((u - 0.5) * LOGICAL_WIDTH) / ppm,
+        z: ((v - 0.5) * LOGICAL_HEIGHT) / ppm,
+      };
+    },
+    false,
+    () => {
+      latestLabelTransformPatchRef.current = null;
+      setLabelTransformOverride(null);
+      beginDragUi(setGuides, setDragging);
+    },
+  );
 
   /**
    * Starts dragging the grabbed part/label. When it belongs to a multi-item
@@ -1334,460 +962,115 @@ export function FastStage() {
     world: { x: number; z: number },
   ): void => {
     const store = useAppStore.getState();
-    const flags = effectiveLayerFlags(current);
-    const selectedRefs = selectionLeafRefs(current, store.selection);
-    const primaryId = primary.kind === "part" ? primary.part.id : primary.label.id;
-    const partGroupSelected =
-      store.selection.kind === "group" &&
-      findGroup(current.layers, store.selection.id)?.group_type === "part";
-    const inMulti =
-      (selectedRefs.length > 1 || partGroupSelected) &&
-      selectedRefs.some((ref) => ref.kind === primary.kind && ref.id === primaryId);
-
-    const parts: Part[] = [];
-    const labels: Label[] = [];
-    if (!inMulti) {
-      if (primary.kind === "part") {
-        parts.push(primary.part);
-      } else {
-        labels.push(primary.label);
-      }
-    } else {
-      if (primary.kind === "part") {
-        parts.push(primary.part);
-      } else {
-        labels.push(primary.label);
-      }
-      for (const ref of selectedRefs) {
-        if (ref.kind === "part") {
-          if (
-            flags.hiddenParts.has(ref.id) ||
-            flags.lockedParts.has(ref.id) ||
-            parts.some((part) => part.id === ref.id)
-          ) {
-            continue;
-          }
-          const candidate = current.parts.find((part) => part.id === ref.id);
-          if (candidate) {
-            parts.push(candidate);
-          }
-        } else if (ref.kind === "label") {
-          if (
-            flags.hiddenLabels.has(ref.id) ||
-            flags.lockedLabels.has(ref.id) ||
-            labels.some((label) => label.id === ref.id)
-          ) {
-            continue;
-          }
-          const candidate = current.labels.find((label) => label.id === ref.id);
-          if (candidate) {
-            labels.push(candidate);
-          }
-        }
-      }
-    }
-
-    const isGroup = partGroupSelected || parts.length + labels.length > 1;
-    if (!isGroup) {
-      if (primary.kind === "part") {
-        store.select({ kind: "part", id: primary.part.id });
-      } else {
-        store.select({ kind: "label", id: primary.label.id });
-      }
-    }
-    const members: FastDragMember[] = parts.map((part) => {
-      const center = partCenter(part, current.enclosure);
-      return {
-        id: part.id,
-        kind: part.kind,
-        startPart: part,
-        startX: center.x,
-        startZ: center.z,
-        centerX: center.x,
-        centerZ: center.z,
-      };
-    });
-    const labelMembers: FastLabelDragMember[] = labels.map((label) => ({
-      id: label.id,
-      startLabel: label,
-      startX: label.x,
-      startZ: label.z,
-    }));
-    if (labelMembers.length > 0) {
+    const resolved = prepareMoveDrag(current, store.selection, primary, true);
+    if (resolved.labelMembers.length > 0) {
       store.beginGesture();
     }
     dragRef.current = {
-      id: primaryId,
-      kind: primary.kind === "part" ? primary.part.kind : "Label",
-      pointerId: event.pointerId,
-      members,
-      labelMembers,
+      ...baseMoveDragFields(primary, event.pointerId, resolved),
       startWorld: { x: world.x, z: world.z },
-      collapseToIdOnClick: isGroup && !partGroupSelected,
     };
     latestPosRef.current = null;
     pendingMoveRef.current = null;
     setDragPos(null);
     setLabelDragPos(null);
-    setGuides([]);
-    setDragging(true);
+    beginDragUi(setGuides, setDragging);
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) {
       return;
     }
-    const frame = frameRef.current;
-    const current = useAppStore.getState().project;
-    if (!frame || !current) {
-      return;
-    }
-    const rect = frame.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-    const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-    const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const pointer = beginStagePointerDown(frameRef.current, event);
+    if (!pointer) return;
+    const { frame, project: current, u, v, flags } = pointer;
     const ppm = topPpm(current.enclosure);
-    const flags = effectiveLayerFlags(current);
 
     // The label overlay sits above the SVG; pick the span that was clicked.
-    const labelTarget =
-      event.target instanceof Element ? event.target.closest("[data-label-id]") : null;
-    if (labelTarget) {
-      const rawId = labelTarget.getAttribute("data-label-id");
-      const labelId = rawId === null ? Number.NaN : Number(rawId);
-      const label = Number.isFinite(labelId)
-        ? current.labels.find((candidate) => candidate.id === labelId)
-        : undefined;
-      if (
-        label &&
-        !flags.hiddenLabels.has(label.id) &&
-        !flags.lockedLabels.has(label.id)
-      ) {
-        event.preventDefault();
-        const store = useAppStore.getState();
-        const unitRef = layerUnitRef(
-          current.layers,
-          { kind: "label", id: label.id },
-          event.altKey,
-        );
-        if (event.ctrlKey || event.metaKey) {
-          store.select(toggleLayerTargetSelection(store.selection, unitRef));
-          return;
-        }
-        try {
-          frame.setPointerCapture(event.pointerId);
-        } catch {
-          // Pointer capture is best-effort.
-        }
-        if (unitRef.kind === "group" || event.altKey) {
-          store.select(unitRef);
-        }
-        const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
-        const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-        startMoveDrag(event, current, { kind: "label", label }, { x: worldX, z: worldZ });
-        return;
-      }
-    }
+    if (startLabelPointerDrag(event, frame, current, flags, (label) => {
+      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+      startMoveDrag(event, current, { kind: "label", label }, { x: worldX, z: worldZ });
+    })) return;
 
-    const lights = current.lights ?? [];
-    const pickableLights = lights.filter(
-      (light) => !flags.hiddenLights.has(light.id) && !flags.lockedLights.has(light.id),
-    );
-    const stateSelection = useAppStore.getState().selection;
-    const selectedLightId = stateSelection.kind === "light" ? stateSelection.id : null;
-    const lightHit = pickLightGizmo(
-      pickableLights,
+    const lightHit = pickPointerLight(
+      current,
+      flags,
       topPointProjector(ppm),
-      u * LOGICAL_WIDTH,
-      v * LOGICAL_HEIGHT,
-      selectedLightId,
+      u,
+      v,
+      useAppStore.getState().selection,
     );
     if (lightHit) {
-      const light = lights.find((candidate) => candidate.id === lightHit.id);
-      if (light) {
-        event.preventDefault();
-        try {
-          frame.setPointerCapture(event.pointerId);
-        } catch {
-          // Pointer capture is best-effort.
-        }
-        const store = useAppStore.getState();
-        store.select({ kind: "light", id: light.id });
-        const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
-        const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-        lightDragRef.current = {
-          id: light.id,
-          mode: lightHit.mode,
-          pointerId: event.pointerId,
-          offX: lightHit.mode === "move" ? worldX - light.x : 0,
-          offZ: lightHit.mode === "move" ? worldZ - light.z : 0,
-          startX: event.clientX,
-          startY: event.clientY,
-          startYaw: light.yaw,
-          startPitch: light.pitch,
-        };
-        store.beginGesture();
-        setGuides([]);
-        setDragging(true);
-        return;
-      }
+      const { light, mode } = lightHit;
+      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+      startLightDragUi(event, frame, lightDragRef, light, mode, mode === "move" ? worldX - light.x : 0, mode === "move" ? worldZ - light.z : 0, setGuides, setDragging);
+      return;
     }
     const hitId = pickFast(current, u, v);
     if (hitId !== null) {
-      const unitRef = layerUnitRef(
-        current.layers,
-        { kind: "part", id: hitId },
-        event.altKey,
-      );
-      if (event.ctrlKey || event.metaKey) {
-        event.preventDefault();
-        const store = useAppStore.getState();
-        store.select(toggleLayerTargetSelection(store.selection, unitRef));
-        return;
-      }
-      event.preventDefault();
-      try {
-        frame.setPointerCapture(event.pointerId);
-      } catch {
-        // Pointer capture is best-effort.
-      }
       const hitPart = current.parts.find((candidate) => candidate.id === hitId);
       if (!hitPart) {
         return;
       }
-      if (unitRef.kind === "group" || event.altKey) {
-        useAppStore.getState().select(unitRef);
+      if (!primePartTargetDrag(event, frame, current, hitPart.id)) {
+        return;
       }
-      const ppm = topPpm(current.enclosure);
       const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
       const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
       startMoveDrag(event, current, { kind: "part", part: hitPart }, { x: worldX, z: worldZ });
       return;
     }
     // Left-drag on the background draws a box selection.
-    event.preventDefault();
-    try {
-      frame.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is best-effort.
-    }
-    const startX = u * LOGICAL_WIDTH;
-    const startY = v * LOGICAL_HEIGHT;
-    marqueeDragRef.current = {
-      pointerId: event.pointerId,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      startX,
-      startY,
-      additive: event.shiftKey,
-    };
-    setMarquee({ x0: startX, y0: startY, x1: startX, y1: startY });
+    startMarqueeDrag(event, frame, u, v, marqueeDragRef, setMarquee);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const labelTransformDrag = labelTransformDragRef.current;
-    if (labelTransformDrag && labelTransformDrag.pointerId === event.pointerId) {
-      const frame = frameRef.current;
-      const current = useAppStore.getState().project;
-      if (!frame || !current) {
-        return;
-      }
-      const rect = frame.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        return;
-      }
-      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
-      const ppm = topPpm(current.enclosure);
-      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
-      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-      const start = labelTransformDrag.startLabel;
-      let patch: LabelPatch;
-      if (labelTransformDrag.mode === "rotate") {
-        const angle = Math.atan2(
-          worldZ - labelTransformDrag.startCenter.z,
-          worldX - labelTransformDrag.startCenter.x,
-        );
-        let deltaDeg = ((angle - labelTransformDrag.startAngle) * 180) / Math.PI;
-        deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
-        const snap = useAppStore.getState().snapEnabled && !event.altKey;
-        patch = {
-          rotation: snapPartRotation((start.rotation ?? 0) + deltaDeg, snap),
-        };
-      } else {
-        const distance = Math.hypot(
-          worldX - labelTransformDrag.startCenter.x,
-          worldZ - labelTransformDrag.startCenter.z,
-        );
-        const factor = distance / labelTransformDrag.startDistance;
-        patch = labelResizePatch(start, factor);
-      }
-      latestLabelTransformPatchRef.current = { id: labelTransformDrag.id, patch };
-      setLabelTransformOverride([{ id: labelTransformDrag.id, patch }]);
-      return;
-    }
-    const transformDrag = transformDragRef.current;
-    if (transformDrag && transformDrag.pointerId === event.pointerId) {
-      const frame = frameRef.current;
-      const current = useAppStore.getState().project;
-      if (!frame || !current) {
-        return;
-      }
-      const rect = frame.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        return;
-      }
-      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
-      const ppm = topPpm(current.enclosure);
-      const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
-      const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-      const enc = current.enclosure;
-      let updates: PartUpdate[] = [];
-      let labelUpdates: LabelTransformPatch[] = [];
-      if (transformDrag.mode === "rotate") {
-        const angle = Math.atan2(
-          worldZ - transformDrag.center.z,
-          worldX - transformDrag.center.x,
-        );
-        let deltaDeg = ((angle - transformDrag.startAngle) * 180) / Math.PI;
-        deltaDeg = ((((deltaDeg + 180) % 360) + 360) % 360) - 180;
-        const snap = useAppStore.getState().snapEnabled && !event.altKey;
-        const referenceRotation =
-          transformDrag.members[0]?.part.rotation ??
-          transformDrag.labelMembers[0]?.label.rotation ??
-          0;
-        const appliedDelta = groupRotationDelta(referenceRotation, deltaDeg, snap);
-        if (transformDrag.members.length > 0) {
-          updates = rotatePartsAround(
-            transformDrag.members,
-            transformDrag.center,
-            deltaDeg,
-            snap,
-            enc,
-          );
-        }
-        if (transformDrag.labelMembers.length > 0) {
-          labelUpdates = rotateLabelsAround(
-            transformDrag.labelMembers,
-            transformDrag.center,
-            appliedDelta,
-          );
-        }
-      } else {
-        const distance = Math.hypot(
-          worldX - transformDrag.center.x,
-          worldZ - transformDrag.center.z,
-        );
-        const factor = distance / transformDrag.startDistance;
-        if (transformDrag.members.length > 0) {
-          updates = resizePartsAround(
-            transformDrag.members,
-            transformDrag.center,
-            factor,
-            enc,
-          );
-        }
-        if (transformDrag.labelMembers.length > 0) {
-          labelUpdates = resizeLabelsAround(
-            transformDrag.labelMembers,
-            transformDrag.center,
-            factor,
-          );
-        }
-      }
-      latestTransformPatchesRef.current = updates;
-      latestGroupLabelTransformPatchesRef.current = labelUpdates;
-      setTransformOverrides(updates.length > 0 ? updates : null);
-      setLabelTransformOverride(labelUpdates.length > 0 ? labelUpdates : null);
-      return;
-    }
-    const marqueeDrag = marqueeDragRef.current;
-    if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
-      const frame = frameRef.current;
-      if (!frame) {
-        return;
-      }
-      const rect = frame.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        return;
-      }
-      const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-      const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
-      setMarquee({
-        x0: marqueeDrag.startX,
-        y0: marqueeDrag.startY,
-        x1: u * LOGICAL_WIDTH,
-        y1: v * LOGICAL_HEIGHT,
-      });
-      return;
-    }
-    const lightDrag = lightDragRef.current;
-    if (lightDrag && lightDrag.pointerId === event.pointerId) {
-      const frame = frameRef.current;
-      const current = useAppStore.getState().project;
-      if (!frame || !current) {
-        return;
-      }
-      const light = (current.lights ?? []).find((candidate) => candidate.id === lightDrag.id);
-      if (!light) {
-        return;
-      }
-      let patch: LightPatch;
-      if (lightDrag.mode === "aim") {
-        const dx = event.clientX - lightDrag.startX;
-        const dy = event.clientY - lightDrag.startY;
-        const yaw = Math.round(clamp(lightDrag.startYaw + dx * 0.5, -360, 360) * 10) / 10;
-        const pitch = Math.round(clamp(lightDrag.startPitch + dy * 0.5, -89, 89) * 10) / 10;
-        patch = { yaw, pitch };
-      } else {
-        const rect = frame.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) {
-          return;
-        }
-        const u = (event.clientX - rect.left) / rect.width;
-        const v = (event.clientY - rect.top) / rect.height;
-        const ppm = topPpm(current.enclosure);
-        const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
-        const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
-        const x = Math.round(clamp(worldX - lightDrag.offX, -500, 500) * 10) / 10;
-        const z = Math.round(clamp(worldZ - lightDrag.offZ, -500, 500) * 10) / 10;
-        patch = { x, z };
-      }
-      pendingLightRef.current = { id: lightDrag.id, patch };
-      if (rafRef.current !== null) {
-        return;
-      }
-      rafRef.current = window.requestAnimationFrame(() => {
-        rafRef.current = null;
-        const pending = pendingLightRef.current;
-        pendingLightRef.current = null;
-        if (!pending) {
-          return;
-        }
-        void useAppStore
-          .getState()
-          .gestureAction({ type: "updateLight", id: pending.id, patch: pending.patch });
-      });
-      return;
-    }
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-    const frame = frameRef.current;
-    const current = useAppStore.getState().project;
-    if (!frame || !current) {
-      return;
-    }
-    const rect = frame.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-    const u = (event.clientX - rect.left) / rect.width;
-    const v = (event.clientY - rect.top) / rect.height;
+    const target = currentFrameTarget(frameRef.current); if (!target) return;
+    const { project: current, rect } = target;
+    if (handleStagePointerMove({
+      event, project: current, rect, labelDragRef: labelTransformDragRef,
+        groupDragRef: transformDragRef, snap: snapEnabledForEvent(event),
+        resolveLabelPoint: () => {
+          const { u, v } = frameStagePoint(rect, event.clientX, event.clientY);
+          const ppm = topPpm(current.enclosure);
+          return {
+            x: ((u - 0.5) * LOGICAL_WIDTH) / ppm,
+            z: ((v - 0.5) * LOGICAL_HEIGHT) / ppm,
+          };
+        },
+        resolveGroupPoint: () => {
+          const { u, v } = frameStagePoint(rect, event.clientX, event.clientY);
+          const ppm = topPpm(current.enclosure);
+          return {
+            x: ((u - 0.5) * LOGICAL_WIDTH) / ppm,
+            z: ((v - 0.5) * LOGICAL_HEIGHT) / ppm,
+          };
+        },
+        onLabelPatch: (drag, patch) => {
+          latestLabelTransformPatchRef.current = { id: drag.id, patch };
+          setLabelTransformOverride([{ id: drag.id, patch }]);
+        },
+        onGroupUpdates: (updates, labelUpdates) => {
+          latestTransformPatchesRef.current = updates;
+          latestGroupLabelTransformPatchesRef.current = labelUpdates;
+          setTransformOverrides(updates.length > 0 ? updates : null);
+          setLabelTransformOverride(labelUpdates.length > 0 ? labelUpdates : null);
+        },
+        enclosure: current.enclosure, marqueeDragRef, setMarquee,
+        lightDragRef, pendingLightRef, rafRef,
+        lightMovePatch: (_light, lightDrag) => {
+          const { u, v } = rawFrameStagePoint(rect, event.clientX, event.clientY);
+          const ppm = topPpm(current.enclosure);
+          const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
+          const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
+          return lightMovePatch(lightDrag, worldX, worldZ);
+        },
+      })) return;
+    const drag = activePointerDrag(dragRef.current, event);
+    if (!drag) return;
+    const { u, v } = rawFrameStagePoint(rect, event.clientX, event.clientY);
     const ppm = topPpm(current.enclosure);
     const worldX = ((u - 0.5) * LOGICAL_WIDTH) / ppm;
     const worldZ = ((v - 0.5) * LOGICAL_HEIGHT) / ppm;
@@ -1911,37 +1194,22 @@ export function FastStage() {
       x: member.startX + finalDx,
       z: member.startZ + finalDz,
     }));
-    const next: PendingMove = { positions, labelPositions, guides };
+    const next: FastPendingMove = { positions, labelPositions, guides };
     latestPosRef.current = next;
     pendingMoveRef.current = next;
-    if (rafRef.current !== null) {
-      return;
-    }
-    rafRef.current = window.requestAnimationFrame(() => {
-      rafRef.current = null;
-      const move = pendingMoveRef.current;
-      const active = dragRef.current;
-      pendingMoveRef.current = null;
-      if (!move || !active) {
-        return;
-      }
+    queueMoveFrame(rafRef, pendingMoveRef, dragRef, (move) => {
       setDragPos(move.positions.length > 0 ? move.positions : null);
       setLabelDragPos(move.labelPositions.length > 0 ? move.labelPositions : null);
       setGuides(move.guides);
     });
   };
 
-  const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    const labelTransformDrag = labelTransformDragRef.current;
-    if (labelTransformDrag && labelTransformDrag.pointerId === event.pointerId) {
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>): void => { cancelPendingFrame(rafRef);
+    const labelTransformDrag = activePointerDrag(labelTransformDragRef.current, event);
+    if (labelTransformDrag) {
       labelTransformDragRef.current = null;
       releasePointerCapture(frameRef.current, event.pointerId);
-      setDragging(false);
-      setGuides([]);
+      endDragUi(setGuides, setDragging);
       const pending = latestLabelTransformPatchRef.current;
       latestLabelTransformPatchRef.current = null;
       const changed =
@@ -1971,8 +1239,8 @@ export function FastStage() {
       }
       return;
     }
-    const transformDrag = transformDragRef.current;
-    if (transformDrag && transformDrag.pointerId === event.pointerId) {
+    const transformDrag = activePointerDrag(transformDragRef.current, event);
+    if (transformDrag) {
       transformDragRef.current = null;
       releasePointerCapture(frameRef.current, event.pointerId);
       setDragging(false);
@@ -2048,79 +1316,24 @@ export function FastStage() {
       }
       return;
     }
-    const marqueeDrag = marqueeDragRef.current;
-    if (marqueeDrag && marqueeDrag.pointerId === event.pointerId) {
-      marqueeDragRef.current = null;
-      setMarquee(null);
-      releasePointerCapture(frameRef.current, event.pointerId);
-      const frame = frameRef.current;
-      const current = useAppStore.getState().project;
-      if (frame && current) {
-        const rect = frame.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          const moved =
-            Math.hypot(
-              event.clientX - marqueeDrag.startClientX,
-              event.clientY - marqueeDrag.startClientY,
-            ) >= MARQUEE_CLICK_THRESHOLD_PX;
-          const store = useAppStore.getState();
-          if (!moved) {
-            if (!marqueeDrag.additive) {
-              store.select({ kind: "enclosure" });
-            }
-          } else {
-            const u = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-            const v = clamp((event.clientY - rect.top) / rect.height, 0, 1);
-            const box: MarqueeBox = {
-              x0: marqueeDrag.startX,
-              y0: marqueeDrag.startY,
-              x1: u * LOGICAL_WIDTH,
-              y1: v * LOGICAL_HEIGHT,
-            };
-            const hits = fastMarqueeTargets(current, box);
-            if (marqueeDrag.additive) {
-              const merged: LayerRef[] = [];
-              for (const target of selectionLeafRefs(current, store.selection)) {
-                if (target.kind === "part" || target.kind === "label") {
-                  merged.push(target);
-                }
-              }
-              const seen = new Set(merged.map(layerTargetKey));
-              for (const target of hits) {
-                const key = layerTargetKey(target);
-                if (!seen.has(key)) {
-                  seen.add(key);
-                  merged.push(target);
-                }
-              }
-              if (merged.length > 0) {
-                store.select(selectionFromTargets(merged));
-              }
-            } else {
-              store.select(selectionFromTargets(hits));
-            }
-          }
-        }
-      }
+    if (
+      finishMarqueeDrag(event, marqueeDragRef, frameRef, setMarquee, (current, box) =>
+        fastMarqueeTargets(current, box),
+      )
+    ) {
       return;
     }
-    const lightDrag = lightDragRef.current;
-    if (lightDrag && lightDrag.pointerId === event.pointerId) {
+    const lightDrag = activePointerDrag(lightDragRef.current, event); if (lightDrag) {
       lightDragRef.current = null;
       const pendingLight = pendingLightRef.current;
       pendingLightRef.current = null;
       releasePointerCapture(frameRef.current, event.pointerId);
       setDragging(false);
-      if (pendingLight) {
-        void useAppStore
-          .getState()
-          .gestureAction({ type: "updateLight", id: pendingLight.id, patch: pendingLight.patch });
-      }
-      void useAppStore.getState().endGesture();
+      flushPendingLightGesture(pendingLight);
       return;
     }
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
+    const drag = activePointerDrag(dragRef.current, event);
+    if (!drag) {
       return;
     }
     releasePointerCapture(frameRef.current, event.pointerId);
@@ -2128,10 +1341,9 @@ export function FastStage() {
     pendingMoveRef.current = null;
     const latest = latestPosRef.current;
     latestPosRef.current = null;
-    setDragging(false);
     setDragPos(null);
     setLabelDragPos(null);
-    setGuides([]);
+    endDragUi(setGuides, setDragging);
     const changedPositions = (latest?.positions ?? []).filter((position) => {
       const member = drag.members.find((candidate) => candidate.id === position.id);
       if (!member) {
@@ -2159,13 +1371,7 @@ export function FastStage() {
     const hasLabels = drag.labelMembers.length > 0;
     if (changedPositions.length === 0 && changedLabelPositions.length === 0) {
       if (drag.collapseToIdOnClick) {
-        useAppStore
-          .getState()
-          .select(
-            drag.kind === "Label"
-              ? { kind: "label", id: drag.id }
-              : { kind: "part", id: drag.id },
-          );
+        useAppStore.getState().select(draggedTargetSelection(drag));
       }
       if (hasLabels) {
         void useAppStore.getState().endGesture();
@@ -2229,9 +1435,7 @@ export function FastStage() {
     }
   };
 
-  if (!project) {
-    return null;
-  }
+  if (!project) return null;
 
   const enc = project.enclosure;
   const ppm = topPpm(enc);
@@ -2379,10 +1583,33 @@ export function FastStage() {
   ];
 
   const layerFlags = effectiveLayerFlags(project);
+  const partCache = partNodeCacheRef.current;
+  const livePartIds = new Set(project.parts.map((part) => part.id));
+  for (const id of partCache.keys()) {
+    if (!livePartIds.has(id)) {
+      partCache.delete(id);
+    }
+  }
   const partNodes: ReactNode[] = project.parts
     .filter((part) => !layerFlags.hiddenParts.has(part.id))
     .map((rawPart) => {
     const part = viewPart(rawPart);
+    const cached = partCache.get(rawPart.id);
+    if (
+      cached &&
+      cached.raw === rawPart &&
+      cached.part === part &&
+      cached.enc === enc
+    ) {
+      for (const def of cached.defs) {
+        if (!gradientIds.has(def.id)) {
+          gradientIds.add(def.id);
+          gradientDefs.push(def.node);
+        }
+      }
+      return cached.node;
+    }
+    const localDefs: { id: string; node: ReactNode }[] = [];
     const centerMm = partCenter(part, enc);
     const px = FACE_CX + centerMm.x * ppm;
     const py = FACE_CY + centerMm.z * ppm;
@@ -4121,16 +3348,20 @@ export function FastStage() {
     return null;
     })();
     if (rendered === null) {
+      partCache.delete(rawPart.id);
       return null;
     }
     const rotation = part.rotation ?? 0;
-    return rotation !== 0 ? (
-      <g key={rawPart.id} transform={`rotate(${rotation} ${px} ${py})`}>
-        {rendered}
-      </g>
-    ) : (
-      rendered
-    );
+    const node =
+      rotation !== 0 ? (
+        <g key={rawPart.id} transform={`rotate(${rotation} ${px} ${py})`}>
+          {rendered}
+        </g>
+      ) : (
+        rendered
+      );
+    partCache.set(rawPart.id, { raw: rawPart, part, enc, node, defs: localDefs });
+    return node;
   });
 
   const selectionBoxes: SelectionBox[] = [];
@@ -4200,43 +3431,25 @@ export function FastStage() {
 
   return (
     <section className="dock stage-card" aria-label="Preview">
-      <header className="dock-head stage-head">
-        <h2 className="dock-title">
-          <span className="dock-title-icon">
-            <IconCube size={13} />
-          </span>
-          {PREVIEW_TITLE}
-        </h2>
-        <div className="stage-head-right">
-          <span className="stage-timing" title={STAGE_FAST_LIVE_HINT}>
-            {STAGE_FAST_LIVE}
-          </span>
-        </div>
-      </header>
+      <StageHeader>
+        <span className="stage-timing" title={STAGE_FAST_LIVE_HINT}>
+          {STAGE_FAST_LIVE}
+        </span>
+      </StageHeader>
 
-      <div
-        className={clsx("stage-viewport", gridRulerEnabled && "has-grid-ruler")}
-        ref={viewportRef}
-      >
-        <div
-          ref={frameRef}
-          className={clsx(
-            "stage-frame",
-            "is-fast",
-            dragging && "is-dragging",
-            !showBackground && "has-no-background",
-          )}
-          style={{
-            width: frameW > 0 ? `${frameW}px` : undefined,
-            height: frameH > 0 ? `${frameH}px` : undefined,
-          }}
+      <StageViewport viewportRef={viewportRef} gridRulerEnabled={gridRulerEnabled}>
+        <StageFrame
+          frameRef={frameRef}
+          variantClassName="is-fast"
+          dragging={dragging}
+          showBackground={showBackground}
+          frameW={frameW}
+          frameH={frameH}
           role="application"
           tabIndex={0}
-          aria-label={CANVAS_FAST_LABEL}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerEnd}
-          onPointerCancel={handlePointerEnd}
+          ariaLabel={CANVAS_FAST_LABEL}
+          onPointerDown={handlePointerDown} onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd} onPointerCancel={handlePointerEnd}
           onContextMenu={(event) => {
             event.preventDefault();
             useAppStore.getState().openQuickAdd({
@@ -4480,43 +3693,23 @@ export function FastStage() {
 
           {marquee && <SelectionMarquee box={marquee} />}
 
-          {frameW > 0 && visibleLabels.length > 0 && (
-            <div className="stage-labels" aria-hidden="true">
-              {visibleLabels.map(({ label, u, v, fontRel }) => {
-                const source = labelsById.get(label.id);
-                const align = labelTextAlign(label);
-                const interactive =
-                  !!source && !layerFlags.lockedLabels.has(label.id);
-                const inkStyle =
-                  gradientTextStyle(label.gradient) ?? { color: rgbCss(label.color) };
-                return (
-                  <span
-                    key={label.id}
-                    className={clsx("stage-label", interactive && "is-interactive")}
-                    data-label-id={source ? label.id : undefined}
-                    style={{
-                      left: `${u * 100}%`,
-                      top: `${v * 100}%`,
-                      fontSize: `${fontRel * frameW}px`,
-                      ...inkStyle,
-                      ...labelTypographyStyle(label),
-                      transform: labelOverlayTransform(
-                        label,
-                        null,
-                        enc,
-                        frameW,
-                        frameH,
-                        align,
-                      ),
-                      transformOrigin: labelTransformOrigin(align),
-                    }}
-                  >
-                    {label.text}
-                  </span>
-                );
-              })}
-            </div>
-          )}
+          <StageLabelLayer
+            labels={visibleLabels.map(({ label, u, v, fontRel }) => {
+              const source = labelsById.get(label.id);
+              const align = labelTextAlign(label);
+              return {
+                id: label.id, text: label.text, u, v, fontRel,
+                color: label.color, gradient: label.gradient, typography: label,
+                overlay: label, align, interactive: !!source && !layerFlags.lockedLabels.has(label.id),
+                sourceId: source ? label.id : undefined,
+              };
+            })}
+            camera={null}
+            enclosure={enc}
+            frameW={frameW}
+            frameH={frameH}
+          />
+
 
           {previewOpen && (
             <div
@@ -4603,7 +3796,7 @@ export function FastStage() {
               <span className="fast-preview-bar">{STAGE_PREVIEW_TITLE}</span>
             </div>
           )}
-        </div>
+        </StageFrame>
 
         {gridRulerEnabled && viewportSize.width > 0 && viewportSize.height > 0 && (
           <svg className="stage-grid-ruler" aria-hidden="true">
@@ -4621,59 +3814,7 @@ export function FastStage() {
           </svg>
         )}
 
-        <StageHintBar hints={hints} />
-
-        <div className="stage-zoom" role="group" aria-label="Zoom">
-          <IconButton
-            label="Zoom out"
-            title={commandHint("view.zoomOut")}
-            size="sm"
-            onClick={() => runCommand("view.zoomOut")}
-          >
-            <IconMinus size={14} />
-          </IconButton>
-          <span className="stage-zoom-value" title="Current zoom">
-            {Math.round(zoom * 100)}%
-          </span>
-          <IconButton
-            label="Zoom in"
-            title={commandHint("view.zoomIn")}
-            size="sm"
-            onClick={() => runCommand("view.zoomIn")}
-          >
-            <IconPlus size={14} />
-          </IconButton>
-          <span className="stage-zoom-rule" aria-hidden="true" />
-          <button
-            type="button"
-            className="stage-fit"
-            title={commandHint("view.fit")}
-            onClick={() => runCommand("view.fit")}
-          >
-            <IconFit size={14} />
-            <span>Fit</span>
-          </button>
-          <span className="stage-zoom-rule" aria-hidden="true" />
-          <button
-            type="button"
-            className="stage-fit stage-snap"
-            aria-pressed={gridRulerEnabled}
-            title={STAGE_GRID_RULER_HINT}
-            onClick={() => runCommand("view.gridRuler")}
-          >
-            <IconGrid size={14} />
-            <span>{STAGE_GRID_RULER}</span>
-          </button>
-          <button
-            type="button"
-            className="stage-fit stage-snap"
-            aria-pressed={snapEnabled}
-            title={STAGE_SNAP_HINT}
-            onClick={() => runCommand("view.snap")}
-          >
-            <IconMagnet size={14} />
-            <span>{STAGE_SNAP}</span>
-          </button>
+        <StageFooter hints={hints} zoom={zoom} gridRulerEnabled={gridRulerEnabled} snapEnabled={snapEnabled}>
           <span className="stage-zoom-rule" aria-hidden="true" />
           <button
             type="button"
@@ -4685,8 +3826,8 @@ export function FastStage() {
             {previewOpen ? <IconX size={14} /> : <IconCube size={14} />}
             <span>{previewOpen ? STAGE_PREVIEW_CLOSE : STAGE_PREVIEW}</span>
           </button>
-        </div>
-      </div>
+        </StageFooter>
+      </StageViewport>
     </section>
   );
 }

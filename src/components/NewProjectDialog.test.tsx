@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PedalTemplate, PreviewFrame, Project } from "@/lib/types";
-import { DEFAULT_BACKGROUND } from "@/lib/background";
 
 vi.mock("@/lib/ipc", () => ({
   ipc: {
@@ -9,44 +8,24 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { createInitialData, useAppStore } from "@/state/store";
 import { clearTemplatePreviewCache, NewProjectDialog } from "./NewProjectDialog";
-
-const mocked = vi.mocked(ipc);
-
-class ImageDataStub {
-  data: Uint8ClampedArray;
-  width: number;
-  height: number;
-  constructor(data: Uint8ClampedArray, width: number, height: number) {
-    this.data = data;
-    this.width = width;
-    this.height = height;
-  }
-}
+import {
+  ImageDataStub,
+  makePreviewFrame,
+  makeProject as makeProjectFixture,
+  mocked,
+} from "@/test/factories";
 
 function makeProject(name: string): Project {
-  return {
-    schema_version: 1,
-    next_id: 1,
+  return makeProjectFixture({
     name,
     enclosure: {
       preset: "1590B · 60.5 × 112 × 31",
-      w: 60.5,
-      d: 112,
-      h: 31,
       corner: 4.2,
-      material: "Powder",
       color: [0.5, 0.5, 0.5],
-      screws: true,
     },
-    background: { ...DEFAULT_BACKGROUND },
-    parts: [],
-    labels: [],
-    lights: [],
-    layers: [],
-  };
+  });
 }
 
 function makeTemplate(id: string, name: string, projectName = id): PedalTemplate {
@@ -59,39 +38,31 @@ function makeTemplate(id: string, name: string, projectName = id): PedalTemplate
 }
 
 function frameWithLabel(text: string): PreviewFrame {
-  return {
-    meta: {
-      width: 2,
-      height: 2,
-      render_ms: 1,
-      top_ppm: 8,
-      labels: [
-        {
-          id: 1,
-          text,
-          u: 0.5,
-          v: 0.2,
-          font_rel: 0.05,
-          rotation: 0,
-          font: 0,
-          font_file: null,
-          font_weight: 0,
-          italic: false,
-          underline: false,
-          strikethrough: false,
-          letter_spacing: 0,
-          line_height: 1.2,
-          text_align: "Center",
-          text_transform: "None",
-          color: [1, 1, 1],
-          visible: true,
-        },
-      ],
-      assets: [],
-      camera: null,
-    },
-    pixels: new Uint8ClampedArray(16),
-  };
+  return makePreviewFrame({
+    labels: [
+      {
+        id: 1,
+        text,
+        u: 0.5,
+        v: 0.2,
+        font_rel: 0.05,
+        rotation: 0,
+        font: 0,
+        font_file: null,
+        font_weight: 0,
+        italic: false,
+        underline: false,
+        strikethrough: false,
+        letter_spacing: 0,
+        line_height: 1.2,
+        text_align: "Center",
+        text_transform: "None",
+        color: [1, 1, 1],
+        visible: true,
+      },
+    ],
+    assets: [],
+  });
 }
 
 describe("NewProjectDialog", () => {

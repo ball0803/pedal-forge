@@ -4,7 +4,6 @@ import { topPpm } from "@/lib/format";
 import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
-  type CameraMeta,
   type Label,
   type PreviewFrame,
   type Project,
@@ -18,119 +17,44 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { CanvasStage } from "@/components/CanvasStage";
 import { FastStage } from "@/components/FastStage";
 import { createInitialData, useAppStore } from "@/state/store";
-
-const mocked = vi.mocked(ipc);
-
-const rect = {
-  x: 0,
-  y: 0,
-  width: 800,
-  height: 600,
-  top: 0,
-  left: 0,
-  right: 800,
-  bottom: 600,
-  toJSON: () => ({}),
-} as DOMRect;
+import {
+  angledCamera,
+  ImageDataStub,
+  makeLabel as makeLabelFixture,
+  makePreviewFrame,
+  makeProject as makeProjectFixture,
+  mocked,
+  rect,
+} from "@/test/factories";
 
 function makeLabel(overrides: Partial<Label> = {}): Label {
-  return {
-    id: 1,
-    text: "GAIN",
-    x: 0,
-    z: -20,
-    size: 2.4,
-    color: [0.95, 0.95, 0.9],
-    rotation: 0,
-    font: 0,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
+  return makeLabelFixture(1, overrides);
 }
 
 function makeProject(labels: Label[] = [makeLabel()]): Project {
-  return {
-    schema_version: 1,
-    next_id: 10,
-    name: "Screamer",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-    },
-    background: {
-      color: [22 / 255, 26 / 255, 34 / 255],
-      gradient: null,
-      image: null,
-      floor: true,
-      shadow: 0.65,
-      visible: true,
-      locked: false,
-    },
-    parts: [],
-    labels,
-    lights: [],
-    layers: [],
-  };
+  return makeProjectFixture({ next_id: 10, labels });
 }
-
-const angledCamera: CameraMeta = {
-  origin: [0, 100, 60],
-  right: [1, 0, 0],
-  up: [0, 0.6, -0.8],
-  fwd: [0, -0.8, -0.6],
-  tan_w: 0.36586,
-  tan_h: 0.26795,
-  orthographic: false,
-};
 
 function makePerspectiveFrame(): PreviewFrame {
-  return {
-    meta: {
-      width: 2,
-      height: 2,
-      render_ms: 1,
-      top_ppm: 8,
-      labels: [
-        {
-          id: 1,
-          text: "GAIN",
-          u: 0.5,
-          v: 0.5,
-          font_rel: 0.03,
-          rotation: 0,
-          font: 0,
-          color: [0.95, 0.95, 0.9],
-          visible: true,
-        },
-      ],
-      camera: angledCamera,
-    },
-    pixels: new Uint8ClampedArray(16),
-  };
-}
-
-class ImageDataStub {
-  data: Uint8ClampedArray;
-  width: number;
-  height: number;
-
-  constructor(data: Uint8ClampedArray, width: number, height: number) {
-    this.data = data;
-    this.width = width;
-    this.height = height;
-  }
+  return makePreviewFrame({
+    labels: [
+      {
+        id: 1,
+        text: "GAIN",
+        u: 0.5,
+        v: 0.5,
+        font_rel: 0.03,
+        rotation: 0,
+        font: 0,
+        color: [0.95, 0.95, 0.9],
+        visible: true,
+      },
+    ],
+    camera: angledCamera,
+  });
 }
 
 function fastClient(worldX: number, worldZ: number): {

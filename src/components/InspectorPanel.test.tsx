@@ -23,33 +23,12 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { createInitialData, useAppStore, type AppState } from "@/state/store";
+import { makeProject as makeProjectFixture, mocked } from "@/test/factories";
 import { InspectorPanel } from "./InspectorPanel";
 
-const mocked = vi.mocked(ipc);
-
 function makeProject(background: Background = { ...DEFAULT_BACKGROUND }): Project {
-  return {
-    schema_version: 1,
-    next_id: 1,
-    name: "Background test",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-    },
-    background,
-    parts: [],
-    labels: [],
-    lights: [],
-    layers: [],
-  };
+  return makeProjectFixture({ name: "Background test", background });
 }
 
 const makeGradient = (

@@ -142,6 +142,56 @@ export function rotateTopLocal(lx: number, lz: number, deg: number): Vec2 {
   };
 }
 
+/** Rotates a top-view point around a group centre by `deg` degrees. */
+export function rotatePointAroundCenter(
+  center: Vec2,
+  point: Vec2,
+  deg: number,
+): Vec2 {
+  const offset = rotateTopLocal(
+    point.x - center.x,
+    point.z - center.z,
+    deg,
+  );
+  return { x: center.x + offset.x, z: center.z + offset.z };
+}
+
+/** Scales a top-view point away from/toward a group centre. */
+export function scalePointAroundCenter(
+  center: Vec2,
+  point: Vec2,
+  factor: number,
+): Vec2 {
+  return {
+    x: center.x + (point.x - center.x) * factor,
+    z: center.z + (point.z - center.z) * factor,
+  };
+}
+
+/**
+ * Four corners of an oriented top-view rectangle, ordered top-left,
+ * top-right, bottom-right, bottom-left before rotation.
+ */
+export function selectionBoxTopCorners(
+  x0: number,
+  x1: number,
+  hz: number,
+  rotation: number,
+  cx: number,
+  cz: number,
+): Vec2[] {
+  const local: [number, number][] = [
+    [x0, -hz],
+    [x1, -hz],
+    [x1, hz],
+    [x0, hz],
+  ];
+  return local.map(([lx, lz]) => {
+    const offset = rotateTopLocal(lx, lz, rotation);
+    return { x: cx + offset.x, z: cz + offset.z };
+  });
+}
+
 /**
  * Four selection-rectangle corners in top-view millimetres, ordered
  * top-left, top-right, bottom-right, bottom-left before rotation.
@@ -153,18 +203,56 @@ export function partSelectionTopCorners(
   z = part.z,
 ): Vec2[] {
   const { hx, hz } = partSelectionHalfExtents(part);
-  const cx = x;
-  const rotation = part.rotation ?? 0;
-  const local: [number, number][] = [
-    [-hx, -hz],
-    [hx, -hz],
-    [hx, hz],
-    [-hx, hz],
-  ];
-  return local.map(([lx, lz]) => {
-    const offset = rotateTopLocal(lx, lz, rotation);
-    return { x: cx + offset.x, z: z + offset.z };
-  });
+  return selectionBoxTopCorners(-hx, hx, hz, part.rotation ?? 0, x, z);
+}
+
+/** Axis-aligned top-view centre of a group of selection corner lists. */
+export function selectionCornersGroupCenter(
+  cornerGroups: Iterable<readonly Vec2[]>,
+): Vec2 {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const corners of cornerGroups) {
+    for (const corner of corners) {
+      minX = Math.min(minX, corner.x);
+      maxX = Math.max(maxX, corner.x);
+      minZ = Math.min(minZ, corner.z);
+      maxZ = Math.max(maxZ, corner.z);
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minZ)) {
+    return { x: 0, z: 0 };
+  }
+  return { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 };
+}
+
+/** Shared rotation delta for a group, snapped from one reference rotation. */
+export function snappedGroupRotationDelta(
+  referenceRotation: number,
+  deltaDeg: number,
+  snap: boolean,
+): number {
+  return snap
+    ? normalizePartRotation(
+        snapPartRotation(referenceRotation + deltaDeg, true) - referenceRotation,
+      )
+    : normalizePartRotation(deltaDeg);
+}
+
+/** Copy a moved centre into a patch when it actually changed. */
+export function assignMovedCenterIfChanged(
+  patch: { x?: number; z?: number },
+  original: { x: number; z: number },
+  next: Vec2,
+): void {
+  if (Math.abs(next.x - original.x) > 1e-4) {
+    patch.x = next.x;
+  }
+  if (Math.abs(next.z - original.z) > 1e-4) {
+    patch.z = next.z;
+  }
 }
 
 /**
@@ -396,22 +484,9 @@ export function selectionGroupTopCenter(
   parts: readonly Part[],
   enclosure: Pick<Enclosure, "w">,
 ): Vec2 {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  for (const part of parts) {
-    for (const corner of partSelectionTopCorners(part, enclosure)) {
-      minX = Math.min(minX, corner.x);
-      maxX = Math.max(maxX, corner.x);
-      minZ = Math.min(minZ, corner.z);
-      maxZ = Math.max(maxZ, corner.z);
-    }
-  }
-  if (!Number.isFinite(minX) || !Number.isFinite(minZ)) {
-    return { x: 0, z: 0 };
-  }
-  return { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 };
+  return selectionCornersGroupCenter(
+    parts.map((part) => partSelectionTopCorners(part, enclosure)),
+  );
 }
 
 /**
@@ -427,17 +502,9 @@ export function resizePartsAround(
   const safe = Number.isFinite(factor) ? Math.max(0.05, factor) : 1;
   return members.map((member) => {
     const { part } = member;
-    const newCenter = {
-      x: center.x + (member.center.x - center.x) * safe,
-      z: center.z + (member.center.z - center.z) * safe,
-    };
+    const newCenter = scalePointAroundCenter(center, member.center, safe);
     const patch: PartPatch = { ...partResizePatch(part, safe) };
-    if (Math.abs(newCenter.x - part.x) > 1e-4) {
-      patch.x = newCenter.x;
-    }
-    if (Math.abs(newCenter.z - part.z) > 1e-4) {
-      patch.z = newCenter.z;
-    }
+    assignMovedCenterIfChanged(patch, part, newCenter);
     return {
       id: member.id,
       patch: withClampedPosition(part, patch, enclosure),
@@ -460,27 +527,17 @@ export function rotatePartsAround(
 ): PartUpdate[] {
   const reference = members[0];
   const referenceRotation = reference?.part.rotation ?? 0;
-  const appliedDelta = snap
-    ? normalizePartRotation(
-        snapPartRotation(referenceRotation + deltaDeg, true) - referenceRotation,
-      )
-    : normalizePartRotation(deltaDeg);
+  const appliedDelta = snappedGroupRotationDelta(
+    referenceRotation,
+    deltaDeg,
+    snap,
+  );
   return members.map((member) => {
     const { part } = member;
     const rotation = normalizePartRotation((part.rotation ?? 0) + appliedDelta);
-    const offset = rotateTopLocal(
-      member.center.x - center.x,
-      member.center.z - center.z,
-      appliedDelta,
-    );
-    const newCenter = { x: center.x + offset.x, z: center.z + offset.z };
+    const newCenter = rotatePointAroundCenter(center, member.center, appliedDelta);
     const patch: PartPatch = { rotation };
-    if (Math.abs(newCenter.x - part.x) > 1e-4) {
-      patch.x = newCenter.x;
-    }
-    if (Math.abs(newCenter.z - part.z) > 1e-4) {
-      patch.z = newCenter.z;
-    }
+    assignMovedCenterIfChanged(patch, part, newCenter);
     return {
       id: member.id,
       patch: withClampedPosition(part, patch, enclosure),

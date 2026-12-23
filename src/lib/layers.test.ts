@@ -15,68 +15,15 @@ import {
   selectionLeafRefs,
   selectionPartIds,
 } from "./layers";
-import type { Label, LayerNode, Part, Project } from "./types";
-import { DEFAULT_BACKGROUND } from "./background";
-
-function makePart(id: number, overrides: Partial<Part> = {}): Part {
-  return {
-    id,
-    kind: "Knob",
-    name: `Knob ${id}`,
-    x: 0,
-    z: 0,
-    size: 18,
-    style: 0,
-    finish: "Brass",
-    color: [0.1, 0.1, 0.1],
-    aux_color: [0.9, 0.9, 0.9],
-    on: false,
-    side: 0,
-    value: 0.5,
-    component: "",
-    embed: 0,
-    scale: 1,
-    pointer_scale: 1,
-    cap_top_color: true,
-    color_metallic: 0,
-    color_roughness: 0.36,
-    aux_metallic: 0,
-    aux_roughness: 0.4,
-    rotation: 0,
-    asset_data: "",
-    asset_aspect: 1,
-    indicator_style: 0,
-    dial_scale_style: 0,
-    dial_scale_steps: 10,
-    dial_scale_labels: true,
-    dial_scale_size: 1,
-    dial_scale_color: null,
-    fader_scale_style: 0,
-    fader_scale_steps: 10,
-    fader_scale_labels: true,
-    fader_scale_size: 1,
-    fader_scale_color: null,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
-}
+import type { Label, LayerNode, Project } from "./types";
+import {
+  makeLabel as makeLabelFixture,
+  makePart,
+  makeProject as makeProjectFixture,
+} from "@/test/factories";
 
 function makeLabel(id: number, text: string): Label {
-  return {
-    id,
-    text,
-    x: 0,
-    z: 0,
-    size: 2.4,
-    color: [0.1, 0.1, 0.1],
-    rotation: 0,
-    font: 0,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-  };
+  return makeLabelFixture(id, { text, z: 0, color: [0.1, 0.1, 0.1] });
 }
 
 const TREE: LayerNode[] = [
@@ -125,26 +72,14 @@ const TREE: LayerNode[] = [
 ];
 
 function makeProject(): Project {
-  return {
-    schema_version: 1,
+  return makeProjectFixture({
     next_id: 5,
     name: "Layers",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 4.2,
-      material: "Powder",
-      color: [0.5, 0.5, 0.5],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
+    enclosure: { corner: 4.2, color: [0.5, 0.5, 0.5] },
     parts: [makePart(1), makePart(2, { visible: false })],
     labels: [makeLabel(3, "TOP"), makeLabel(4, "BOTTOM")],
-    lights: [],
     layers: TREE,
-  };
+  });
 }
 
 describe("layer tree helpers", () => {

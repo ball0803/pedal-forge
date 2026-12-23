@@ -22,6 +22,7 @@ export type CommandId =
   | "file.new"
   | "file.open"
   | "file.save"
+  | "file.saveAs"
   | "file.export"
   | "file.openExports"
   | "file.preferences"
@@ -58,7 +59,12 @@ export interface CommandDef {
 export const COMMANDS: Record<CommandId, CommandDef> = {
   "file.new": { id: "file.new", label: "New project", accelerator: ["Ctrl", "N"] },
   "file.open": { id: "file.open", label: "Open project…", accelerator: ["Ctrl", "O"] },
-  "file.save": { id: "file.save", label: "Save project…", accelerator: ["Ctrl", "S"] },
+  "file.save": { id: "file.save", label: "Save project", accelerator: ["Ctrl", "S"] },
+  "file.saveAs": {
+    id: "file.saveAs",
+    label: "Save project as…",
+    accelerator: ["Ctrl", "Shift", "S"],
+  },
   "file.export": {
     id: "file.export",
     label: "Export bundle with Cycles…",
@@ -396,6 +402,9 @@ export function runCommand(id: CommandId): void {
       break;
     case "file.save":
       void state.saveProject();
+      break;
+    case "file.saveAs":
+      void state.saveProjectAs();
       break;
     case "file.export":
       state.openDialog("export");

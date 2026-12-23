@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ENCLOSURE_MATERIALS, MATERIAL_LABELS } from "@/lib/labels";
+import { radioChecked } from "@/test/factories";
 import { EnclosureMaterialGrid } from "./EnclosureMaterialGrid";
 
 afterEach(cleanup);
-
-function radioChecked(radio: HTMLElement): boolean {
-  return (radio as HTMLInputElement).checked;
-}
 
 describe("EnclosureMaterialGrid", () => {
   it("offers every enclosure material as a radio card in the group", () => {

@@ -12,6 +12,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::managed_files;
 use crate::model::{ArtFit, EnclosureArt};
 use crate::settings;
 
@@ -42,38 +43,12 @@ pub fn artwork_dir() -> PathBuf {
 
 /// A safe managed file name: no path separators, no traversal, ends in `.png`.
 pub fn valid_file_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 128 || name.starts_with('.') {
-        return false;
-    }
-    if !name.to_ascii_lowercase().ends_with(".png") {
-        return false;
-    }
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && !name.contains("..")
+    managed_files::valid_file_name(name, 128, |ext| ext == "png")
 }
 
 /// Resolves a managed artwork file name to an existing path inside the artwork folder.
 pub fn resolve_path(file: &str) -> Option<PathBuf> {
-    if !valid_file_name(file) {
-        return None;
-    }
-    let path = artwork_dir().join(file);
-    if path.is_file() {
-        Some(path)
-    } else {
-        None
-    }
-}
-
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    // FNV-1a 64-bit: tiny, stable, and enough to content-address imported files.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+    managed_files::resolve_path(&artwork_dir(), file, valid_file_name)
 }
 
 fn clean_display_name(name: &str) -> String {
@@ -198,7 +173,7 @@ pub fn load(file: &str) -> Option<Arc<DecodedArt>> {
 /// Validates, stores and describes PNG bytes as a new enclosure artwork.
 pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<EnclosureArt, String> {
     let decoded = decode_png(bytes)?;
-    let file = format!("art-{:016x}.png", hash_bytes(bytes));
+    let file = format!("art-{:016x}.png", managed_files::hash_bytes(bytes));
     let dir = artwork_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let target = dir.join(&file);
@@ -225,58 +200,22 @@ pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<EnclosureArt, String> {
 
 /// Reads a PNG from a user-chosen path and imports it into the managed folder.
 pub fn import_file(path: &str) -> Result<EnclosureArt, String> {
-    let source = PathBuf::from(path);
-    let size = fs::metadata(&source)
-        .map_err(|e| format!("Could not read {}: {e}", source.display()))?
-        .len();
-    if size as usize > MAX_ART_BYTES {
-        return Err(format!(
-            "That PNG is larger than {} MB.",
-            MAX_ART_BYTES / (1024 * 1024)
-        ));
-    }
-    let bytes = fs::read(&source)
-        .map_err(|e| format!("Could not read {}: {e}", source.display()))?;
-    let name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "artwork.png".into());
-    import_bytes(&name, &bytes)
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    managed_files::import_file(path, MAX_ART_BYTES, "PNG", "artwork.png", import_bytes)
 }
 
 /// Returns a `data:` URL for the artwork so the interface can show its thumbnail
 /// without exposing filesystem paths to the webview.
 pub fn data_url(file: &str) -> Result<String, String> {
-    let path = resolve_path(file).ok_or_else(|| "Artwork file not found.".to_string())?;
-    let bytes = fs::read(&path).map_err(|e| format!("Could not read artwork: {e}"))?;
-    if bytes.len() > MAX_ART_BYTES {
-        return Err("Artwork file is too large to preview.".into());
-    }
-    Ok(format!("data:image/png;base64,{}", base64_encode(&bytes)))
+    managed_files::managed_data_url(
+        &artwork_dir(),
+        file,
+        valid_file_name,
+        MAX_ART_BYTES,
+        "Artwork file not found.",
+        "artwork",
+        "Artwork file is too large to preview.",
+        |_| "image/png".to_string(),
+    )
 }
 
 /// Maps a point on the top face (u right, v down, both 0..1 across the
@@ -954,9 +893,9 @@ mod tests {
 
     #[test]
     fn base64_encodes_padding() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(managed_files::base64_encode(b""), "");
+        assert_eq!(managed_files::base64_encode(b"f"), "Zg==");
+        assert_eq!(managed_files::base64_encode(b"fo"), "Zm8=");
+        assert_eq!(managed_files::base64_encode(b"foo"), "Zm9v");
     }
 }

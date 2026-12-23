@@ -410,6 +410,7 @@ export interface AppState {
   /** Starts a new project from a template, or the default pedal when omitted. */
   newProject(template?: PedalTemplate): void;
   saveProject(): Promise<void>;
+  saveProjectAs(): Promise<void>;
   openProject(): Promise<void>;
   updateSettings(
     settings: Settings,
@@ -418,6 +419,7 @@ export interface AppState {
   startBake(): Promise<void>;
   cancelBake(): Promise<void>;
   openFolder(path: string): Promise<void>;
+  openFile(path: string): Promise<void>;
 }
 
 export const useAppStore = create<AppState>()((set, get) => {
@@ -426,6 +428,27 @@ export const useAppStore = create<AppState>()((set, get) => {
       const next = { ...state, ...partial };
       return { ...partial, ...derive(next) };
     });
+  };
+
+  const persistProject = async (forceDialog: boolean): Promise<void> => {
+    const { project, savedPath } = get();
+    if (!project) {
+      return;
+    }
+    const snapshot = JSON.stringify(project);
+    try {
+      const path = await ipc.saveProject(clone(project), forceDialog ? null : savedPath);
+      if (!path) {
+        return;
+      }
+      update({
+        savedPath: path,
+        savedSnapshot: snapshot,
+        status: { kind: "success", message: `Saved to ${path}` },
+      });
+    } catch (error) {
+      set({ status: { kind: "error", message: toErrorMessage(error) } });
+    }
   };
 
   return {
@@ -736,25 +759,12 @@ export const useAppStore = create<AppState>()((set, get) => {
       });
     },
 
-    async saveProject() {
-      const project = get().project;
-      if (!project) {
-        return;
-      }
-      const snapshot = JSON.stringify(project);
-      try {
-        const path = await ipc.saveProject(clone(project));
-        if (!path) {
-          return;
-        }
-        update({
-          savedPath: path,
-          savedSnapshot: snapshot,
-          status: { kind: "success", message: `Saved to ${path}` },
-        });
-      } catch (error) {
-        set({ status: { kind: "error", message: toErrorMessage(error) } });
-      }
+    saveProject() {
+      return persistProject(false);
+    },
+
+    saveProjectAs() {
+      return persistProject(true);
     },
 
     async openProject() {
@@ -907,6 +917,14 @@ export const useAppStore = create<AppState>()((set, get) => {
     async openFolder(path) {
       try {
         await ipc.openFolder(path);
+      } catch (error) {
+        set({ status: { kind: "error", message: toErrorMessage(error) } });
+      }
+    },
+
+    async openFile(path) {
+      try {
+        await ipc.openFile(path);
       } catch (error) {
         set({ status: { kind: "error", message: toErrorMessage(error) } });
       }

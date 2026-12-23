@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { FINISH_LABELS, FINISH_ORDER } from "@/lib/labels";
+import { radioChecked } from "@/test/factories";
 import { HardwareFinishGrid } from "./HardwareFinishGrid";
 
 afterEach(cleanup);
-
-function radioChecked(radio: HTMLElement): boolean {
-  return (radio as HTMLInputElement).checked;
-}
 
 describe("HardwareFinishGrid", () => {
   it("offers every hardware finish as a radio card in the group", () => {

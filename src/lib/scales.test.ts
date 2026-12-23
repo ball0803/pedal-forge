@@ -6,50 +6,10 @@ import {
   faderScaleGeometry,
 } from "./scales";
 import type { Part } from "./types";
+import { makeKnob as makeKnobFixture } from "@/test/factories";
 
 function makeKnob(overrides: Partial<Part> = {}): Part {
-  return {
-    id: 1,
-    kind: "Knob",
-    name: "Gain",
-    x: 0,
-    z: 0,
-    size: 18,
-    style: 0,
-    finish: "Brass",
-    color: [0.1, 0.1, 0.1],
-    aux_color: [0.9, 0.9, 0.9],
-    on: false,
-    side: 0,
-    value: 0.5,
-    component: "",
-    embed: 0,
-    scale: 1,
-    pointer_scale: 1,
-    cap_top_color: true,
-    color_metallic: 0,
-    color_roughness: 0.36,
-    aux_metallic: 0,
-    aux_roughness: 0.4,
-    rotation: 0,
-    asset_data: "",
-    asset_aspect: 1,
-    indicator_style: 0,
-    dial_scale_style: 0,
-    dial_scale_steps: 10,
-    dial_scale_labels: true,
-    dial_scale_size: 1,
-    dial_scale_color: null,
-    fader_scale_style: 0,
-    fader_scale_steps: 10,
-    fader_scale_labels: true,
-    fader_scale_size: 1,
-    fader_scale_color: null,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
+  return makeKnobFixture(1, { name: "Gain", ...overrides });
 }
 
 const makeSlider = (overrides: Partial<Part> = {}): Part =>

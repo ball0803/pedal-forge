@@ -5,7 +5,7 @@
 //! accurate 3D view of the pedal in milliseconds while editing. Final asset
 //! renders are path traced with Cycles (see `cycles.rs`).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::art::{self, DecodedArt};
 use crate::components::{self, CompRole};
@@ -47,6 +47,9 @@ pub struct Tri {
     /// Planar texture coordinates (u right, v down) for the enclosure artwork.
     pub uv: [[f32; 2]; 3],
     pub mat: u16,
+    /// Closed CAD meshes can skip back-facing triangles; procedural surfaces
+    /// (flat marks, discs) stay two-sided.
+    pub cull: bool,
 }
 
 /// The imported enclosure artwork plus the transform that maps unfolded box
@@ -251,7 +254,7 @@ fn apply_led_glows(
 }
 
 /// A scene light prepared for the analytic preview shader.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct PreviewLight {
     pub kind: LightKind,
     pub pos: [f32; 3],
@@ -267,12 +270,14 @@ pub struct PreviewLight {
 }
 
 /// Gradient paint prepared for the normalized backdrop/floor frame.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct PreparedGradient {
     pub kind: GradientKind,
     pub angle: f32,
     /// Sorted, clamped sRGB stops (2..=8).
     pub stops: Vec<GradientStop>,
+    /// Linear gradient direction precomputed: (sin, cos, |sin| + |cos| clamped).
+    linear: (f32, f32, f32),
 }
 
 impl PreparedGradient {
@@ -295,10 +300,15 @@ impl PreparedGradient {
             return None;
         }
         stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+        let angle = if g.angle.is_finite() { g.angle } else { 180.0 };
+        let a = angle.to_radians();
+        let (sin_a, cos_a) = a.sin_cos();
+        let denom = (sin_a.abs() + cos_a.abs()).max(1e-5);
         Some(PreparedGradient {
             kind: g.kind,
-            angle: if g.angle.is_finite() { g.angle } else { 180.0 },
+            angle,
             stops,
+            linear: (sin_a, cos_a, denom),
         })
     }
 
@@ -315,6 +325,7 @@ impl PreparedGradient {
                     color: map(s.color),
                 })
                 .collect(),
+            linear: self.linear,
         }
     }
 
@@ -337,9 +348,7 @@ impl PreparedGradient {
     fn sample(&self, u: f32, v: f32) -> [f32; 3] {
         let t = match self.kind {
             GradientKind::Linear => {
-                let a = self.angle.to_radians();
-                let (sin_a, cos_a) = a.sin_cos();
-                let denom = (sin_a.abs() + cos_a.abs()).max(1e-5);
+                let (sin_a, cos_a, denom) = self.linear;
                 let raw = 0.5 + ((u - 0.5) * sin_a + (v - 0.5) * (-cos_a)) / denom;
                 raw.clamp(0.0, 1.0)
             }
@@ -400,6 +409,9 @@ pub struct Scene {
     pub art: Option<ArtLayer>,
     pub lights: Vec<PreviewLight>,
     pub backdrop: Backdrop,
+    /// Conservative floor-plane shadow bounds `[min_x, max_x, min_z, max_z]`
+    /// for each studio rig light, used to skip shadow rays far from the pedal.
+    shadow_bounds: [[f32; 4]; 3],
 }
 
 impl Scene {
@@ -411,6 +423,7 @@ impl Scene {
             art: None,
             lights: Vec::new(),
             backdrop,
+            shadow_bounds: [[0.0; 4]; 3],
         }
     }
 
@@ -466,7 +479,7 @@ impl Scene {
             return;
         }
         let n = scale(n, 1.0 / l);
-        self.tris.push(Tri { p: [a, b, c], n: [n, n, n], uv: [[0.0; 2]; 3], mat });
+        self.tris.push(Tri { p: [a, b, c], n: [n, n, n], uv: [[0.0; 2]; 3], mat, cull: false });
     }
 
     /// Flat-shaded triangle with per-corner planar UVs (enclosure artwork wrap).
@@ -486,11 +499,11 @@ impl Scene {
             return;
         }
         let n = scale(n, 1.0 / l);
-        self.tris.push(Tri { p: [a, b, c], n: [n, n, n], uv: [ua, ub, uc], mat });
+        self.tris.push(Tri { p: [a, b, c], n: [n, n, n], uv: [ua, ub, uc], mat, cull: false });
     }
 
     fn tri_smooth(&mut self, p: [[f32; 3]; 3], n: [[f32; 3]; 3], mat: u16) {
-        self.tris.push(Tri { p, n, uv: [[0.0; 2]; 3], mat });
+        self.tris.push(Tri { p, n, uv: [[0.0; 2]; 3], mat, cull: false });
     }
 
     fn quad_flat(&mut self, a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3], mat: u16) {
@@ -1799,6 +1812,8 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
     let s = components::part_scale(p);
     let knob_theta = (135.0 - 270.0 * p.value.clamp(0.0, 1.0)).to_radians();
     let tilt_angle: f32 = if p.on { -0.34 } else { 0.34 };
+    let (knob_sn, knob_cs) = knob_theta.sin_cos();
+    let (tilt_sn, tilt_cs) = tilt_angle.sin_cos();
     let slide_travel = components::slider_spec(&p.component).map(|spec| spec.slide_travel).unwrap_or(0.0);
     let slide_offset = slide_travel * (p.value.clamp(0.0, 1.0) - 0.5);
     for m in def.meshes {
@@ -1811,42 +1826,127 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
         let raw = components::load_mesh(m.file);
         let pressed = m.press && p.on;
         let z_off = (m.z_offset + if pressed { -components::FOOTSWITCH_PRESS_TRAVEL } else { 0.0 }) * s;
-        let place = |v: [f32; 3], is_normal: bool| -> [f32; 3] {
-            // scaled canonical local: x right, y up-screen, z up (from the panel plane,
-            // or from the tilt pivot for meshes flagged `tilt`)
-            let (mut x, mut y, mut z) = (v[0] * s, v[1] * s, v[2] * s);
-            if m.slides && !is_normal {
-                y += slide_offset * s;
-            }
-            if m.rotates {
-                let (sn, cs) = knob_theta.sin_cos();
-                let nx = cs * x - sn * y;
-                let ny = sn * x + cs * y;
-                x = nx;
-                y = ny;
-            }
-            if m.tilt {
-                let (sn, cs) = tilt_angle.sin_cos();
-                let nx = cs * x + sn * z;
-                let nz = -sn * x + cs * z;
-                x = nx;
-                z = nz;
-                if !is_normal {
-                    x += m.pivot[0] * s;
-                    y += m.pivot[1] * s;
-                    z += m.pivot[2] * s;
-                }
-            }
-            if is_normal {
-                [x, z, -y]
-            } else {
-                [p.x + x, y_base + z + z_off, p.z - y]
-            }
+        scene.tris.reserve(raw.len());
+        let push = |scene: &mut Scene, wp: [[f32; 3]; 3], wn: [[f32; 3]; 3]| {
+            scene.tris.push(Tri { p: wp, n: wn, uv: [[0.0; 2]; 3], mat, cull: true });
         };
-        for t in raw.iter() {
-            let wp = [place(t.p[0], false), place(t.p[1], false), place(t.p[2], false)];
-            let wn = [place(t.n[0], true), place(t.n[1], true), place(t.n[2], true)];
-            scene.tri_smooth(wp, wn, mat);
+        if m.rotates && !m.tilt && !m.slides {
+            // Knob models: scale then rotate around the mounting axis.
+            for t in raw.iter() {
+                let map_pos = |v: [f32; 3]| -> [f32; 3] {
+                    let x = v[0] * s;
+                    let y = v[1] * s;
+                    let z = v[2] * s;
+                    let nx = knob_cs * x - knob_sn * y;
+                    let ny = knob_sn * x + knob_cs * y;
+                    [p.x + nx, y_base + z + z_off, p.z - ny]
+                };
+                let map_nrm = |v: [f32; 3]| -> [f32; 3] {
+                    let x = v[0] * s;
+                    let y = v[1] * s;
+                    let z = v[2] * s;
+                    let nx = knob_cs * x - knob_sn * y;
+                    let ny = knob_sn * x + knob_cs * y;
+                    [nx, z, -ny]
+                };
+                let wp = [map_pos(t.p[0]), map_pos(t.p[1]), map_pos(t.p[2])];
+                let wn = [map_nrm(t.n[0]), map_nrm(t.n[1]), map_nrm(t.n[2])];
+                push(scene, wp, wn);
+            }
+        } else if m.tilt && !m.rotates && !m.slides {
+            // Toggle lever: tilt around the pivot; normals ignore the pivot translation.
+            for t in raw.iter() {
+                let map = |v: [f32; 3], normal: bool| -> [f32; 3] {
+                    let x = v[0] * s;
+                    let y = v[1] * s;
+                    let z = v[2] * s;
+                    let nx = tilt_cs * x + tilt_sn * z;
+                    let nz = -tilt_sn * x + tilt_cs * z;
+                    if normal {
+                        [nx, nz, -y]
+                    } else {
+                        let px = nx + m.pivot[0] * s;
+                        let py = y + m.pivot[1] * s;
+                        let pz = nz + m.pivot[2] * s;
+                        [p.x + px, y_base + pz + z_off, p.z - py]
+                    }
+                };
+                let wp = [map(t.p[0], false), map(t.p[1], false), map(t.p[2], false)];
+                let wn = [map(t.n[0], true), map(t.n[1], true), map(t.n[2], true)];
+                push(scene, wp, wn);
+            }
+        } else if m.slides && !m.rotates && !m.tilt {
+            // Slider caps / levers: offset along the travel axis.
+            let slide = slide_offset * s;
+            for t in raw.iter() {
+                let map_pos = |v: [f32; 3]| -> [f32; 3] {
+                    let x = v[0] * s;
+                    let mut y = v[1] * s;
+                    let z = v[2] * s;
+                    y += slide;
+                    [p.x + x, y_base + z + z_off, p.z - y]
+                };
+                let map_nrm = |v: [f32; 3]| -> [f32; 3] {
+                    let x = v[0] * s;
+                    let y = v[1] * s;
+                    let z = v[2] * s;
+                    [x, z, -y]
+                };
+                let wp = [map_pos(t.p[0]), map_pos(t.p[1]), map_pos(t.p[2])];
+                let wn = [map_nrm(t.n[0]), map_nrm(t.n[1]), map_nrm(t.n[2])];
+                push(scene, wp, wn);
+            }
+        } else if !m.rotates && !m.tilt && !m.slides {
+            // Static component bodies: scale and offset only.
+            for t in raw.iter() {
+                let map = |v: [f32; 3], normal: bool| -> [f32; 3] {
+                    let x = v[0] * s;
+                    let y = v[1] * s;
+                    let z = v[2] * s;
+                    if normal {
+                        [x, z, -y]
+                    } else {
+                        [p.x + x, y_base + z + z_off, p.z - y]
+                    }
+                };
+                let wp = [map(t.p[0], false), map(t.p[1], false), map(t.p[2], false)];
+                let wn = [map(t.n[0], true), map(t.n[1], true), map(t.n[2], true)];
+                push(scene, wp, wn);
+            }
+        } else {
+            let place = |v: [f32; 3], is_normal: bool| -> [f32; 3] {
+                let (mut x, mut y, mut z) = (v[0] * s, v[1] * s, v[2] * s);
+                if m.slides && !is_normal {
+                    y += slide_offset * s;
+                }
+                if m.rotates {
+                    let nx = knob_cs * x - knob_sn * y;
+                    let ny = knob_sn * x + knob_cs * y;
+                    x = nx;
+                    y = ny;
+                }
+                if m.tilt {
+                    let nx = tilt_cs * x + tilt_sn * z;
+                    let nz = -tilt_sn * x + tilt_cs * z;
+                    x = nx;
+                    z = nz;
+                    if !is_normal {
+                        x += m.pivot[0] * s;
+                        y += m.pivot[1] * s;
+                        z += m.pivot[2] * s;
+                    }
+                }
+                if is_normal {
+                    [x, z, -y]
+                } else {
+                    [p.x + x, y_base + z + z_off, p.z - y]
+                }
+            };
+            for t in raw.iter() {
+                let wp = [place(t.p[0], false), place(t.p[1], false), place(t.p[2], false)];
+                let wn = [place(t.n[0], true), place(t.n[1], true), place(t.n[2], true)];
+                push(scene, wp, wn);
+            }
         }
     }
     // The MTS-102-A2 CAD base has an open bushing bore; plug it just below the rim
@@ -1874,7 +1974,7 @@ fn build_component(scene: &mut Scene, p: &Part, top: f32) {
     if def.kind == PartKind::Knob && p.indicator_style > 0 {
         let mat = aux_mat(scene, p);
         let knob_zoff = def.meshes.iter().find(|m| m.rotates).map(|m| m.z_offset).unwrap_or(0.0);
-        let (sn, cs) = knob_theta.sin_cos();
+        let (sn, cs) = (knob_sn, knob_cs);
         if p.component == "grayhill-947705-017" {
             // The Grayhill model's pointer is its raised triangle bump on the rim.
             // Mark that bump directly instead of floating an arrow over the top.
@@ -2048,9 +2148,39 @@ fn build_backdrop(project: &Project) -> Backdrop {
 
 pub fn build_scene(project: &Project) -> Scene {
     let mut scene = Scene::new(build_backdrop(project));
+    fill_scene(&mut scene, project);
+    scene
+}
+
+/// Rebuilds `scene` in place, keeping its vertex buffer capacity so repeated
+/// preview frames do not re-fault tens of megabytes of triangle memory.
+fn fill_scene(scene: &mut Scene, project: &Project) {
+    scene.tris.clear();
+    scene.mats.clear();
+    scene.gradients.clear();
+    scene.art = None;
+    scene.lights.clear();
+    scene.backdrop = build_backdrop(project);
+    scene.shadow_bounds = rig_shadow_bounds(
+        scene.backdrop.enc_w,
+        scene.backdrop.enc_d,
+        scene.backdrop.enc_h,
+    );
     let flags = crate::layers::effective_flags(project);
     scene.lights = preview_lights(project, &flags);
-    build_enclosure(&mut scene, project);
+    build_enclosure(scene, project);
+    let extra_tris: usize = project
+        .parts
+        .iter()
+        .filter(|p| !flags.hidden_parts.contains(&p.id))
+        .filter_map(|p| {
+            let def = components::component_def(&p.component)?;
+            Some(def.meshes.iter().map(|m| components::load_mesh(m.file).len()).sum::<usize>())
+        })
+        .sum();
+    if extra_tris > 0 {
+        scene.tris.reserve(extra_tris);
+    }
     let top = project.enclosure.h;
     for p in &project.parts {
         if flags.hidden_parts.contains(&p.id) {
@@ -2059,14 +2189,14 @@ pub fn build_scene(project: &Project) -> Scene {
         let start = scene.tris.len();
         let is_component = !p.component.is_empty() && components::component_def(&p.component).is_some();
         if is_component {
-            build_component(&mut scene, p, top);
+            build_component(scene, p, top);
         } else {
             match p.kind {
-                PartKind::Knob => build_knob(&mut scene, p, top),
-                PartKind::Toggle => build_toggle(&mut scene, p, top),
-                PartKind::Led => build_led(&mut scene, p, top),
-                PartKind::Footswitch => build_footswitch(&mut scene, p, top),
-                PartKind::Jack => build_jack(&mut scene, p, project),
+                PartKind::Knob => build_knob(scene, p, top),
+                PartKind::Toggle => build_toggle(scene, p, top),
+                PartKind::Led => build_led(scene, p, top),
+                PartKind::Footswitch => build_footswitch(scene, p, top),
+                PartKind::Jack => build_jack(scene, p, project),
                 // Asset symbols are drawn by the interface overlay in the preview and
                 // baked into the plates by Cycles. Slider components always take the
                 // CAD component path above.
@@ -2074,7 +2204,7 @@ pub fn build_scene(project: &Project) -> Scene {
             }
         }
         if matches!(p.kind, PartKind::Knob | PartKind::Slider) {
-            build_part_scale(&mut scene, p, top);
+            build_part_scale(scene, p, top);
         }
         // Built-in toggles and jacks resize through `scale` the same way the
         // Fast view does; component models scale inside `build_component`.
@@ -2101,12 +2231,11 @@ pub fn build_scene(project: &Project) -> Scene {
             }
         }
     }
-    scene
 }
 
 // ----------------------------------------------------------------------------- camera
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct PreviewCam {
     pub top: bool,
     /// Orthographic 3D camera (same angled direction as the perspective view).
@@ -2271,6 +2400,10 @@ pub fn make_cam_orbit_ex(
 
 // ----------------------------------------------------------------------------- shading
 
+/// Small scenes fit in cache and benefit from front-to-back depth sorting;
+/// dense CAD meshes stream faster in scene order with tie-break depth tests.
+const DEPTH_SORT_MAX_TRIS: usize = 16_384;
+
 const KEY_DIR: [f32; 3] = [0.5, 0.82, 0.42];
 const KEY_COL: [f32; 3] = [1.0, 0.96, 0.88];
 const FILL_DIR: [f32; 3] = [-0.72, 0.42, 0.5];
@@ -2278,7 +2411,132 @@ const FILL_COL: [f32; 3] = [0.75, 0.85, 1.0];
 const RIM_DIR: [f32; 3] = [0.15, 0.55, -0.82];
 const RIM_COL: [f32; 3] = [1.0, 0.97, 0.92];
 
-fn env_color(r: [f32; 3]) -> [f32; 3] {
+/// Precomputed ray-box slab data for a fixed light direction.
+#[derive(Clone, Copy)]
+struct BoxRayDir {
+    inv: [f32; 3],
+    parallel: [bool; 3],
+    /// All three direction components are non-zero, so the slab path needs no
+    /// parallel-axis checks.
+    simple: bool,
+}
+
+impl BoxRayDir {
+    fn new(dir: [f32; 3]) -> Self {
+        let mut inv = [0.0f32; 3];
+        let mut parallel = [false; 3];
+        for axis in 0..3 {
+            parallel[axis] = dir[axis].abs() < 1e-8;
+            inv[axis] = 1.0 / dir[axis];
+        }
+        BoxRayDir {
+            inv,
+            parallel,
+            simple: !(parallel[0] || parallel[1] || parallel[2]),
+        }
+    }
+}
+
+/// One fixed studio rig light with its unit direction and precomputed floor
+/// shadow-tap basis.
+#[derive(Clone, Copy)]
+struct RigLight {
+    dir: [f32; 3],
+    col: [f32; 3],
+    intensity: f32,
+    offsets: [[f32; 3]; 4],
+    ray: BoxRayDir,
+}
+
+impl RigLight {
+    fn new(dir_raw: [f32; 3], col: [f32; 3], intensity: f32) -> Self {
+        let dir = norm(dir_raw);
+        let (tu, tv) = floor_tangents(dir);
+        let offsets = floor_offsets(tu, tv);
+        RigLight {
+            dir,
+            col,
+            intensity,
+            offsets,
+            ray: BoxRayDir::new(dir),
+        }
+    }
+}
+
+/// Tangent basis used by the soft floor shadow taps.
+fn floor_tangents(light_dir: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let ref_up = if light_dir[1].abs() < 0.95 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let tu = norm(cross(light_dir, ref_up));
+    let tv = cross(light_dir, tu);
+    (tu, tv)
+}
+
+/// The four offset tap origins around `p` for the soft floor shadow.
+fn floor_offsets(tu: [f32; 3], tv: [f32; 3]) -> [[f32; 3]; 4] {
+    let radius = 5.0_f32;
+    let taps = [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)];
+    let mut offsets = [[0.0f32; 3]; 4];
+    for (i, (su, sv)) in taps.into_iter().enumerate() {
+        offsets[i] = add(scale(tu, radius * su), scale(tv, radius * sv));
+    }
+    offsets
+}
+
+/// The fixed three-light studio rig, computed once.
+fn rig_lights() -> &'static [RigLight; 3] {
+    static RIG: OnceLock<[RigLight; 3]> = OnceLock::new();
+    RIG.get_or_init(|| {
+        [
+            RigLight::new(KEY_DIR, KEY_COL, 2.2),
+            RigLight::new(FILL_DIR, FILL_COL, 0.8),
+            RigLight::new(RIM_DIR, RIM_COL, 1.0),
+        ]
+    })
+}
+
+/// Conservative floor-plane bounds `[min_x, max_x, min_z, max_z]` of a rig
+/// light's cast shadow, widened for the five soft-shadow taps. Outside these
+/// bounds every tap misses the enclosure box, so the shadow rays are skipped.
+fn rig_shadow_bounds(enc_w: f32, enc_d: f32, enc_h: f32) -> [[f32; 4]; 3] {
+    const TAP_MARGIN: f32 = 8.0;
+    let hw = enc_w * 0.5;
+    let hd = enc_d * 0.5;
+    let mut out = [[0.0f32; 4]; 3];
+    for (i, light) in rig_lights().iter().enumerate() {
+        let d = light.dir;
+        if d[1] <= 1e-6 {
+            out[i] = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+            continue;
+        }
+        let rx = d[0] / d[1];
+        let rz = d[2] / d[1];
+        let y_lo = -TAP_MARGIN;
+        let y_hi = enc_h + TAP_MARGIN;
+        let (shift_min_x, shift_max_x) = if rx >= 0.0 {
+            (rx * y_lo, rx * y_hi)
+        } else {
+            (rx * y_hi, rx * y_lo)
+        };
+        let (shift_min_z, shift_max_z) = if rz >= 0.0 {
+            (rz * y_lo, rz * y_hi)
+        } else {
+            (rz * y_hi, rz * y_lo)
+        };
+        out[i] = [
+            -hw - TAP_MARGIN - shift_max_x,
+            hw + TAP_MARGIN - shift_min_x,
+            -hd - TAP_MARGIN - shift_max_z,
+            hd + TAP_MARGIN - shift_min_z,
+        ];
+    }
+    out
+}
+
+fn env_color(r: [f32; 3], key_dir: [f32; 3]) -> [f32; 3] {
     let t = r[1].clamp(-1.0, 1.0);
     let zenith = [0.55, 0.6, 0.72];
     let horizon = [0.28, 0.3, 0.36];
@@ -2288,9 +2546,12 @@ fn env_color(r: [f32; 3]) -> [f32; 3] {
     } else {
         mix3(horizon, ground, (-t).powf(0.5))
     };
-    let kd = norm(KEY_DIR);
-    let k = dot(r, kd).max(0.0);
-    let glint = k.powf(40.0) * 3.0 + k.powf(8.0) * 0.5;
+    let k = dot(r, key_dir).max(0.0);
+    let glint = if k > 0.0 {
+        k.powf(40.0) * 3.0 + k.powf(8.0) * 0.5
+    } else {
+        0.0
+    };
     c[0] += glint * 0.9;
     c[1] += glint * 0.86;
     c[2] += glint * 0.78;
@@ -2334,68 +2595,133 @@ fn scene_light_at(light: &PreviewLight, pos: [f32; 3]) -> Option<([f32; 3], f32)
     }
 }
 
-fn shade(
+/// Per-material constants hoisted out of the per-pixel shader.
+#[derive(Clone, Copy)]
+struct PreparedMat {
+    base: [f32; 3],
+    metallic: f32,
+    rough: f32,
+    emissive: Option<([f32; 3], f32)>,
+    gradient: Option<MatGradient>,
+    has_art: bool,
+    /// Base colour / metallic are constant, so reflection terms can be baked.
+    constant: bool,
+    f0: [f32; 3],
+    diff_col: [f32; 3],
+    shin: f32,
+    spec_norm: f32,
+    env_k: f32,
+    emissive_static: Option<[f32; 3]>,
+}
+
+impl PreparedMat {
+    fn new(m: &Mat, has_art: bool) -> Self {
+        let constant = m.gradient.is_none() && !has_art;
+        let base_col = m.base;
+        let metallic = m.metallic;
+        let f0 = mix3([0.04, 0.04, 0.04], base_col, metallic);
+        let diff_col = scale(base_col, 1.0 - metallic);
+        let shin = (2.0 / (m.rough * m.rough + 0.002)).min(500.0);
+        let spec_norm = (shin + 8.0) / 40.0;
+        let env_k = 1.0 - 0.7 * m.rough;
+        let emissive_static = if constant {
+            m.emissive.map(|(ec, ei)| {
+                let mut out = [ec[0] * ei, ec[1] * ei, ec[2] * ei];
+                out[0] += base_col[0] * 0.15;
+                out[1] += base_col[1] * 0.15;
+                out[2] += base_col[2] * 0.15;
+                out
+            })
+        } else {
+            None
+        };
+        PreparedMat {
+            base: m.base,
+            metallic: m.metallic,
+            rough: m.rough,
+            emissive: m.emissive,
+            gradient: m.gradient,
+            has_art,
+            constant,
+            f0,
+            diff_col,
+            shin,
+            spec_norm,
+            env_k,
+            emissive_static,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn shade_prepared(
     scene: &Scene,
-    mat_id: u16,
+    pm: &PreparedMat,
+    rig: &[RigLight; 3],
     pos: [f32; 3],
     n_in: [f32; 3],
     cam_pos: [f32; 3],
     uv: [f32; 2],
 ) -> [f32; 3] {
-    let m = &scene.mats[mat_id as usize];
     let mut n = norm(n_in);
     let v = norm(sub(cam_pos, pos));
     if dot(n, v) < 0.0 {
         n = scale(n, -1.0);
     }
-    // A paint gradient replaces the flat base colour at this surface point.
-    let gradient_linear = m.gradient.map(|g| {
-        srgb_to_linear(scene.gradients[g.index as usize].sample_object(&g.frame, pos))
-    });
-    // Artwork replaces the base colour where its pixels are opaque and softens
-    // metallic response so printed ink reads as paint rather than bare metal.
-    let mut base_col = gradient_linear.unwrap_or(m.base);
-    let mut metallic = m.metallic;
-    if let Some(layer) = &scene.art {
-        if layer.mat == mat_id {
-            if let Some((rgb, alpha)) = layer.sample(uv) {
-                let a = alpha.clamp(0.0, 1.0);
-                base_col = mix3(base_col, rgb, a);
-                metallic *= 1.0 - a * 0.85;
+    let (f0, diff_col, shin, spec_norm, env_k) = if pm.constant {
+        if let Some(out) = pm.emissive_static {
+            return out;
+        }
+        (pm.f0, pm.diff_col, pm.shin, pm.spec_norm, pm.env_k)
+    } else {
+        // A paint gradient replaces the flat base colour at this surface point.
+        let gradient_linear = pm.gradient.map(|g| {
+            srgb_to_linear(scene.gradients[g.index as usize].sample_object(&g.frame, pos))
+        });
+        // Artwork replaces the base colour where its pixels are opaque and softens
+        // metallic response so printed ink reads as paint rather than bare metal.
+        let mut base_col = gradient_linear.unwrap_or(pm.base);
+        let mut metallic = pm.metallic;
+        if pm.has_art {
+            if let Some(layer) = &scene.art {
+                if let Some((rgb, alpha)) = layer.sample(uv) {
+                    let a = alpha.clamp(0.0, 1.0);
+                    base_col = mix3(base_col, rgb, a);
+                    metallic *= 1.0 - a * 0.85;
+                }
             }
         }
-    }
-    if let Some((ec, ei)) = m.emissive {
-        let e = gradient_linear.unwrap_or(ec);
-        let mut out = [e[0] * ei, e[1] * ei, e[2] * ei];
-        out[0] += base_col[0] * 0.15;
-        out[1] += base_col[1] * 0.15;
-        out[2] += base_col[2] * 0.15;
-        return out;
-    }
+        if let Some((ec, ei)) = pm.emissive {
+            let e = gradient_linear.unwrap_or(ec);
+            let mut out = [e[0] * ei, e[1] * ei, e[2] * ei];
+            out[0] += base_col[0] * 0.15;
+            out[1] += base_col[1] * 0.15;
+            out[2] += base_col[2] * 0.15;
+            return out;
+        }
+        let f0 = mix3([0.04, 0.04, 0.04], base_col, metallic);
+        let diff_col = scale(base_col, 1.0 - metallic);
+        let shin = (2.0 / (pm.rough * pm.rough + 0.002)).min(500.0);
+        let spec_norm = (shin + 8.0) / 40.0;
+        let env_k = 1.0 - 0.7 * pm.rough;
+        (f0, diff_col, shin, spec_norm, env_k)
+    };
     let ndv = dot(n, v).clamp(0.0, 1.0);
-    let f0 = mix3([0.04, 0.04, 0.04], base_col, metallic);
     let fres_pow = (1.0 - ndv).powi(5);
     let fresnel = [
         f0[0] + (1.0 - f0[0]) * fres_pow,
         f0[1] + (1.0 - f0[1]) * fres_pow,
         f0[2] + (1.0 - f0[2]) * fres_pow,
     ];
-    let diff_col = scale(base_col, 1.0 - metallic);
     let amb = 0.35 * (0.5 + 0.5 * n[1].max(0.0));
     let mut col = [
         diff_col[0] * amb * 0.85,
         diff_col[1] * amb * 0.9,
         diff_col[2] * amb * 1.0,
     ];
-    let lights = [
-        (norm(KEY_DIR), KEY_COL, 2.2_f32),
-        (norm(FILL_DIR), FILL_COL, 0.8),
-        (norm(RIM_DIR), RIM_COL, 1.0),
-    ];
-    let shin = (2.0 / (m.rough * m.rough + 0.002)).min(500.0);
-    let spec_norm = (shin + 8.0) / 40.0;
-    for (ld, lc, li) in lights {
+    for light in rig {
+        let (ld, lc, li) = (light.dir, light.col, light.intensity);
         let nl = dot(n, ld).max(0.0);
         if nl > 0.0 {
             col[0] += diff_col[0] * lc[0] * li * nl;
@@ -2440,19 +2766,67 @@ fn shade(
     }
     // environment reflection (what makes metal read as metal in preview)
     let r = sub(scale(n, 2.0 * ndv), v);
-    let e = env_color(r);
-    let w = (1.0 - 0.7 * m.rough) * (0.55 + 0.45 * ndv);
+    let e = env_color(r, rig[0].dir);
+    let w = env_k * (0.55 + 0.45 * ndv);
     col[0] += e[0] * fresnel[0] * w;
     col[1] += e[1] * fresnel[1] * w;
     col[2] += e[2] * fresnel[2] * w;
     col
 }
 
+/// Reference tone-map used to derive the exact byte thresholds below.
+fn tonemap_reference(a: f32) -> u8 {
+    let g = a.clamp(0.0, 1.0).powf(1.0 / 2.2);
+    (g * 255.0 + 0.5) as u8
+}
+
+/// Byte-boundary thresholds for the monotonic tone-map curve: output byte `k`
+/// is reached at the smallest f32 `a` for which `tonemap_reference(a) >= k`.
+/// Looking the byte up with 8 comparisons removes the per-channel `powf`.
+fn tonemap_thresholds() -> &'static [f32; 256] {
+    static THRESHOLDS: OnceLock<[f32; 256]> = OnceLock::new();
+    THRESHOLDS.get_or_init(|| {
+        let mut table = [0.0f32; 256];
+        for k in 1..=255usize {
+            let mut lo = 0u32;
+            let mut hi = 1.0f32.to_bits();
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let value = f32::from_bits(mid);
+                if tonemap_reference(value.clamp(0.0, 1.0)) >= k as u8 {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            table[k] = f32::from_bits(lo);
+        }
+        table
+    })
+}
+
+#[inline]
+fn tonemap_from_a(a: f32) -> u8 {
+    let a = a.clamp(0.0, 1.0);
+    let thresholds = tonemap_thresholds();
+    let mut lo = 0usize;
+    let mut hi = 256usize;
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if a >= thresholds[mid] {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo as u8
+}
+
+#[inline]
 fn tonemap(c: f32) -> u8 {
     let x = (c * 1.15).max(0.0);
     let a = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-    let g = a.clamp(0.0, 1.0).powf(1.0 / 2.2);
-    (g * 255.0 + 0.5) as u8
+    tonemap_from_a(a)
 }
 
 #[inline]
@@ -2536,39 +2910,84 @@ fn pixel_ray(cam: &PreviewCam, u: f32, v: f32) -> ([f32; 3], [f32; 3]) {
 }
 
 #[inline]
-fn ray_hits_box(o: [f32; 3], d: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
+fn ray_slab(
+    o: f32,
+    inv: f32,
+    min: f32,
+    max: f32,
+    tmin: &mut f32,
+    tmax: &mut f32,
+) -> bool {
+    let mut t1 = (min - o) * inv;
+    let mut t2 = (max - o) * inv;
+    if t1 > t2 {
+        std::mem::swap(&mut t1, &mut t2);
+    }
+    if t1 > *tmin {
+        *tmin = t1;
+    }
+    if t2 < *tmax {
+        *tmax = t2;
+    }
+    !(*tmin > *tmax)
+}
+
+#[inline]
+fn ray_hits_box_dir(o: [f32; 3], ray: &BoxRayDir, min: [f32; 3], max: [f32; 3]) -> bool {
     let mut tmin = 0.0_f32;
     let mut tmax = f32::INFINITY;
+    if ray.simple {
+        for axis in 0..3 {
+            if !ray_slab(o[axis], ray.inv[axis], min[axis], max[axis], &mut tmin, &mut tmax) {
+                return false;
+            }
+        }
+        return tmax > 0.0 && tmin <= tmax;
+    }
     for axis in 0..3 {
-        if d[axis].abs() < 1e-8 {
+        if ray.parallel[axis] {
             if o[axis] < min[axis] || o[axis] > max[axis] {
                 return false;
             }
-        } else {
-            let inv = 1.0 / d[axis];
-            let mut t1 = (min[axis] - o[axis]) * inv;
-            let mut t2 = (max[axis] - o[axis]) * inv;
-            if t1 > t2 {
-                std::mem::swap(&mut t1, &mut t2);
-            }
-            if t1 > tmin {
-                tmin = t1;
-            }
-            if t2 < tmax {
-                tmax = t2;
-            }
-            if tmin > tmax {
-                return false;
-            }
+        } else if !ray_slab(o[axis], ray.inv[axis], min[axis], max[axis], &mut tmin, &mut tmax) {
+            return false;
         }
     }
     tmax > 0.0 && tmin <= tmax
 }
 
-/// Soft cast-shadow visibility (0..1) for a floor point toward a light.
-/// Averages 5 taps around the enclosure AABB.
+/// Soft cast-shadow visibility (0..1) for a floor point toward a light whose
+/// shadow-tap basis and slab inverses are already prepared.
 #[inline]
-fn floor_visibility(
+fn floor_visibility_pre(
+    light_dir: [f32; 3],
+    offsets: &[[f32; 3]; 4],
+    ray: &BoxRayDir,
+    p: [f32; 3],
+    bmin: [f32; 3],
+    bmax: [f32; 3],
+    shadow: f32,
+) -> f32 {
+    if shadow <= 0.0 || light_dir[1] <= 0.0 {
+        return 1.0;
+    }
+    let mut hits = 0u32;
+    if ray_hits_box_dir(p, ray, bmin, bmax) {
+        hits += 1;
+    }
+    for offset in offsets {
+        let o = add(p, *offset);
+        if ray_hits_box_dir(o, ray, bmin, bmax) {
+            hits += 1;
+        }
+    }
+    let occlusion = hits as f32 / 5.0;
+    1.0 - shadow * (1.0 - occlusion)
+}
+
+/// Soft cast-shadow visibility for a per-pixel (position-dependent) scene light.
+#[inline]
+fn floor_visibility_dynamic(
     light_dir: [f32; 3],
     p: [f32; 3],
     bmin: [f32; 3],
@@ -2578,26 +2997,10 @@ fn floor_visibility(
     if shadow <= 0.0 || light_dir[1] <= 0.0 {
         return 1.0;
     }
-    let ref_up = if light_dir[1].abs() < 0.95 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let tu = norm(cross(light_dir, ref_up));
-    let tv = cross(light_dir, tu);
-    let radius = 5.0_f32;
-    let mut hits = 0u32;
-    if ray_hits_box(p, light_dir, bmin, bmax) {
-        hits += 1;
-    }
-    for (su, sv) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-        let o = add(p, add(scale(tu, radius * su), scale(tv, radius * sv)));
-        if ray_hits_box(o, light_dir, bmin, bmax) {
-            hits += 1;
-        }
-    }
-    let occlusion = hits as f32 / 5.0;
-    1.0 - shadow * (1.0 - occlusion)
+    let (tu, tv) = floor_tangents(light_dir);
+    let offsets = floor_offsets(tu, tv);
+    let ray = BoxRayDir::new(light_dir);
+    floor_visibility_pre(light_dir, &offsets, &ray, p, bmin, bmax, shadow)
 }
 
 /// Linear-lit studio floor colour at a world-space point on the plane y = 0.
@@ -2655,17 +3058,25 @@ fn shade_floor(scene: &Scene, p: [f32; 3]) -> [f32; 3] {
     let mut col = [base[0] * amb, base[1] * amb, base[2] * amb];
 
     // Fixed studio rig (same constants and intensities as `shade`).
-    let rig = [
-        (norm(KEY_DIR), KEY_COL, 2.2_f32),
-        (norm(FILL_DIR), FILL_COL, 0.8),
-        (norm(RIM_DIR), RIM_COL, 1.0),
-    ];
-    for (ld, lc, li) in rig {
+    for (i, light) in rig_lights().iter().enumerate() {
+        let (ld, lc, li) = (light.dir, light.col, light.intensity);
         let nl = ld[1].max(0.0);
         if nl <= 0.0 {
             continue;
         }
-        let vis = floor_visibility(ld, p, bmin, bmax, b.shadow);
+        let bounds = &scene.shadow_bounds[i];
+        let in_shadow_region = b.shadow > 0.0
+            && p[0] >= bounds[0]
+            && p[0] <= bounds[1]
+            && p[2] >= bounds[2]
+            && p[2] <= bounds[3];
+        // Outside the shadow bounds no tap hits the enclosure, so the
+        // occlusion term is zero and visibility is exactly `1 - shadow`.
+        let vis = if in_shadow_region {
+            floor_visibility_pre(ld, &light.offsets, &light.ray, p, bmin, bmax, b.shadow)
+        } else {
+            1.0 - b.shadow
+        };
         let k = li * nl * vis;
         col[0] += base[0] * lc[0] * k;
         col[1] += base[1] * lc[1] * k;
@@ -2684,7 +3095,7 @@ fn shade_floor(scene: &Scene, p: [f32; 3]) -> [f32; 3] {
         if nl <= 0.0 {
             continue;
         }
-        let vis = floor_visibility(to_light, p, bmin, bmax, b.shadow);
+        let vis = floor_visibility_dynamic(to_light, p, bmin, bmax, b.shadow);
         let k = atten * nl * vis;
         col[0] += base[0] * light.color[0] * k;
         col[1] += base[1] * light.color[1] * k;
@@ -2818,64 +3229,250 @@ fn row_span(edge: &[[f64; 3]; 3], minx: usize, maxx: usize, fy: f64) -> Option<(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn raster_fragment(
+    scene: &Scene,
+    _prepared: &[PreparedMat],
+    rig: &[RigLight; 3],
+    cam_pos: [f32; 3],
+    linear_depth: bool,
+    tri: &Tri,
+    pmat: &PreparedMat,
+    iz: [f32; 3],
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    inv_area: f32,
+    pxi: usize,
+    row_off: usize,
+    fy: f32,
+    tie_key: u32,
+    zbuf: &mut [f32],
+    zkey: &mut [u32],
+    fb: &mut [u8],
+) {
+    let fx = pxi as f32 + 0.5;
+    let w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv_area;
+    let w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv_area;
+    let w2 = 1.0 - w0 - w1;
+    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+        return;
+    }
+    let (depth, bw) = if linear_depth {
+        let depth = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
+        if depth <= 0.0 {
+            return;
+        }
+        (depth, [w0, w1, w2])
+    } else {
+        let invd = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
+        if invd <= 0.0 {
+            return;
+        }
+        let depth = 1.0 / invd;
+        (depth, [w0 * iz[0] * depth, w1 * iz[1] * depth, w2 * iz[2] * depth])
+    };
+    let idx = row_off + pxi;
+    // Match front-to-back stable depth-sort order for coincident depths: the
+    // earlier sorted triangle (smaller sortable key, then earlier scene index)
+    // keeps the pixel.
+    if depth > zbuf[idx] {
+        return;
+    }
+    if depth == zbuf[idx] && tie_key >= zkey[idx] {
+        return;
+    }
+    zbuf[idx] = depth;
+    zkey[idx] = tie_key;
+    let pos = [
+        bw[0] * tri.p[0][0] + bw[1] * tri.p[1][0] + bw[2] * tri.p[2][0],
+        bw[0] * tri.p[0][1] + bw[1] * tri.p[1][1] + bw[2] * tri.p[2][1],
+        bw[0] * tri.p[0][2] + bw[1] * tri.p[1][2] + bw[2] * tri.p[2][2],
+    ];
+    let n = [
+        bw[0] * tri.n[0][0] + bw[1] * tri.n[1][0] + bw[2] * tri.n[2][0],
+        bw[0] * tri.n[0][1] + bw[1] * tri.n[1][1] + bw[2] * tri.n[2][1],
+        bw[0] * tri.n[0][2] + bw[1] * tri.n[1][2] + bw[2] * tri.n[2][2],
+    ];
+    let uv = if pmat.has_art {
+        [
+            bw[0] * tri.uv[0][0] + bw[1] * tri.uv[1][0] + bw[2] * tri.uv[2][0],
+            bw[0] * tri.uv[0][1] + bw[1] * tri.uv[1][1] + bw[2] * tri.uv[2][1],
+        ]
+    } else {
+        [0.0, 0.0]
+    };
+    let c = shade_prepared(scene, pmat, rig, pos, n, cam_pos, uv);
+    let i = idx * 4;
+    fb[i] = tonemap(c[0]);
+    fb[i + 1] = tonemap(c[1]);
+    fb[i + 2] = tonemap(c[2]);
+    fb[i + 3] = 255;
+}
+
+#[allow(clippy::too_many_arguments)]
 fn raster_rows(
     scene: &Scene,
     cam: &PreviewCam,
     scene_tris: &[Tri],
     proj: &[ProjTri],
-    order: &[u32],
+    tri_list: &[u32],
+    prepared: &[PreparedMat],
+    rig: &[RigLight; 3],
     w: usize,
     h: usize,
     row_start: usize,
     row_end: usize,
     cam_pos: [f32; 3],
     linear_depth: bool,
+    draw_background: bool,
+    mut bg_cache: Option<&mut [u8]>,
     fb: &mut [u8],
     zbuf: &mut [f32],
+    zkey: &mut [u32],
 ) {
     // Background: project-driven backdrop plus analytic studio floor. Drawn
     // before triangles so the pedal geometry naturally covers it.
     zbuf.fill(f32::INFINITY);
-    let wf = w.max(1) as f32;
-    let hf = h.max(1) as f32;
-    for r in 0..(row_end - row_start) {
-        let y = row_start + r;
-        let off = r * w * 4;
-        for x in 0..w {
-            let i = off + x * 4;
-            if !scene.backdrop.visible {
-                fb[i] = 0;
-                fb[i + 1] = 0;
-                fb[i + 2] = 0;
-                fb[i + 3] = 0;
-                continue;
+    if draw_background {
+        // A uniform backdrop without a visible floor is a constant pixel fill.
+        let solid = if !scene.backdrop.visible {
+            Some([0u8, 0, 0, 0])
+        } else if scene.backdrop.gradient.is_none()
+            && scene.backdrop.image.is_none()
+            && (cam.top || !scene.backdrop.floor)
+        {
+            let c = scene.backdrop.color;
+            Some([srgb_to_byte(c[0]), srgb_to_byte(c[1]), srgb_to_byte(c[2]), 255])
+        } else {
+            None
+        };
+        if let Some(px) = solid {
+            for r in 0..(row_end - row_start) {
+                let start = r * w * 4;
+                let end = start + w * 4;
+                for chunk in fb[start..end].chunks_exact_mut(4) {
+                    chunk.copy_from_slice(&px);
+                }
+                if let Some(cache) = bg_cache.as_deref_mut() {
+                    cache[start..end].copy_from_slice(&fb[start..end]);
+                }
             }
-            let mut bg = background_srgb(&scene.backdrop, x, y, w, h);
-            if let Some((floor, alpha)) =
-                floor_pixel(scene, cam, (x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf)
-            {
-                bg[0] += (floor[0] - bg[0]) * alpha;
-                bg[1] += (floor[1] - bg[1]) * alpha;
-                bg[2] += (floor[2] - bg[2]) * alpha;
+        } else {
+            let wf = w.max(1) as f32;
+            let hf = h.max(1) as f32;
+            for r in 0..(row_end - row_start) {
+                let y = row_start + r;
+                let off = r * w * 4;
+                for x in 0..w {
+                    let i = off + x * 4;
+                    if !scene.backdrop.visible {
+                        fb[i] = 0;
+                        fb[i + 1] = 0;
+                        fb[i + 2] = 0;
+                        fb[i + 3] = 0;
+                        if let Some(cache) = bg_cache.as_deref_mut() {
+                            cache[i] = 0;
+                            cache[i + 1] = 0;
+                            cache[i + 2] = 0;
+                            cache[i + 3] = 0;
+                        }
+                        continue;
+                    }
+                    let mut bg = background_srgb(&scene.backdrop, x, y, w, h);
+                    if let Some((floor, alpha)) =
+                        floor_pixel(scene, cam, (x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf)
+                    {
+                        bg[0] += (floor[0] - bg[0]) * alpha;
+                        bg[1] += (floor[1] - bg[1]) * alpha;
+                        bg[2] += (floor[2] - bg[2]) * alpha;
+                    }
+                    let px = [
+                        srgb_to_byte(bg[0]),
+                        srgb_to_byte(bg[1]),
+                        srgb_to_byte(bg[2]),
+                        255,
+                    ];
+                    fb[i] = px[0];
+                    fb[i + 1] = px[1];
+                    fb[i + 2] = px[2];
+                    fb[i + 3] = px[3];
+                    if let Some(cache) = bg_cache.as_deref_mut() {
+                        cache[i] = px[0];
+                        cache[i + 1] = px[1];
+                        cache[i + 2] = px[2];
+                        cache[i + 3] = px[3];
+                    }
+                }
             }
-            fb[i] = srgb_to_byte(bg[0]);
-            fb[i + 1] = srgb_to_byte(bg[1]);
-            fb[i + 2] = srgb_to_byte(bg[2]);
-            fb[i + 3] = 255;
         }
     }
 
-    for &pi in order {
+    for &pi in tri_list {
         let pt = &proj[pi as usize];
         if pt.maxy < row_start || pt.miny >= row_end {
             continue;
         }
         let tri = &scene_tris[pt.tri as usize];
+        let pmat = &prepared[tri.mat as usize];
         let (x0, y0) = (pt.sx[0], pt.sy[0]);
         let (x1, y1) = (pt.sx[1], pt.sy[1]);
         let (x2, y2) = (pt.sx[2], pt.sy[2]);
         let iz = pt.iz;
         let inv_area = pt.inv_area;
+        let key_f = if linear_depth {
+            iz[0].min(iz[1]).min(iz[2])
+        } else {
+            -(iz[0].max(iz[1]).max(iz[2]))
+        };
+        let key_bits = key_f.to_bits();
+        let tie_key = if key_bits & 0x8000_0000 != 0 {
+            !key_bits
+        } else {
+            key_bits ^ 0x8000_0000
+        };
+        let y_lo = pt.miny.max(row_start);
+        let y_hi = pt.maxy.min(row_end - 1);
+        let span_w = pt.maxx - pt.minx + 1;
+        let span_h = pt.maxy - pt.miny + 1;
+        // Sub-pixel CAD triangles dominate dense component meshes; testing the
+        // tiny box directly avoids the f64 edge-plane setup and row clipping.
+        if span_w * span_h <= 4 {
+            for py in y_lo..=y_hi {
+                let fy = py as f32 + 0.5;
+                let row_off = (py - row_start) * w;
+                for pxi in pt.minx..=pt.maxx {
+                    raster_fragment(
+                        scene,
+                        prepared,
+                        rig,
+                        cam_pos,
+                        linear_depth,
+                        tri,
+                        pmat,
+                        iz,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        inv_area,
+                        pxi,
+                        row_off,
+                        fy,
+                        tie_key,
+                        zbuf,
+                        zkey,
+                        fb,
+                    );
+                }
+            }
+            continue;
+        }
         let inv = inv_area as f64;
         let (fx0, fy0) = (x0 as f64, y0 as f64);
         let (fx1, fy1) = (x1 as f64, y1 as f64);
@@ -2892,8 +3489,6 @@ fn raster_rows(
         ];
         let e2 = [1.0 - e0[0] - e1[0], -e0[1] - e1[1], -e0[2] - e1[2]];
         let edge = [e0, e1, e2];
-        let y_lo = pt.miny.max(row_start);
-        let y_hi = pt.maxy.min(row_end - 1);
         for py in y_lo..=y_hi {
             let fy = py as f32 + 0.5;
             let Some((lo_x, hi_x)) = row_span(&edge, pt.minx, pt.maxx, fy as f64) else {
@@ -2901,52 +3496,30 @@ fn raster_rows(
             };
             let row_off = (py - row_start) * w;
             for pxi in lo_x..=hi_x {
-                let fx = pxi as f32 + 0.5;
-                let w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv_area;
-                let w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv_area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                    continue;
-                }
-                let (depth, bw) = if linear_depth {
-                    let depth = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
-                    if depth <= 0.0 {
-                        continue;
-                    }
-                    (depth, [w0, w1, w2])
-                } else {
-                    let invd = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
-                    if invd <= 0.0 {
-                        continue;
-                    }
-                    let depth = 1.0 / invd;
-                    (depth, [w0 * iz[0] * depth, w1 * iz[1] * depth, w2 * iz[2] * depth])
-                };
-                let idx = row_off + pxi;
-                if depth >= zbuf[idx] {
-                    continue;
-                }
-                zbuf[idx] = depth;
-                let pos = [
-                    bw[0] * tri.p[0][0] + bw[1] * tri.p[1][0] + bw[2] * tri.p[2][0],
-                    bw[0] * tri.p[0][1] + bw[1] * tri.p[1][1] + bw[2] * tri.p[2][1],
-                    bw[0] * tri.p[0][2] + bw[1] * tri.p[1][2] + bw[2] * tri.p[2][2],
-                ];
-                let n = [
-                    bw[0] * tri.n[0][0] + bw[1] * tri.n[1][0] + bw[2] * tri.n[2][0],
-                    bw[0] * tri.n[0][1] + bw[1] * tri.n[1][1] + bw[2] * tri.n[2][1],
-                    bw[0] * tri.n[0][2] + bw[1] * tri.n[1][2] + bw[2] * tri.n[2][2],
-                ];
-                let uv = [
-                    bw[0] * tri.uv[0][0] + bw[1] * tri.uv[1][0] + bw[2] * tri.uv[2][0],
-                    bw[0] * tri.uv[0][1] + bw[1] * tri.uv[1][1] + bw[2] * tri.uv[2][1],
-                ];
-                let c = shade(scene, tri.mat, pos, n, cam_pos, uv);
-                let i = idx * 4;
-                fb[i] = tonemap(c[0]);
-                fb[i + 1] = tonemap(c[1]);
-                fb[i + 2] = tonemap(c[2]);
-                fb[i + 3] = 255;
+                raster_fragment(
+                    scene,
+                    prepared,
+                    rig,
+                    cam_pos,
+                    linear_depth,
+                    tri,
+                    pmat,
+                    iz,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    inv_area,
+                    pxi,
+                    row_off,
+                    fy,
+                    tie_key,
+                    zbuf,
+                    zkey,
+                    fb,
+                );
             }
         }
     }
@@ -2978,6 +3551,113 @@ pub(crate) fn render_ex_orbit_into(
     cam
 }
 
+/// Inputs that determine the backdrop + studio-floor pixel layer. When they
+/// are unchanged between frames (e.g. editing parts), the shaded background is
+/// reused instead of recomputing the floor and cast shadow for every pixel.
+#[derive(Clone, PartialEq)]
+struct BackgroundKey {
+    w: usize,
+    h: usize,
+    cam: PreviewCam,
+    color: [f32; 3],
+    gradient: Option<PreparedGradient>,
+    image: Option<(usize, ArtFit, u16)>,
+    floor: bool,
+    shadow: f32,
+    visible: bool,
+    enc_w: f32,
+    enc_d: f32,
+    enc_h: f32,
+    lights: Vec<PreviewLight>,
+}
+
+impl BackgroundKey {
+    fn new(scene: &Scene, cam: &PreviewCam, w: usize, h: usize) -> Self {
+        let b = &scene.backdrop;
+        BackgroundKey {
+            w,
+            h,
+            cam: cam.clone(),
+            color: b.color,
+            gradient: b.gradient.clone(),
+            image: b
+                .image
+                .as_ref()
+                .map(|tex| (Arc::as_ptr(tex) as usize, b.image_fit, b.image_rotation)),
+            floor: b.floor,
+            shadow: b.shadow,
+            visible: b.visible,
+            enc_w: b.enc_w,
+            enc_d: b.enc_d,
+            enc_h: b.enc_h,
+            lights: scene.lights.clone(),
+        }
+    }
+}
+
+/// Reusable per-render working memory (scene vertices, projected triangles,
+/// depth order and per-stripe buckets). Keeps allocations out of the frame path.
+struct RenderScratch {
+    scene: Scene,
+    proj: Vec<ProjTri>,
+    order: Vec<u32>,
+    order_tmp: Vec<u32>,
+    keys: Vec<u32>,
+    buckets: Vec<Vec<u32>>,
+    bg_key: Option<BackgroundKey>,
+    bg_pixels: Vec<u8>,
+    zkey: Vec<u32>,
+}
+
+impl RenderScratch {
+    fn new() -> Self {
+        RenderScratch {
+            scene: Scene::new(Backdrop {
+                color: [0.0; 3],
+                gradient: None,
+                image: None,
+                image_fit: ArtFit::Cover,
+                image_rotation: 0,
+                floor: false,
+                shadow: 0.0,
+                visible: false,
+                enc_w: 0.0,
+                enc_d: 0.0,
+                enc_h: 0.0,
+            }),
+            proj: Vec::new(),
+            order: Vec::new(),
+            order_tmp: Vec::new(),
+            keys: Vec::new(),
+            buckets: Vec::new(),
+            bg_key: None,
+            bg_pixels: Vec::new(),
+            zkey: Vec::new(),
+        }
+    }
+}
+
+static SCRATCH_POOL: Mutex<Vec<RenderScratch>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+static CULL_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn acquire_scratch() -> RenderScratch {
+    let mut pool = SCRATCH_POOL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    pool.pop().unwrap_or_else(RenderScratch::new)
+}
+
+fn release_scratch(scratch: RenderScratch) {
+    let mut pool = SCRATCH_POOL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if pool.len() < 2 {
+        pool.push(scratch);
+    }
+}
+
 fn render_cam_into(
     project: &Project,
     w: usize,
@@ -2986,9 +3666,45 @@ fn render_cam_into(
     fb_out: &mut Vec<u8>,
     zbuf_out: &mut Vec<f32>,
 ) {
-    let scene = build_scene(project);
+    let mut scratch = acquire_scratch();
+    render_cam_scratch(project, w, h, cam, fb_out, zbuf_out, &mut scratch);
+    release_scratch(scratch);
+}
+
+fn render_cam_scratch(
+    project: &Project,
+    w: usize,
+    h: usize,
+    cam: PreviewCam,
+    fb_out: &mut Vec<u8>,
+    zbuf_out: &mut Vec<f32>,
+    scratch: &mut RenderScratch,
+) {
+    let RenderScratch {
+        scene,
+        proj,
+        order,
+        order_tmp,
+        keys,
+        buckets,
+        bg_key,
+        bg_pixels,
+        zkey,
+    } = scratch;
+    fill_scene(scene, project);
+    let scene: &Scene = scene;
     let cam_pos = cam.cam_pos();
     let linear_depth = cam.top || cam.ortho;
+    let rig = rig_lights();
+    let art_mat = scene.art.as_ref().map(|layer| layer.mat);
+    let prepared: Vec<PreparedMat> = scene
+        .mats
+        .iter()
+        .enumerate()
+        .map(|(index, m)| PreparedMat::new(m, art_mat == Some(index as u16)))
+        .collect();
+    let bg_key_now = BackgroundKey::new(scene, &cam, w, h);
+    let bg_cached = bg_key.as_ref() == Some(&bg_key_now) && bg_pixels.len() == w * h * 4;
 
     let px = |cx: f32, cy: f32, cz: f32| -> ([f32; 3], f32) {
         if cam.top {
@@ -3014,8 +3730,34 @@ fn render_cam_into(
     };
 
     // Project every triangle once; the per-band raster threads share this list.
-    let mut proj: Vec<ProjTri> = Vec::with_capacity(scene.tris.len());
+    proj.clear();
+    proj.reserve(scene.tris.len());
+    let w_max = (w - 1) as f32;
+    let h_max = (h - 1) as f32;
     for (ti, tri) in scene.tris.iter().enumerate() {
+        #[cfg(test)]
+        let cull_disabled = CULL_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let cull_disabled = false;
+        // Closed CAD meshes: reject clearly back-facing triangles before the
+        // per-vertex projection. Borderline triangles fall through to the exact
+        // screen-space area test below.
+        if tri.cull && !cull_disabled && !cam.top {
+            let e1 = sub(tri.p[1], tri.p[0]);
+            let e2 = sub(tri.p[2], tri.p[0]);
+            let n = cross(e1, e2);
+            let view = if cam.ortho {
+                cam.fwd
+            } else {
+                sub(tri.p[0], cam.origin)
+            };
+            let facing = dot(n, view);
+            let scale = (n[0].abs() + n[1].abs() + n[2].abs())
+                * (view[0].abs() + view[1].abs() + view[2].abs());
+            if facing > 1e-4 * scale + 1e-12 {
+                continue;
+            }
+        }
         let (sp0, iz0) = px(tri.p[0][0], tri.p[0][1], tri.p[0][2]);
         let (sp1, iz1) = px(tri.p[1][0], tri.p[1][1], tri.p[1][2]);
         let (sp2, iz2) = px(tri.p[2][0], tri.p[2][1], tri.p[2][2]);
@@ -3031,10 +3773,39 @@ fn render_cam_into(
         if area.abs() < 1e-6 {
             continue;
         }
-        let minx = x0.min(x1).min(x2).floor().max(0.0) as usize;
-        let maxx = x0.max(x1).max(x2).ceil().min((w - 1) as f32) as usize;
-        let miny = y0.min(y1).min(y2).floor().max(0.0) as usize;
-        let maxy = y0.max(y1).max(y2).ceil().min((h - 1) as f32) as usize;
+        if tri.cull && !cull_disabled && area > 0.0 {
+            continue;
+        }
+        let min_x_f = x0.min(x1).min(x2);
+        let minx = if min_x_f <= 0.0 { 0 } else { min_x_f as usize };
+        let max_x_f = x0.max(x1).max(x2);
+        let maxx = if max_x_f.is_nan() || max_x_f >= w_max {
+            w - 1
+        } else if max_x_f <= 0.0 {
+            0
+        } else {
+            let t = max_x_f as usize;
+            if (t as f32) < max_x_f {
+                (t + 1).min(w - 1)
+            } else {
+                t.min(w - 1)
+            }
+        };
+        let min_y_f = y0.min(y1).min(y2);
+        let miny = if min_y_f <= 0.0 { 0 } else { min_y_f as usize };
+        let max_y_f = y0.max(y1).max(y2);
+        let maxy = if max_y_f.is_nan() || max_y_f >= h_max {
+            h - 1
+        } else if max_y_f <= 0.0 {
+            0
+        } else {
+            let t = max_y_f as usize;
+            if (t as f32) < max_y_f {
+                (t + 1).min(h - 1)
+            } else {
+                t.min(h - 1)
+            }
+        };
         if minx > maxx || miny > maxy {
             continue;
         }
@@ -3054,21 +3825,60 @@ fn render_cam_into(
 
     // Draw nearest triangles first so occluded surfaces are rejected by the
     // depth test before they are interpolated and shaded.
-    let mut order: Vec<u32> = (0..proj.len() as u32).collect();
-    if proj.len() > 1 {
-        let key = |pt: &ProjTri| -> f32 {
-            if linear_depth {
+    order.clear();
+    order.extend(0..proj.len() as u32);
+    if proj.len() > 1 && proj.len() <= DEPTH_SORT_MAX_TRIS {
+        // Stable LSD radix sort on order-preserving f32 keys. Equal depths keep
+        // their insertion order, matching the stable comparison sort this
+        // replaces while removing comparison overhead for dense meshes.
+        let key = |pt: &ProjTri| -> u32 {
+            let k = if linear_depth {
                 pt.iz[0].min(pt.iz[1]).min(pt.iz[2])
             } else {
                 -(pt.iz[0].max(pt.iz[1]).max(pt.iz[2]))
+            };
+            let bits = k.to_bits();
+            if bits & 0x8000_0000 != 0 {
+                !bits
+            } else {
+                bits ^ 0x8000_0000
             }
         };
-        let keys: Vec<f32> = proj.iter().map(key).collect();
-        order.sort_by(|&a, &b| keys[a as usize].total_cmp(&keys[b as usize]));
+        keys.clear();
+        keys.extend(proj.iter().map(key));
+        order_tmp.clear();
+        order_tmp.resize(order.len(), 0);
+        for shift in [0u32, 8, 16, 24] {
+            let mut counts = [0u32; 256];
+            for &idx in order.iter() {
+                let bucket = ((keys[idx as usize] >> shift) & 0xff) as usize;
+                counts[bucket] += 1;
+            }
+            let mut sum = 0u32;
+            for count in counts.iter_mut() {
+                let n = *count;
+                *count = sum;
+                sum += n;
+            }
+            for &idx in order.iter() {
+                let bucket = ((keys[idx as usize] >> shift) & 0xff) as usize;
+                let pos = counts[bucket] as usize;
+                counts[bucket] += 1;
+                order_tmp[pos] = idx;
+            }
+            std::mem::swap(order, order_tmp);
+        }
     }
 
     fb_out.resize(w * h * 4, 0);
     zbuf_out.resize(w * h, f32::INFINITY);
+    if bg_cached {
+        fb_out.copy_from_slice(bg_pixels.as_slice());
+    } else {
+        bg_pixels.resize(w * h * 4, 0);
+    }
+    let draw_background = !bg_cached;
+    zkey.resize(w * h, 0);
     let fb: &mut [u8] = fb_out.as_mut_slice();
     let zbuf: &mut [f32] = zbuf_out.as_mut_slice();
 
@@ -3078,20 +3888,30 @@ fn render_cam_into(
         .min(12)
         .min(h);
     if threads <= 1 || proj.is_empty() {
+        let bg_slice = if draw_background {
+            Some(bg_pixels.as_mut_slice())
+        } else {
+            None
+        };
         raster_rows(
-            &scene,
+            scene,
             &cam,
             &scene.tris,
-            &proj,
-            &order,
+            proj.as_slice(),
+            order.as_slice(),
+            &prepared,
+            rig,
             w,
             h,
             0,
             h,
             cam_pos,
             linear_depth,
+            draw_background,
+            bg_slice,
             fb,
             zbuf,
+            zkey.as_mut_slice(),
         );
     } else {
         // Horizontal stripes claimed dynamically by the workers, so rows with
@@ -3099,6 +3919,25 @@ fn render_cam_into(
         let target = threads * 4;
         let rows_per_stripe = (h.div_ceil(target)).max(4);
         let stripe_count = h.div_ceil(rows_per_stripe);
+        // Bucket triangles per stripe once in the global depth order. Each
+        // stripe then visits only the triangles overlapping its rows instead of
+        // scanning the whole mesh, and the relative draw order stays identical.
+        if buckets.len() == stripe_count {
+            for bucket in buckets.iter_mut() {
+                bucket.clear();
+            }
+        } else {
+            buckets.clear();
+            buckets.resize_with(stripe_count, Vec::new);
+        }
+        for &pi in order.iter() {
+            let pt = &proj[pi as usize];
+            let s0 = (pt.miny / rows_per_stripe).min(stripe_count - 1);
+            let s1 = (pt.maxy / rows_per_stripe).min(stripe_count - 1);
+            for bucket in &mut buckets[s0..=s1] {
+                bucket.push(pi);
+            }
+        }
         let next_stripe = std::sync::atomic::AtomicUsize::new(0);
 
         // Stripe row ranges are disjoint and each stripe is claimed once, so
@@ -3108,16 +3947,23 @@ fn render_cam_into(
         unsafe impl<T> Sync for SharedPtr<T> {}
         let fb_ptr = SharedPtr(fb.as_mut_ptr());
         let z_ptr = SharedPtr(zbuf.as_mut_ptr());
+        let bg_ptr = SharedPtr(bg_pixels.as_mut_ptr());
+        let zk_ptr = SharedPtr(zkey.as_mut_ptr());
 
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 let next_ref = &next_stripe;
                 let fb_ref = &fb_ptr;
                 let z_ref = &z_ptr;
-                let scene_ref = &scene;
+                let bg_ref = &bg_ptr;
+                let zk_ref = &zk_ptr;
+                let scene_ref: &Scene = scene;
                 let cam_ref = &cam;
-                let proj_ref = &proj;
-                let order_ref = &order;
+                let proj_ref: &[ProjTri] = proj;
+                let buckets_ref: &[Vec<u32>] = buckets;
+                let prepared_ref: &[PreparedMat] = &prepared;
+                let rig_ref = rig;
+                let draw_bg = draw_background;
                 scope.spawn(move || loop {
                     let stripe = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if stripe >= stripe_count {
@@ -3127,8 +3973,8 @@ fn render_cam_into(
                     let rows = rows_per_stripe.min(h - row_start);
                     let row_end = row_start + rows;
                     // SAFETY: stripe indices are claimed atomically and each
-                    // stripe owns a disjoint row range of both buffers.
-                    let (fb_slice, z_slice) = unsafe {
+                    // stripe owns a disjoint row range of all three buffers.
+                    let (fb_slice, z_slice, zk_slice, bg_slice) = unsafe {
                         (
                             std::slice::from_raw_parts_mut(
                                 fb_ref.0.add(row_start * w * 4),
@@ -3138,6 +3984,18 @@ fn render_cam_into(
                                 z_ref.0.add(row_start * w),
                                 rows * w,
                             ),
+                            std::slice::from_raw_parts_mut(
+                                zk_ref.0.add(row_start * w),
+                                rows * w,
+                            ),
+                            if draw_bg {
+                                Some(std::slice::from_raw_parts_mut(
+                                    bg_ref.0.add(row_start * w * 4),
+                                    rows * w * 4,
+                                ))
+                            } else {
+                                None
+                            },
                         )
                     };
                     raster_rows(
@@ -3145,19 +4003,27 @@ fn render_cam_into(
                         cam_ref,
                         &scene_ref.tris,
                         proj_ref,
-                        order_ref,
+                        &buckets_ref[stripe],
+                        prepared_ref,
+                        rig_ref,
                         w,
                         h,
                         row_start,
                         row_end,
                         cam_pos,
                         linear_depth,
+                        draw_bg,
+                        bg_slice,
                         fb_slice,
                         z_slice,
+                        zk_slice,
                     );
                 });
             }
         });
+    }
+    if !bg_cached {
+        *bg_key = Some(bg_key_now);
     }
 
     let glows = led_glows(project);
@@ -3175,6 +4041,57 @@ fn render_cam_into(
 mod tests {
     use super::*;
     use crate::model::{default_project, EnclosureArt, Light, LightKind};
+
+    #[test]
+    fn diagnostic_culling_diff_size() {
+        let views: [(Option<f32>, Option<f32>, bool); 6] = [
+            (None, None, true),
+            (None, None, false),
+            (Some(35.0), Some(55.0), false),
+            (Some(-60.0), Some(20.0), true),
+            (Some(90.0), Some(10.0), true),
+            (Some(0.0), Some(-72.0), true),
+        ];
+        let mut projects: Vec<(String, crate::model::Project)> = crate::templates::templates()
+            .into_iter()
+            .map(|t| (t.id, t.project))
+            .collect();
+        projects.push(("default".into(), default_project()));
+        for (name, project) in projects {
+            for (yaw, pitch, persp) in views {
+                let req = preview_request(&project, 320, yaw, pitch, persp);
+                CULL_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+                let bytes_a = crate::preview::render_preview(&req).unwrap();
+                CULL_DISABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+                let bytes_b = crate::preview::render_preview(&req).unwrap();
+                let (_, px_a) = crate::preview::decode_preview(&bytes_a).unwrap();
+                let (_, px_b) = crate::preview::decode_preview(&bytes_b).unwrap();
+                let diff = px_a.chunks_exact(4).zip(px_b.chunks_exact(4)).filter(|(a, b)| a != b).count();
+                if diff > 0 {
+                    println!("{name} yaw={yaw:?} pitch={pitch:?} persp={persp}: diff={diff}");
+                }
+            }
+        }
+        CULL_DISABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn preview_request(
+        project: &crate::model::Project,
+        width: u32,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        ortho: bool,
+    ) -> crate::preview::RenderRequest {
+        crate::preview::RenderRequest {
+            project: project.clone(),
+            view_3d: true,
+            width,
+            height: 0,
+            yaw,
+            pitch,
+            orthographic: ortho,
+        }
+    }
 
     #[test]
     fn orthographic_projection_is_parallel_and_changes_the_frame() {
@@ -3578,5 +4495,63 @@ mod tests {
         let (px_a, _, _) = render_ex_orbit(&base, 160, 120, true, 0.0, 72.0, true);
         let (px_b, _, _) = render_ex_orbit(&changed, 160, 120, true, 0.0, 72.0, true);
         assert_ne!(px_a, px_b, "changing the gradient should alter gradient-lit floor pixels");
+    }
+
+    #[test]
+    fn tonemap_table_matches_reference_bytes() {
+        // Dense sweep plus the exact neighbourhood of every byte threshold.
+        let mut values: Vec<f32> = Vec::new();
+        for i in 0..=20_000 {
+            values.push(i as f32 / 20_000.0);
+        }
+        for threshold in tonemap_thresholds().iter().skip(1) {
+            let bits = threshold.to_bits();
+            for delta in -2i32..=2 {
+                let b = bits.wrapping_add(delta as u32);
+                values.push(f32::from_bits(b));
+            }
+        }
+        for a in values {
+            let g = a.clamp(0.0, 1.0).powf(1.0 / 2.2);
+            let expected = (g * 255.0 + 0.5) as u8;
+            assert_eq!(tonemap_from_a(a), expected, "a={a}");
+        }
+    }
+
+    #[test]
+    fn shadow_bounds_cover_every_occluded_floor_point() {
+        let p = default_project();
+        let scene = build_scene(&p);
+        let b = &scene.backdrop;
+        let hw = b.enc_w * 0.5;
+        let hd = b.enc_d * 0.5;
+        let bmin = [-hw, 0.0, -hd];
+        let bmax = [hw, b.enc_h, hd];
+        let ext = (b.enc_w.max(b.enc_d) * 1.5).ceil() as i32;
+        for yi in -ext..=ext {
+            for xi in -ext..=ext {
+                let point = [xi as f32, 0.0, yi as f32];
+                for (i, light) in rig_lights().iter().enumerate() {
+                    let vis = floor_visibility_pre(
+                        light.dir,
+                        &light.offsets,
+                        &light.ray,
+                        point,
+                        bmin,
+                        bmax,
+                        b.shadow,
+                    );
+                    let bounds = &scene.shadow_bounds[i];
+                    let inside = point[0] >= bounds[0]
+                        && point[0] <= bounds[1]
+                        && point[2] >= bounds[2]
+                        && point[2] <= bounds[3];
+                    let open = 1.0 - b.shadow;
+                    if vis != open {
+                        assert!(inside, "point {point:?} light {i} vis={vis} outside bounds {bounds:?}");
+                    }
+                }
+            }
+        }
     }
 }

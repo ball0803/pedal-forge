@@ -10,6 +10,8 @@ use std::path::Path;
 
 use base64::Engine;
 
+use crate::managed_files::percent_decode;
+
 pub struct LoadedAsset {
     pub data_url: String,
     pub aspect: f32,
@@ -156,26 +158,6 @@ pub fn is_svg_data_url(data_url: &str) -> bool {
     data_url.starts_with("data:image/svg+xml")
 }
 
-fn percent_decode(input: &str) -> Vec<u8> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16);
-            let lo = (bytes[i + 2] as char).to_digit(16);
-            if let (Some(hi), Some(lo)) = (hi, lo) {
-                out.push(((hi << 4) | lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    out
-}
-
 /// Decodes a text data URL (base64 or percent-encoded) into its text content.
 pub fn decode_data_url_text(data_url: &str) -> Result<String, String> {
     let (header, body) = data_url
@@ -186,7 +168,7 @@ pub fn decode_data_url_text(data_url: &str) -> Result<String, String> {
             .decode(body.trim())
             .map_err(|e| format!("Invalid asset base64: {e}"))?
     } else {
-        percent_decode(body)
+        percent_decode(body, false)
     };
     String::from_utf8(bytes).map_err(|e| format!("Invalid asset text: {e}"))
 }

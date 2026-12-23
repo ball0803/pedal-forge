@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
-  type Part,
   type PreviewFrame,
   type Project,
 } from "@/lib/types";
@@ -17,179 +16,59 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { CanvasStage } from "@/components/CanvasStage";
-import { createInitialData, useAppStore } from "@/state/store";
-
-const mocked = vi.mocked(ipc);
-
-function makeKnob(id: number, overrides: Partial<Part> = {}): Part {
-  return {
-    id,
-    kind: "Knob",
-    name: `Knob ${id}`,
-    x: 0,
-    z: 0,
-    size: 18,
-    style: 0,
-    finish: "Brass",
-    color: [0.1, 0.1, 0.1],
-    aux_color: [0.9, 0.9, 0.9],
-    on: false,
-    side: 0,
-    value: 0.5,
-    component: "",
-    embed: 0,
-    scale: 1,
-    pointer_scale: 1,
-    cap_top_color: true,
-    color_metallic: 0,
-    color_roughness: 0.36,
-    aux_metallic: 0,
-    aux_roughness: 0.4,
-    rotation: 0,
-    asset_data: "",
-    asset_aspect: 1,
-    indicator_style: 0,
-    dial_scale_style: 0,
-    dial_scale_steps: 10,
-    dial_scale_labels: true,
-    dial_scale_size: 1,
-    dial_scale_color: null,
-    fader_scale_style: 0,
-    fader_scale_steps: 10,
-    fader_scale_labels: true,
-    fader_scale_size: 1,
-    fader_scale_color: null,
-    visible: true,
-    locked: false,
-    color_tag: 0,
-    ...overrides,
-  };
-}
+import { useAppStore } from "@/state/store";
+import {
+  ImageDataStub,
+  makeKnob,
+  makePreviewFrame,
+  makeProject as makeProjectFixture,
+  mocked,
+  rect,
+} from "@/test/factories";
+import {
+  frameOf,
+  groupRotateHandle,
+  groupSelectionOf,
+  installStageIpcMock,
+  labelSpanOf,
+  lastApplyAction,
+  makeGroupLayer,
+  resetStageStore,
+  stageTranslatePoint,
+  translateOf,
+} from "@/test/stageMocks";
 
 function makeProject(): Project {
-  return {
-    schema_version: 1,
+  return makeProjectFixture({
     next_id: 3,
-    name: "Screamer",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-    },
-    background: { ...DEFAULT_BACKGROUND },
     parts: [
       makeKnob(1),
       makeKnob(2, { kind: "Footswitch", name: "Footswitch", size: 0, x: 0, z: 30 }),
     ],
-    labels: [],
-    lights: [],
-    layers: [],
-  };
-}
-
-const rect = {
-  x: 0,
-  y: 0,
-  width: 800,
-  height: 600,
-  top: 0,
-  left: 0,
-  right: 800,
-  bottom: 600,
-  toJSON: () => ({}),
-} as DOMRect;
-
-function frameOf(view: ReturnType<typeof render>): HTMLElement {
-  return view.container.querySelector(".stage-frame") as HTMLElement;
+  });
 }
 
 function makeFrame(): PreviewFrame {
-  return {
-    meta: {
-      width: 2,
-      height: 2,
-      render_ms: 1,
-      top_ppm: 8,
-      labels: [],
-      camera: {
-        // Straight-down orthographic camera at 1 logical pixel per millimetre.
-        origin: [0, 100, 0],
-        right: [1, 0, 0],
-        up: [0, 0, -1],
-        fwd: [0, -1, 0],
-        tan_w: 0.5,
-        tan_h: 0.5,
-        orthographic: true,
-        ortho_half_w: 512,
-        ortho_half_h: 375,
-      },
+  return makePreviewFrame({
+    camera: {
+      // Straight-down orthographic camera at 1 logical pixel per millimetre.
+      origin: [0, 100, 0],
+      right: [1, 0, 0],
+      up: [0, 0, -1],
+      fwd: [0, -1, 0],
+      tan_w: 0.5,
+      tan_h: 0.5,
+      orthographic: true,
+      ortho_half_w: 512,
+      ortho_half_h: 375,
     },
-    pixels: new Uint8ClampedArray(16),
-  };
-}
-
-class ImageDataStub {
-  data: Uint8ClampedArray;
-  width: number;
-  height: number;
-
-  constructor(data: Uint8ClampedArray, width: number, height: number) {
-    this.data = data;
-    this.width = width;
-    this.height = height;
-  }
+  });
 }
 
 beforeEach(() => {
-  cleanup();
-  useAppStore.setState(createInitialData());
-  useAppStore.setState({ project: makeProject(), viewMode: "3d" });
-  mocked.renderPreview.mockReset().mockReturnValue(new Promise(() => undefined));
-  mocked.applyAction
-    .mockReset()
-    .mockImplementation(async (project, action) => {
-      if (action.type === "movePart") {
-        return {
-          ...project,
-          parts: project.parts.map((part) =>
-            part.id === action.id ? { ...part, x: action.x, z: action.z } : part,
-          ),
-        };
-      }
-      if (action.type === "updatePart") {
-        return {
-          ...project,
-          parts: project.parts.map((part) =>
-            part.id === action.id ? { ...part, ...action.patch } : part,
-          ),
-        };
-      }
-      if (action.type === "updateParts") {
-        return {
-          ...project,
-          parts: project.parts.map((part) => {
-            const update = action.updates.find((entry) => entry.id === part.id);
-            return update ? { ...part, ...update.patch } : part;
-          }),
-        };
-      }
-      if (action.type === "updateLabel") {
-        return {
-          ...project,
-          labels: project.labels.map((label) =>
-            label.id === action.id ? { ...label, ...action.patch } : label,
-          ),
-        };
-      }
-      return project;
-    });
+  resetStageStore(makeProject(), "3d");
+  installStageIpcMock({ pendingPreview: true, resetArtworkSrc: false });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
   vi.stubGlobal("ImageData", ImageDataStub);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
@@ -379,7 +258,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
 
     fireEvent.pointerDown(toggle, { pointerId: 1, button: 0 });
     await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-    let action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    let action = lastApplyAction();
     expect(action).toMatchObject({ type: "updateParts" });
     if (action?.type === "updateParts") {
       expect(action.updates).toEqual([
@@ -395,7 +274,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     const plus = value.querySelector('[data-state-step="up"]') as SVGGElement;
     fireEvent.pointerDown(plus, { pointerId: 2, button: 0 });
     await waitFor(() => expect(mocked.applyAction).toHaveBeenCalledTimes(2));
-    action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    action = lastApplyAction();
     expect(action).toMatchObject({ type: "updateParts" });
     if (action?.type === "updateParts") {
       expect(action.updates.map((update) => update.id)).toEqual([3, 4]);
@@ -465,9 +344,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     const view = render(<CanvasStage />);
     await waitFor(() => expect(view.container.querySelector(".stage-asset")).not.toBeNull());
 
-    const labelSpan = view.container.querySelector(
-      '[data-label-id="1"]',
-    ) as HTMLElement;
+    const labelSpan = labelSpanOf(view, 1);
     expect(labelSpan).not.toBeNull();
     fireEvent.pointerDown(labelSpan, {
       pointerId: 1,
@@ -522,11 +399,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     });
     expect(useAppStore.getState().selection).toEqual({ kind: "parts", ids: [1, 2] });
     await waitFor(() =>
-      expect(
-        view.container
-          .querySelector('[data-group-selection="true"]')
-          ?.getAttribute("data-group-parts"),
-      ).toBe("1,2"),
+      expect(groupSelectionOf(view)?.getAttribute("data-group-parts")).toBe("1,2"),
     );
 
     fireEvent.pointerDown(frame, {
@@ -573,7 +446,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     const view = render(<CanvasStage />);
     await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
 
-    const group = view.container.querySelector('[data-group-selection="true"]');
+    const group = groupSelectionOf(view);
     expect(group).not.toBeNull();
     expect(group?.getAttribute("data-group-parts")).toBe("1,1");
     expect(group?.getAttribute("data-group-kinds")).toBe("part,label");
@@ -682,24 +555,8 @@ describe("CanvasStage 3D preview pointer controls", () => {
     const view = render(<CanvasStage />);
     await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
     const frame = frameOf(view);
-    const handleAt = (
-      index: number,
-    ): { element: SVGGElement; x: number; y: number } => {
-      const handle = view.container.querySelector(
-        `[data-resize-group="true"][data-resize-handle="${index}"]`,
-      ) as SVGGElement;
-      const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
-        handle.getAttribute("transform") ?? "",
-      );
-      expect(match).not.toBeNull();
-      return {
-        element: handle,
-        x: (Number(match?.[1]) / LOGICAL_WIDTH) * rect.width,
-        y: (Number(match?.[2]) / LOGICAL_HEIGHT) * rect.height,
-      };
-    };
-    const corner = handleAt(2);
-    const opposite = handleAt(0);
+    const corner = stageTranslatePoint(view, 2);
+    const opposite = stageTranslatePoint(view, 0);
     const center = { x: (corner.x + opposite.x) * 0.5, y: (corner.y + opposite.y) * 0.5 };
     const target = {
       x: center.x + (corner.x - center.x) * 1.5,
@@ -740,28 +597,16 @@ describe("CanvasStage 3D preview pointer controls", () => {
     mocked.renderPreview.mockResolvedValue(makeFrame());
     const project = makeProject();
     project.layers = [
-      {
-        kind: "group",
-        group: {
-          group_type: "organize",
-          id: 10,
-          name: "Hardware",
-          collapsed: false,
-          visible: true,
-          locked: false,
-          color_tag: 0,
-          children: [
-            { kind: "part", id: 1 },
-            { kind: "part", id: 2 },
-          ],
-        },
-      },
+      makeGroupLayer(10, "Hardware", [
+        { kind: "part", id: 1 },
+        { kind: "part", id: 2 },
+      ]),
     ];
     useAppStore.setState({ project, selection: { kind: "group", id: 10 } });
     const view = render(<CanvasStage />);
     await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
 
-    const group = view.container.querySelector('[data-group-selection="true"]');
+    const group = groupSelectionOf(view);
     expect(group).not.toBeNull();
     expect(group?.getAttribute("data-group-parts")).toBe("1,2");
     expect(group?.getAttribute("data-group-kinds")).toBe("part,part");
@@ -773,22 +618,15 @@ describe("CanvasStage 3D preview pointer controls", () => {
     mocked.renderPreview.mockResolvedValue(makeFrame());
     const project = makeProject();
     project.layers = [
-      {
-        kind: "group",
-        group: {
-          group_type: "part",
-          id: 10,
-          name: "Drive unit",
-          collapsed: false,
-          visible: true,
-          locked: false,
-          color_tag: 0,
-          children: [
-            { kind: "part", id: 1 },
-            { kind: "part", id: 2 },
-          ],
-        },
-      },
+      makeGroupLayer(
+        10,
+        "Drive unit",
+        [
+          { kind: "part", id: 1 },
+          { kind: "part", id: 2 },
+        ],
+        "part",
+      ),
     ];
     useAppStore.setState({ project, selection: { kind: "enclosure" } });
     const view = render(<CanvasStage />);
@@ -797,7 +635,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
 
     fireEvent.pointerDown(frame, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
     expect(useAppStore.getState().selection).toEqual({ kind: "group", id: 10 });
-    const group = view.container.querySelector('[data-group-selection="true"]');
+    const group = groupSelectionOf(view);
     expect(group).not.toBeNull();
     expect(group?.getAttribute("data-group-parts")).toBe("1,2");
 
@@ -807,7 +645,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     fireEvent.pointerUp(frame, { pointerId: 1, clientX: moveX, clientY: moveY });
 
     await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-    const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    const action = lastApplyAction();
     expect(action).toMatchObject({ type: "updateParts" });
     if (action?.type === "updateParts") {
       const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
@@ -822,22 +660,10 @@ describe("CanvasStage 3D preview pointer controls", () => {
     mocked.renderPreview.mockResolvedValue(makeFrame());
     const project = makeProject();
     project.layers = [
-      {
-        kind: "group",
-        group: {
-          group_type: "organize",
-          id: 10,
-          name: "Hardware",
-          collapsed: false,
-          visible: true,
-          locked: false,
-          color_tag: 0,
-          children: [
-            { kind: "part", id: 1 },
-            { kind: "part", id: 2 },
-          ],
-        },
-      },
+      makeGroupLayer(10, "Hardware", [
+        { kind: "part", id: 1 },
+        { kind: "part", id: 2 },
+      ]),
     ];
     useAppStore.setState({ project, selection: { kind: "enclosure" } });
     const view = render(<CanvasStage />);
@@ -848,7 +674,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     fireEvent.pointerUp(frame, { pointerId: 1, clientX: 400, clientY: 300 });
 
     expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
-    expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
+    expect(groupSelectionOf(view)).toBeNull();
   });
 
   it("alt-clicks select the exact nested part inside part groups in the 3D preview", async () => {
@@ -884,53 +710,27 @@ describe("CanvasStage 3D preview pointer controls", () => {
       },
     ];
     project.layers = [
-      {
-        kind: "group",
-        group: {
-          group_type: "part",
-          id: 10,
-          name: "Outer unit",
-          collapsed: false,
-          visible: true,
-          locked: false,
-          color_tag: 0,
-          children: [
-            {
-              kind: "group",
-              group: {
-                group_type: "organize",
-                id: 11,
-                name: "Nested",
-                collapsed: false,
-                visible: true,
-                locked: false,
-                color_tag: 0,
-                children: [
-                  {
-                    kind: "group",
-                    group: {
-                      group_type: "part",
-                      id: 12,
-                      name: "Inner unit",
-                      collapsed: false,
-                      visible: true,
-                      locked: false,
-                      color_tag: 0,
-                      children: [{ kind: "part", id: 1 }],
-                    },
-                  },
-                  { kind: "label", id: 1 },
-                ],
-              },
-            },
-          ],
-        },
-      },
+      makeGroupLayer(
+        10,
+        "Outer unit",
+        [
+          makeGroupLayer(11, "Nested", [
+            makeGroupLayer(
+              12,
+              "Inner unit",
+              [{ kind: "part", id: 1 }],
+              "part",
+            ),
+            { kind: "label", id: 1 },
+          ]),
+        ],
+        "part",
+      ),
     ];
     useAppStore.setState({ project, selection: { kind: "enclosure" } });
     const view = render(<CanvasStage />);
     await waitFor(() =>
-      expect(view.container.querySelector('[data-label-id="1"]')).not.toBeNull(),
+      expect(labelSpanOf(view, 1)).not.toBeNull(),
     );
     const frame = frameOf(view);
 
@@ -953,9 +753,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     });
     expect(useAppStore.getState().selection).toEqual({ kind: "part", id: 1 });
 
-    const labelSpan = view.container.querySelector(
-      '[data-label-id="1"]',
-    ) as HTMLElement;
+    const labelSpan = labelSpanOf(view, 1);
     fireEvent.pointerDown(labelSpan, {
       pointerId: 3,
       button: 0,
@@ -970,7 +768,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
       clientY: 300,
     });
     expect(useAppStore.getState().selection).toEqual({ kind: "label", id: 1 });
-    expect(view.container.querySelector('[data-group-selection="true"]')).toBeNull();
+    expect(groupSelectionOf(view)).toBeNull();
   });
 
   it("moves every selected part together from the 3D preview", async () => {
@@ -993,7 +791,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     fireEvent.pointerUp(frame, { pointerId: 1, clientX: moveX, clientY: moveY });
 
     await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-    const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    const action = lastApplyAction();
     expect(action).toMatchObject({ type: "updateParts" });
     if (action?.type === "updateParts") {
       const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));
@@ -1010,16 +808,9 @@ describe("CanvasStage 3D preview pointer controls", () => {
     const view = render(<CanvasStage />);
     await waitFor(() => expect(view.container.querySelector(".stage-empty")).toBeNull());
     const frame = frameOf(view);
-    const handle = view.container.querySelector(
-      '[data-rotate-group="true"]',
-    ) as SVGGElement;
+    const handle = groupRotateHandle(view);
     expect(handle).not.toBeNull();
-    const match = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(
-      handle.getAttribute("transform") ?? "",
-    );
-    expect(match).not.toBeNull();
-    const logicalX = Number(match?.[1]);
-    const logicalY = Number(match?.[2]);
+    const { x: logicalX, y: logicalY } = translateOf(handle);
     // Group centre at world (0, 17.5), logical (512, 392.5): quarter turn.
     const centerX = 512;
     const centerY = 392.5;
@@ -1045,7 +836,7 @@ describe("CanvasStage 3D preview pointer controls", () => {
     });
 
     await waitFor(() => expect(mocked.applyAction).toHaveBeenCalled());
-    const action = mocked.applyAction.mock.calls.at(-1)?.[1];
+    const action = lastApplyAction();
     expect(action).toMatchObject({ type: "updateParts" });
     if (action?.type === "updateParts") {
       const updates = new Map(action.updates.map((entry) => [entry.id, entry.patch]));

@@ -76,6 +76,7 @@ import {
   BLENDER_READY,
   DESKTOP_ONLY_EXPORT,
   OPEN_EXPORT_FOLDER,
+  OPEN_PREVIEW,
 } from "@/lib/labels";
 import {
   DEFAULT_RENDER_HEIGHT,
@@ -419,8 +420,7 @@ export function ExportDialog() {
       start();
       return;
     }
-    // Make sure the export options written just before Start export have
-    // reached disk; the bake reads them from settings on the Rust side.
+    // Wait for the save chain so the bake reads the latest export options from settings.
     void saveChainRef
       .current.catch(() => undefined)
       .finally(start);
@@ -581,7 +581,7 @@ export function ExportDialog() {
           {EXPORT_CLOSE}
         </Button>
         <Button
-          variant="primary"
+          variant="ghost"
           icon={<IconFolder size={15} />}
           disabled={!done.out_dir}
           title={done.out_dir ? `Open ${done.out_dir}` : undefined}
@@ -592,6 +592,19 @@ export function ExportDialog() {
           }}
         >
           {OPEN_EXPORT_FOLDER}
+        </Button>
+        <Button
+          variant="primary"
+          icon={<IconEye size={15} />}
+          disabled={!done.out_dir}
+          title={done.out_dir ? `Open ${joinPath(done.out_dir, "preview.html")}` : undefined}
+          onClick={() => {
+            if (done.out_dir) {
+              void useAppStore.getState().openFile(joinPath(done.out_dir, "preview.html"));
+            }
+          }}
+        >
+          {OPEN_PREVIEW}
         </Button>
       </>
     );

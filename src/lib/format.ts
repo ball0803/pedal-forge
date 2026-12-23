@@ -3,8 +3,14 @@ import { jackPlacement } from "./jackPlacement";
 import type { Enclosure, Part, Project, Rgb } from "./types";
 import { LOGICAL_HEIGHT, LOGICAL_WIDTH } from "./types";
 
-/** Clamps a number into the inclusive range. */
+/**
+ * Clamps a number into the inclusive range. Non-finite values fall back to
+ * `min` so NaN or infinities cannot leak into model data.
+ */
 export function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
   return Math.min(max, Math.max(min, value));
 }
 /** Orbit angles of the 3D preview, in degrees. */

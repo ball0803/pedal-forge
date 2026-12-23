@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { DEFAULT_BACKGROUND } from "@/lib/background";
 import type { EnclosureArt, Project } from "@/lib/types";
 
 vi.mock("@/lib/ipc", () => ({
@@ -12,11 +11,9 @@ vi.mock("@/lib/ipc", () => ({
   },
 }));
 
-import { ipc } from "@/lib/ipc";
 import { createInitialData, useAppStore } from "@/state/store";
+import { makeProject as makeProjectFixture, mocked } from "@/test/factories";
 import { WrapPanel } from "./WrapPanel";
-
-const mocked = vi.mocked(ipc);
 
 function makeArt(overrides: Partial<EnclosureArt> = {}): EnclosureArt {
   return {
@@ -35,27 +32,7 @@ function makeArt(overrides: Partial<EnclosureArt> = {}): EnclosureArt {
 }
 
 function makeProject(art: EnclosureArt | null = null): Project {
-  return {
-    schema_version: 1,
-    next_id: 1,
-    name: "Wrap test",
-    enclosure: {
-      preset: "1590B",
-      w: 60.5,
-      d: 112,
-      h: 31,
-      corner: 5,
-      material: "Powder",
-      color: [0.05, 0.06, 0.08],
-      screws: true,
-      art,
-    },
-    background: { ...DEFAULT_BACKGROUND },
-    parts: [],
-    labels: [],
-    lights: [],
-    layers: [],
-  };
+  return makeProjectFixture({ name: "Wrap test", enclosure: { art } });
 }
 
 describe("WrapPanel box-net editor", () => {

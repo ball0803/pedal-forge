@@ -513,12 +513,22 @@ pub fn resource_dir() -> PathBuf {
             return pb;
         }
     }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // Running from a source checkout (debug / `tauri dev`): the live project
+    // resources are the source of truth. This avoids picking up a stale copy
+    // of the Blender script that an earlier build left next to the binary.
+    if cfg!(debug_assertions) {
+        if let Some(root) = manifest.parent() {
+            if has_bake_script(root) {
+                return root.to_path_buf();
+            }
+        }
+    }
     if let Some(pb) = RESOURCE_DIR.get() {
         if has_bake_script(pb) {
             return pb.clone();
         }
     }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if manifest.join("blender").exists() {
         return manifest;
     }
@@ -935,7 +945,7 @@ pub fn bake_cycles_with(
         })
         .collect();
     let asset_scale = options.asset_scale();
-    let layout = serde_json::json!({
+    let mut layout = serde_json::json!({
         "version": 3,
         "name": project.name,
         "renderer": "Cycles (Blender 4.5, GPU path tracing)",
@@ -956,14 +966,19 @@ pub fn bake_cycles_with(
             "hero": "pedal-hero.png",
             "background": if include_background { Some("background.png") } else { None },
             "labels": if has_labels { Some("labels.png") } else { None },
+            "preview": "preview.html",
         },
         "parts": json_parts,
         "labels": labels_json,
         "lights": lights_json(project),
     });
+    crate::preview_html::attach_hit_boxes(&mut layout, &out_dir);
     fs::write(out_dir.join("pedal.json"), serde_json::to_string_pretty(&layout).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     files.push("pedal.json".into());
+    (hooks.progress)("Writing interactive plugin preview (preview.html)…".into());
+    crate::preview_html::write_preview_html(&layout, &out_dir)?;
+    files.push("preview.html".into());
     let _ = fs::remove_file(&spec_path);
 
     let zip_path = out_dir.join(format!("{}-assets.zip", slug(&project.name)));
