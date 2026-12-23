@@ -52,6 +52,8 @@ pub const RENDER_SIZE_MIN: u32 = 256;
 pub const RENDER_SIZE_MAX: u32 = 4096;
 pub const RENDER_DEFAULT_WIDTH: u32 = 1200;
 pub const RENDER_DEFAULT_HEIGHT: u32 = 900;
+/// Most recently opened or saved project files kept in the File menu.
+pub const RECENT_PROJECTS_LIMIT: usize = 8;
 
 /// Wraps a yaw angle into (-180, 180], matching the 3D preview orbit.
 fn wrap_yaw(yaw: f32) -> f32 {
@@ -95,6 +97,8 @@ pub struct Settings {
     /// Render the studio background and floor into the exported images.
     #[serde(default = "default_true")]
     pub render_background: bool,
+    /// Recently opened or saved project files, newest first.
+    pub recent_projects: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -114,6 +118,7 @@ impl Default for Settings {
             render_height: RENDER_DEFAULT_HEIGHT,
             render_quality: RenderQuality::Standard,
             render_background: true,
+            recent_projects: Vec::new(),
         }
     }
 }
@@ -253,6 +258,15 @@ pub fn normalize(mut settings: Settings) -> Settings {
     settings.render_pitch = render.hero_pitch;
     settings.render_width = render.hero_width;
     settings.render_height = render.hero_height;
+    let mut recent = Vec::new();
+    for path in settings.recent_projects {
+        let path = path.trim().to_string();
+        if !path.is_empty() && !recent.contains(&path) {
+            recent.push(path);
+        }
+    }
+    recent.truncate(RECENT_PROJECTS_LIMIT);
+    settings.recent_projects = recent;
     settings
 }
 
@@ -269,6 +283,29 @@ mod tests {
         assert_eq!(export_root(&blank), home.join("PedalForge").join("exports"));
         let custom = Settings { blender_path: None, export_dir: Some("/tmp/pf-exports".into()), ..Default::default() };
         assert_eq!(export_root(&custom), PathBuf::from("/tmp/pf-exports"));
+    }
+
+    #[test]
+    fn normalize_cleans_and_caps_recent_projects() {
+        let mut paths = vec![" /tmp/a.json ".into(), "".into(), "/tmp/a.json".into()];
+        for index in 0..12 {
+            paths.push(format!("/tmp/{index}.json"));
+        }
+        let settings = normalize(Settings {
+            recent_projects: paths,
+            ..Default::default()
+        });
+        assert_eq!(settings.recent_projects[0], "/tmp/a.json");
+        assert_eq!(settings.recent_projects.len(), RECENT_PROJECTS_LIMIT);
+        assert!(!settings.recent_projects.contains(&String::new()));
+        assert_eq!(
+            settings
+                .recent_projects
+                .iter()
+                .filter(|path| path.as_str() == "/tmp/a.json")
+                .count(),
+            1
+        );
     }
 
     #[test]

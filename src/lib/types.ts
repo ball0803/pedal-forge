@@ -379,6 +379,8 @@ export interface Settings {
   render_quality: RenderQuality;
   /** Render the studio background and floor into the exported images. */
   render_background?: boolean;
+  /** Recently opened or saved project files, newest first. */
+  recent_projects?: string[];
 }
 
 export interface BlenderInfo {

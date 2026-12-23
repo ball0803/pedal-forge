@@ -65,6 +65,8 @@ export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 2.5;
 export const COALESCE_WINDOW_MS = 1200;
 export const MAX_BAKE_LOG = 200;
+/** How many recently opened or saved project files the File menu keeps. */
+export const RECENT_PROJECTS_LIMIT = 8;
 
 function clone<T>(value: T): T {
   return structuredClone(value);
@@ -98,6 +100,7 @@ export function createInitialData() {
       render_height: 900,
       render_quality: "standard",
       render_background: true,
+      recent_projects: [] as string[],
     } as Settings,
     blender: { found: false, path: null, error: null } as BlenderInfo,
     exportRoot: "",
@@ -122,6 +125,7 @@ export function createInitialData() {
     lastCoalesceKey: null as string | null,
     lastCoalesceAt: 0,
     savedSnapshot: null as string | null,
+    savedProject: null as Project | null,
     savedPath: null as string | null,
     canUndo: false,
     canRedo: false,
@@ -136,11 +140,73 @@ export function createInitialData() {
 
 type Derived = Pick<AppState, "canUndo" | "canRedo" | "isDirty">;
 
-function derive(state: Pick<AppState, "past" | "future" | "project" | "savedSnapshot">): Derived {
+/** Content equality matching the old `JSON.stringify` snapshot comparison. */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null || typeof a !== typeof b) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (typeof a === "object") {
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    const keys = Object.keys(left);
+    let count = 0;
+    for (const key of keys) {
+      const value = left[key];
+      if (value === undefined) {
+        continue;
+      }
+      count += 1;
+      if (!deepEqual(value, right[key])) {
+        return false;
+      }
+    }
+    let otherCount = 0;
+    for (const key of Object.keys(right)) {
+      if (right[key] !== undefined) {
+        otherCount += 1;
+      }
+    }
+    return count === otherCount;
+  }
+  if (typeof a === "number" && !Number.isFinite(a) && !Number.isFinite(b)) {
+    // JSON stringifies NaN/Infinity as null, so they compare equal.
+    return true;
+  }
+  return false;
+}
+
+function derive(
+  state: Pick<AppState, "past" | "future" | "project" | "savedSnapshot" | "savedProject">,
+): Derived {
+  let isDirty = false;
+  if (state.project !== null) {
+    if (state.savedProject !== null) {
+      isDirty = !deepEqual(state.project, state.savedProject);
+    } else if (state.savedSnapshot !== null) {
+      // Fallback for callers that only set the serialized snapshot.
+      isDirty = JSON.stringify(state.project) !== state.savedSnapshot;
+    } else {
+      isDirty = true;
+    }
+  }
   return {
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
-    isDirty: state.project !== null && JSON.stringify(state.project) !== state.savedSnapshot,
+    isDirty,
   };
 }
 
@@ -361,6 +427,8 @@ export interface AppState {
   lastCoalesceKey: string | null;
   lastCoalesceAt: number;
   savedSnapshot: string | null;
+  /** Parsed saved project used for fast dirty checks while editing. */
+  savedProject: Project | null;
   savedPath: string | null;
 
   /* Derived */
@@ -411,7 +479,9 @@ export interface AppState {
   newProject(template?: PedalTemplate): void;
   saveProject(): Promise<void>;
   saveProjectAs(): Promise<void>;
-  openProject(): Promise<void>;
+  /** Opens the file picker, or the project at `path` when given. */
+  openProject(path?: string): Promise<void>;
+  clearRecentProjects(): Promise<void>;
   updateSettings(
     settings: Settings,
     options?: { closeDialog?: boolean; silent?: boolean },
@@ -430,6 +500,24 @@ export const useAppStore = create<AppState>()((set, get) => {
     });
   };
 
+  const recentSettings = (path: string): Settings => {
+    const settings = get().settings;
+    const recent = [
+      path,
+      ...(settings.recent_projects ?? []).filter((candidate) => candidate !== path),
+    ].slice(0, RECENT_PROJECTS_LIMIT);
+    return { ...settings, recent_projects: recent };
+  };
+
+  const persistSettingsQuietly = async (next: Settings): Promise<void> => {
+    update({ settings: next });
+    try {
+      await ipc.saveSettings(next);
+    } catch {
+      // Keeping the recent list is a convenience; never override the file status.
+    }
+  };
+
   const persistProject = async (forceDialog: boolean): Promise<void> => {
     const { project, savedPath } = get();
     if (!project) {
@@ -444,8 +532,10 @@ export const useAppStore = create<AppState>()((set, get) => {
       update({
         savedPath: path,
         savedSnapshot: snapshot,
+        savedProject: project,
         status: { kind: "success", message: `Saved to ${path}` },
       });
+      await persistSettingsQuietly(recentSettings(path));
     } catch (error) {
       set({ status: { kind: "error", message: toErrorMessage(error) } });
     }
@@ -481,6 +571,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           lastCoalesceKey: null,
           lastCoalesceAt: 0,
           savedSnapshot: JSON.stringify(res.project),
+          savedProject: res.project,
           savedPath: null,
           quickAdd: null,
           pendingPlacement: null,
@@ -606,8 +697,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         if (!base) {
           return;
         }
-        const changed =
-          state.project !== null && JSON.stringify(state.project) !== JSON.stringify(base);
+        const changed = state.project !== null && !deepEqual(state.project, base);
         if (changed) {
           update({
             past: [...state.past, base],
@@ -743,6 +833,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         selection: { kind: "enclosure" },
         zoom: 1,
         savedSnapshot: null,
+        savedProject: null,
         savedPath: null,
         gestureBase: null,
         lastCoalesceKey: null,
@@ -767,9 +858,9 @@ export const useAppStore = create<AppState>()((set, get) => {
       return persistProject(true);
     },
 
-    async openProject() {
+    async openProject(path) {
       try {
-        const result = await ipc.openProject();
+        const result = await ipc.openProject(path);
         if (!result) {
           return;
         }
@@ -784,13 +875,19 @@ export const useAppStore = create<AppState>()((set, get) => {
           lastCoalesceAt: 0,
           savedPath: result.path,
           savedSnapshot: JSON.stringify(result.project),
+          savedProject: result.project,
           status: { kind: "success", message: `Opened ${result.path}` },
           quickAdd: null,
           pendingPlacement: null,
         });
+        await persistSettingsQuietly(recentSettings(result.path));
       } catch (error) {
         set({ status: { kind: "error", message: toErrorMessage(error) } });
       }
+    },
+
+    async clearRecentProjects() {
+      await persistSettingsQuietly({ ...get().settings, recent_projects: [] });
     },
 
     async updateSettings(settings, options) {

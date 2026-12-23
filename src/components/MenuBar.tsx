@@ -11,12 +11,14 @@ import {
 } from "@/lib/commands";
 import { APP_VERSION, APP_VERSION_SHORT, APP_WORDMARK, UNSAVED_LABEL } from "@/lib/labels";
 import type { Projection, ViewMode } from "@/lib/types";
-import { IconCheck, LogoMark } from "./icons";
+import { IconCheck, IconFile, LogoMark } from "./icons";
 import { CommandIcon } from "./CommandIcon";
 
 type MenuId = "file" | "edit" | "view" | "help";
 
 const MENU_ORDER: readonly MenuId[] = ["file", "edit", "view", "help"];
+/** Stable empty list so the recent-projects selector keeps a cached snapshot. */
+const EMPTY_RECENT_PROJECTS: string[] = [];
 const MENU_LABELS: Record<MenuId, string> = {
   file: "File",
   edit: "Edit",
@@ -34,7 +36,23 @@ interface MenuSeparatorDef {
   kind: "separator";
 }
 
-type MenuEntry = MenuItemDef | MenuSeparatorDef;
+interface MenuSectionDef {
+  kind: "section";
+  text: string;
+}
+
+interface MenuRecentDef {
+  kind: "recent";
+  path: string;
+}
+
+type MenuEntry = MenuItemDef | MenuSeparatorDef | MenuSectionDef | MenuRecentDef;
+
+/** The file name shown for a recent project, with the full path kept as a tooltip. */
+function recentProjectName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
 
 function buildMenu(
   menu: MenuId,
@@ -42,12 +60,21 @@ function buildMenu(
   snapEnabled: boolean,
   gridRulerEnabled: boolean,
   projection: Projection,
+  recentProjects: readonly string[],
 ): MenuEntry[] {
   switch (menu) {
     case "file":
       return [
         { kind: "item", id: "file.new" },
         { kind: "item", id: "file.open" },
+        ...(recentProjects.length > 0
+          ? [
+              { kind: "section" as const, text: "Recent projects" },
+              ...recentProjects.map((path) => ({ kind: "recent" as const, path })),
+              { kind: "item" as const, id: "file.clearRecent" as const },
+            ]
+          : []),
+        { kind: "separator" },
         { kind: "item", id: "file.save" },
         { kind: "item", id: "file.saveAs" },
         { kind: "separator" },
@@ -104,6 +131,9 @@ export function MenuBar() {
   const snapEnabled = useAppStore((s) => s.snapEnabled);
   const gridRulerEnabled = useAppStore((s) => s.gridRulerEnabled);
   const isDirty = useAppStore((s) => s.isDirty);
+  const recentProjects = useAppStore(
+    (s) => s.settings.recent_projects ?? EMPTY_RECENT_PROJECTS,
+  );
 
   const [open, setOpen] = useState<MenuId | null>(null);
   /* Which item to focus once a keyboard-opened menu has rendered. */
@@ -241,6 +271,12 @@ export function MenuBar() {
     runCommand(id);
   };
 
+  const selectRecent = (menu: MenuId, path: string): void => {
+    setOpen(null);
+    triggerRefs.current[menu]?.focus();
+    void useAppStore.getState().openProject(path);
+  };
+
   return (
     <header className="menubar">
       <div className="menubar-brand" aria-label="Pedal Forge">
@@ -252,7 +288,14 @@ export function MenuBar() {
       <nav className="menubar-menus" role="menubar" aria-label="Main menu">
         {MENU_ORDER.map((menu) => {
           const isOpen = open === menu;
-          const entries = buildMenu(menu, viewMode, snapEnabled, gridRulerEnabled, projection);
+          const entries = buildMenu(
+            menu,
+            viewMode,
+            snapEnabled,
+            gridRulerEnabled,
+            projection,
+            isDesktop ? recentProjects : [],
+          );
           return (
             <div className="menubar-wrap" key={menu}>
               <button
@@ -294,6 +337,36 @@ export function MenuBar() {
                           className="menubar-separator"
                           role="separator"
                         />
+                      );
+                    }
+                    if (entry.kind === "section") {
+                      return (
+                        <div
+                          key={`section-${index}`}
+                          className="menubar-section-label"
+                          role="presentation"
+                        >
+                          {entry.text}
+                        </div>
+                      );
+                    }
+                    if (entry.kind === "recent") {
+                      return (
+                        <button
+                          key={`recent-${entry.path}`}
+                          type="button"
+                          role="menuitem"
+                          className="menubar-item"
+                          title={entry.path}
+                          onClick={() => selectRecent(menu, entry.path)}
+                        >
+                          <span className="menubar-item-icon" aria-hidden="true">
+                            <IconFile size={14} />
+                          </span>
+                          <span className="menubar-item-label menubar-recent-label">
+                            {recentProjectName(entry.path)}
+                          </span>
+                        </button>
                       );
                     }
                     const definition = COMMANDS[entry.id];

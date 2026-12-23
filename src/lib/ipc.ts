@@ -468,21 +468,26 @@ export const ipc = {
   },
 
   /**
-   * Asks for a project file and reads it through the core.
-   * Returns null if the user cancelled.
+   * Reads a project file through the core. When `path` is omitted the user is
+   * asked to choose one. Returns null if the user cancelled.
    */
-  async openProject(): Promise<{ project: Project; path: string } | null> {
+  async openProject(path?: string): Promise<{ project: Project; path: string } | null> {
     if (isTauri) {
-      const selected = await openDialog({
-        title: "Open Pedal Forge project",
-        multiple: false,
-        filters: [{ name: "Pedal Forge project", extensions: ["json"] }],
-      });
+      const selected =
+        path ??
+        (await openDialog({
+          title: "Open Pedal Forge project",
+          multiple: false,
+          filters: [{ name: "Pedal Forge project", extensions: ["json"] }],
+        }));
       if (!selected || Array.isArray(selected)) {
         return null;
       }
       const project = await invoke<Project>("read_project", { path: selected });
       return { project, path: selected };
+    }
+    if (path) {
+      throw new Error("Recent projects are only available in the desktop application.");
     }
     return new Promise((resolve, reject) => {
       const input = document.createElement("input");

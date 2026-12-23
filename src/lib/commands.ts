@@ -21,6 +21,7 @@ import type { LayerTarget, Part, Project, Selection, ViewMode } from "./types";
 export type CommandId =
   | "file.new"
   | "file.open"
+  | "file.clearRecent"
   | "file.save"
   | "file.saveAs"
   | "file.export"
@@ -59,6 +60,7 @@ export interface CommandDef {
 export const COMMANDS: Record<CommandId, CommandDef> = {
   "file.new": { id: "file.new", label: "New project", accelerator: ["Ctrl", "N"] },
   "file.open": { id: "file.open", label: "Open project…", accelerator: ["Ctrl", "O"] },
+  "file.clearRecent": { id: "file.clearRecent", label: "Clear recent projects" },
   "file.save": { id: "file.save", label: "Save project", accelerator: ["Ctrl", "S"] },
   "file.saveAs": {
     id: "file.saveAs",
@@ -399,6 +401,9 @@ export function runCommand(id: CommandId): void {
       break;
     case "file.open":
       void state.openProject();
+      break;
+    case "file.clearRecent":
+      void state.clearRecentProjects();
       break;
     case "file.save":
       void state.saveProject();

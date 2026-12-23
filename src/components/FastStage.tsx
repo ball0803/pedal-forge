@@ -591,6 +591,15 @@ interface FastPendingMove extends PendingMove {
   labelPositions: DragPosition[];
 }
 
+/** Cached SVG subtree + gradient defs for one unchanged part. */
+interface PartNodeCacheEntry {
+  raw: Part;
+  part: Part;
+  enc: Enclosure;
+  node: ReactNode;
+  defs: { id: string; node: ReactNode }[];
+}
+
 function topPointProjector(ppm: number): PointProjector {
   return (point) => ({
     x: LOGICAL_WIDTH / 2 + point[0] * ppm,
@@ -1609,7 +1618,7 @@ export function FastStage() {
       }
       return cached.node;
     }
-    const localDefs: { id: string; node: ReactNode }[] = [];
+    const defsStart = gradientDefs.length;
     const centerMm = partCenter(part, enc);
     const px = FACE_CX + centerMm.x * ppm;
     const py = FACE_CY + centerMm.z * ppm;
@@ -3360,7 +3369,15 @@ export function FastStage() {
       ) : (
         rendered
       );
-    partCache.set(rawPart.id, { raw: rawPart, part, enc, node, defs: localDefs });
+    const defs = gradientDefs
+      .slice(defsStart)
+      .map((defNode) => ({
+        id:
+          (defNode as { props?: { id?: string } } | null)?.props?.id ?? "",
+        node: defNode,
+      }))
+      .filter((def) => def.id !== "");
+    partCache.set(rawPart.id, { raw: rawPart, part, enc, node, defs });
     return node;
   });
 

@@ -937,6 +937,53 @@ describe("project files", () => {
     expect(state.status.kind).toBe("success");
   });
 
+  it("opens a recent project by path and moves it to the front", async () => {
+    const settings = useAppStore.getState().settings;
+    useAppStore.setState({
+      settings: {
+        ...settings,
+        recent_projects: ["/tmp/a.json", "/tmp/b.json"],
+      },
+    });
+    const opened = makeProject();
+    opened.name = "Recent";
+    mocked.openProject.mockResolvedValueOnce({ project: opened, path: "/tmp/b.json" });
+    await useAppStore.getState().openProject("/tmp/b.json");
+
+    expect(mocked.openProject).toHaveBeenCalledWith("/tmp/b.json");
+    const state = useAppStore.getState();
+    expect(state.project?.name).toBe("Recent");
+    expect(state.settings.recent_projects).toEqual(["/tmp/b.json", "/tmp/a.json"]);
+    expect(mocked.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ recent_projects: ["/tmp/b.json", "/tmp/a.json"] }),
+    );
+  });
+
+  it("caps recent projects and keeps the most recent save first", async () => {
+    const settings = useAppStore.getState().settings;
+    const seeded = Array.from({ length: 8 }, (_, index) => `/tmp/${index}.json`);
+    useAppStore.setState({ settings: { ...settings, recent_projects: seeded } });
+    mocked.saveProject.mockResolvedValueOnce("/tmp/3.json");
+    await useAppStore.getState().saveProject();
+
+    const recent = useAppStore.getState().settings.recent_projects ?? [];
+    expect(recent).toHaveLength(8);
+    expect(recent[0]).toBe("/tmp/3.json");
+    expect(recent.filter((path) => path === "/tmp/3.json")).toHaveLength(1);
+  });
+
+  it("clears recent projects", async () => {
+    const settings = useAppStore.getState().settings;
+    useAppStore.setState({
+      settings: { ...settings, recent_projects: ["/tmp/a.json", "/tmp/b.json"] },
+    });
+    await useAppStore.getState().clearRecentProjects();
+    expect(useAppStore.getState().settings.recent_projects).toEqual([]);
+    expect(mocked.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ recent_projects: [] }),
+    );
+  });
+
   it("keeps the current project when the open dialog is cancelled", async () => {
     await useAppStore.getState().dispatch({ type: "setProjectName", name: "Mine" });
     mocked.openProject.mockResolvedValueOnce(null);

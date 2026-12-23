@@ -37,6 +37,8 @@ export function CommandIcon({ id, size = 14 }: { id: CommandId; size?: number })
       return <IconFilePlus size={size} />;
     case "file.open":
       return <IconFolderOpen size={size} />;
+    case "file.clearRecent":
+      return <IconTrash size={size} />;
     case "file.save":
     case "file.saveAs":
       return <IconSave size={size} />;
