@@ -6,6 +6,10 @@
 
 **Open-source 3D guitar pedal designer and Blender Cycles exporter.** Design stompboxes in real time 3D and bake production-ready UI asset bundles: faceplate, labels, knob/slider filmstrips, sprites, layout JSON, an interactive `preview.html`, and a ZIP.
 
+<p align="center">
+  <a href="https://ball0803.github.io/pedal-forge/demo/"><img src="https://img.shields.io/badge/%E2%96%B6%20OPEN%20LIVE%20DEMO-Interactive%20pedal%20preview-E2A64A?style=for-the-badge&labelColor=151922" alt="Open the live interactive Pedal Forge demo" height="48" /></a>
+</p>
+
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev)
@@ -15,9 +19,9 @@
 
 ## Try the interactive demo
 
-This is a real exported `preview.html`, not a mockup: **[open the live demo](https://ball0803.github.io/pedal-forge/demo/)**.
+### [▶ Open the live interactive demo](https://ball0803.github.io/pedal-forge/demo/)
 
-Drag the knobs, scroll to adjust, double-click to reset, click the toggle/LED/footswitch, and open the Inspector rail on the right. The demo source is in [`docs/demo/`](docs/demo/).
+This is a real exported `preview.html`, not a mockup. Drag the knobs, scroll to adjust, double-click to reset, click the toggle/LED/footswitch, and open the Inspector rail on the right. The demo source is in [`docs/demo/`](docs/demo/).
 
 [![Pedal Forge exported interactive preview.html showing the Triangle 3-Knob DRIVE pedal with VOLUME, TONE and GAIN knobs and an inspector rail](docs/screenshots/export-preview.png)](https://ball0803.github.io/pedal-forge/demo/)
 
