@@ -12,8 +12,8 @@ import type {
 
 export const APP_NAME = "Pedal Forge";
 export const APP_WORDMARK = "PEDAL FORGE";
-export const APP_VERSION = "0.2.0";
-export const APP_VERSION_SHORT = "v0.2";
+export const APP_VERSION = "1.0.0";
+export const APP_VERSION_SHORT = "v1.0";
 export const APP_TAGLINE = "Pedal design studio";
 export const BOOT_MESSAGE = "Starting Pedal Forge…";
 export const BOOT_ERROR_TITLE = "Pedal Forge could not start";

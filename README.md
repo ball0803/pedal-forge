@@ -8,6 +8,8 @@
 
 <p align="center">
   <a href="https://ball0803.github.io/pedal-forge/demo/"><img src="https://img.shields.io/badge/%E2%96%B6%20OPEN%20LIVE%20DEMO-Interactive%20pedal%20preview-E2A64A?style=for-the-badge&labelColor=151922" alt="Open the live interactive Pedal Forge demo" height="48" /></a>
+  &nbsp;
+  <a href="https://github.com/ball0803/pedal-forge/releases/latest"><img src="https://img.shields.io/github/v/release/ball0803/pedal-forge?style=for-the-badge&label=Download&color=2ea44f" alt="Download Pedal Forge v1.0.0" height="48" /></a>
 </p>
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
@@ -16,6 +18,22 @@
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Blender 4.5+](https://img.shields.io/badge/Blender-4.5%2B-E87D0D?logo=blender&logoColor=white)](https://www.blender.org)
 [![GitHub stars](https://img.shields.io/github/stars/ball0803/pedal-forge?style=social)](https://github.com/ball0803/pedal-forge)
+
+## Download & install (v1.0.0)
+
+Grab the installer for your OS from **[GitHub Releases](https://github.com/ball0803/pedal-forge/releases/latest)** — no terminal, no dependencies, just download and run:
+
+| Platform | Download | Install |
+| --- | --- | --- |
+| **Linux** | `.AppImage` | Portable: download, right-click → Properties → allow executing, then double-click. Or `chmod +x` and run. |
+| **Linux** | `.deb` | Debian / Ubuntu: double-click to install, or `sudo dpkg -i <file>.deb` |
+| **Linux** | `.rpm` | Fedora / RHEL: double-click to install, or `sudo dnf install ./<file>.rpm` |
+| **Windows** | `-setup.exe` or `.msi` | Download and run the installer. |
+| **macOS** | `.dmg` (Intel & Apple Silicon) | Open the DMG and drag Pedal Forge into Applications. |
+
+**Only one optional extra:** Blender 4.5+ is needed for Cycles exports. The app, 3D preview, editing, saving and loading all work without it. Install Blender from [blender.org](https://www.blender.org/download/) or point to it in **File → Preferences**.
+
+*Unsigned builds may trigger a first-launch warning:* on Windows click **More info → Run anyway**; on macOS right-click the app → **Open** (or run `xattr -cr "/Applications/Pedal Forge.app"`).
 
 ## Try the interactive demo
 

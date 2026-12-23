@@ -76,14 +76,14 @@ Then:
 1. **Settings → General → Social preview** → upload `docs/screenshots/banner.png`.
 2. **Settings → General → Default branch** → keep `master` or rename to `main` (update clone commands if renamed).
 3. **About panel** → paste the description above, add the topics, and leave **Include in the home page** enabled.
-4. **Releases** → tag a release (for example `v0.2.0`) so the version badge/version context is visible in search results.
+4. **Releases** → tag a release (for example `v1.0.0`) so the version badge/version context is visible in search results.
 5. **README links** → confirm the repository URL in the README and banner footer matches the final GitHub owner/repo.
 6. **Google indexing** → request indexing of `https://github.com/ball0803/pedal-forge` in Google Search Console, and link the repository from external pages (portfolio, product pages, demo previews) to build backlinks.
 
 ## Suggested release title/notes
 
 - **Tagline**: Design guitar pedals in 3D. Bake ready-to-ship pedal UI assets with Blender Cycles.
-- **Release title**: `Pedal Forge v0.2 — Open-source 3D guitar pedal designer`
+- **Release title**: `Pedal Forge v1.0 — Open-source 3D guitar pedal designer`
 - **Short blurb**: Native Tauri 2 + React 19 + Rust guitar pedal design studio with real-time 3D preview, layers, smart snapping, hardware CAD models, custom fonts, studio lights, and a Blender Cycles export pipeline producing faceplates, labels, animation filmstrips, sprites, layout JSON, a hero render, an interactive `preview.html`, and a ZIP bundle.
 
 ## Keyword map (for future pages/posts)

@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            target: ""
+            args: ""
+          - platform: windows-latest
+            target: ""
+            args: ""
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            libfuse2 \
+            rpm \
+            file
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add macOS target
+        if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Pedal Forge ${{ github.ref_name }}"
+          releaseBody: |
+            ## Pedal Forge ${{ github.ref_name }}
+
+            Open-source 3D guitar pedal designer and Blender Cycles exporter.
+
+            ### Download and run
+
+            | Platform | File | How to install |
+            | --- | --- | --- |
+            | **Linux** | `.AppImage` | Portable: download, `chmod +x`, double-click (or run it). Works on most distros. |
+            | **Linux** | `.deb` | Debian / Ubuntu: double-click to install, or `sudo dpkg -i <file>.deb` |
+            | **Linux** | `.rpm` | Fedora / RHEL: `sudo dnf install ./<file>.rpm` |
+            | **Windows** | `-setup.exe` / `.msi` | Download and run the installer. |
+            | **macOS** | `.dmg` | Download, open the DMG, drag Pedal Forge to Applications. |
+
+            **Blender:** The editor and 3D preview work out of the box. Exports use **Blender 4.5+**; install it from blender.org or set the path in **File → Preferences**.
+
+            **First launch notes:** Unsigned builds may show a Windows SmartScreen or macOS Gatekeeper prompt. On Windows click **More info → Run anyway**. On macOS right-click the app → **Open**, or run `xattr -cr "/Applications/Pedal Forge.app"`.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
