@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pedal Forge — Open-Source 3D Guitar Pedal Designer & Blender Cycles Exporter</title>
+  <meta name="description" content="Pedal Forge is a free, open-source 3D guitar pedal designer and mockup studio. Design stompboxes in real time 3D and export faceplates, knob filmstrips, sprites, layout JSON and an interactive preview with Blender Cycles." />
+  <meta name="keywords" content="guitar pedal designer, 3D guitar pedal design, open source pedal design software, stompbox design, guitar pedal mockup, pedal UI assets, Blender Cycles pedal render, Tauri desktop app" />
+  <meta name="author" content="ball0803" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="google-site-verification" content="9BxaOx3po7VkioojeS9RX4Yy6sygvXJGA7CYTTU76Oc" />
+  <link rel="canonical" href="https://ball0803.github.io/pedal-forge/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Pedal Forge" />
+  <meta property="og:title" content="Pedal Forge — Open-Source 3D Guitar Pedal Designer" />
+  <meta property="og:description" content="Design guitar pedals in real-time 3D and export production-ready pedal UI asset bundles with Blender Cycles. Free and open source (GPL-3.0)." />
+  <meta property="og:url" content="https://ball0803.github.io/pedal-forge/" />
+  <meta property="og:image" content="https://ball0803.github.io/pedal-forge/screenshots/banner.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Pedal Forge — Open-Source 3D Guitar Pedal Designer" />
+  <meta name="twitter:description" content="Design guitar pedals in 3D and export Blender Cycles asset bundles: faceplates, knobs, sprites, preview.html and ZIP." />
+  <meta name="twitter:image" content="https://ball0803.github.io/pedal-forge/screenshots/banner.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Pedal Forge",
+    "version": "1.0.0",
+    "description": "Open-source 3D guitar pedal designer and Blender Cycles exporter for designing stompboxes and exporting pedal UI asset bundles.",
+    "url": "https://ball0803.github.io/pedal-forge/",
+    "image": "https://ball0803.github.io/pedal-forge/screenshots/banner.png",
+    "screenshot": "https://ball0803.github.io/pedal-forge/screenshots/app-3d-preview.png",
+    "applicationCategory": "DesignApplication",
+    "operatingSystem": "Linux, Windows, macOS",
+    "license": "https://www.gnu.org/licenses/gpl-3.0",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "downloadUrl": "https://github.com/ball0803/pedal-forge/releases/latest",
+    "codeRepository": "https://github.com/ball0803/pedal-forge",
+    "author": { "@type": "Person", "name": "ball0803", "url": "https://github.com/ball0803" }
+  }
+  </script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0; background: #0b0e14; color: #e9ecf2;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+    }
+    a { color: #e2a64a; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 22px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 18px 0; border-bottom: 1px solid rgba(255,255,255,.08);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; letter-spacing: .02em; text-decoration: none; color: #fff; }
+    .brand img { width: 36px; height: 36px; border-radius: 9px; }
+    nav a { color: #b7c0d0; text-decoration: none; margin-left: 18px; font-size: 14px; }
+    nav a:hover { color: #fff; }
+    .hero { display: grid; grid-template-columns: 1.05fr .95fr; gap: 38px; align-items: center; padding: 54px 0 48px; }
+    .kicker { color: #e2a64a; font-size: 12px; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; }
+    h1 { font-size: clamp(38px, 6vw, 62px); line-height: 1.05; margin: 10px 0 16px; letter-spacing: -.02em; }
+    .lead { font-size: 19px; color: #c7cfdd; margin: 0 0 24px; }
+    .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+    .btn {
+      display: inline-block; padding: 13px 20px; border-radius: 10px;
+      font-weight: 700; text-decoration: none; font-size: 15px; border: 1px solid rgba(255,255,255,.14);
+      background: #171c27; color: #fff;
+    }
+    .btn.primary { background: linear-gradient(180deg, #e9b45c, #cf8f30); color: #17120a; border-color: transparent; }
+    .btn:hover { filter: brightness(1.08); }
+    .hero img { width: 100%; border-radius: 16px; border: 1px solid rgba(255,255,255,.12); box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+    .sub { font-size: 13px; color: #8d97a8; }
+    section { padding: 38px 0; border-top: 1px solid rgba(255,255,255,.08); }
+    h2 { font-size: 28px; margin: 0 0 14px; letter-spacing: -.01em; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
+    .card { background: #111621; border: 1px solid rgba(255,255,255,.08); border-radius: 14px; padding: 20px; }
+    .card h3 { margin: 0 0 8px; font-size: 17px; }
+    .card p { margin: 0; color: #aeb7c8; font-size: 14.5px; }
+    .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .shots figure { margin: 0; }
+    .shots img { width: 100%; border-radius: 12px; border: 1px solid rgba(255,255,255,.1); display: block; }
+    .shots figcaption { color: #8d97a8; font-size: 13px; margin-top: 6px; }
+    .downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .downloads .card a { font-weight: 700; }
+    details { border-bottom: 1px solid rgba(255,255,255,.08); padding: 12px 0; }
+    summary { cursor: pointer; font-weight: 600; }
+    details p { color: #aeb7c8; margin: 8px 0 0; }
+    footer { padding: 30px 0 50px; color: #8d97a8; font-size: 13px; border-top: 1px solid rgba(255,255,255,.08); }
+    @media (max-width: 800px) {
+      .hero { grid-template-columns: 1fr; }
+      .shots { grid-template-columns: 1fr; }
+      nav { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="https://ball0803.github.io/pedal-forge/">
+        <img src="icon.png" alt="Pedal Forge app icon" />
+        <span>Pedal Forge</span>
+      </a>
+      <nav>
+        <a href="#demo">Demo</a>
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/ball0803/pedal-forge">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div>
+          <div class="kicker">Open-source · GPL-3.0 · v1.0.0</div>
+          <h1>Open-Source 3D Guitar Pedal Designer</h1>
+          <p class="lead">Pedal Forge is a free desktop app for designing guitar pedals and stompboxes in real-time 3D, then exporting production-ready UI asset bundles with <strong>Blender Cycles</strong> — faceplate, labels, knob filmstrips, sprites, layout JSON, and an interactive <code>preview.html</code>.</p>
+          <div class="cta">
+            <a class="btn primary" href="demo/">▶ Open Live Interactive Demo</a>
+            <a class="btn" href="https://github.com/ball0803/pedal-forge/releases/latest">Download v1.0.0</a>
+            <a class="btn" href="https://github.com/ball0803/pedal-forge">View on GitHub</a>
+          </div>
+          <div class="sub">Linux (AppImage, deb, rpm) · Windows (exe, msi) · macOS (Intel &amp; Apple Silicon) · No account required</div>
+        </div>
+        <img src="screenshots/cycles-pedal-hero.png" alt="Blender Cycles product render of the Pedal Forge Triangle 3-Knob DRIVE guitar pedal" />
+      </section>
+
+      <section id="demo">
+        <h2>Try the real exported preview</h2>
+        <p>The <a href="demo/">live demo</a> is an actual exported <code>preview.html</code>, not a mockup. Drag knobs, scroll to adjust, click the toggle, LED and footswitch, and inspect live values in the inspector rail.</p>
+        <p><a class="btn primary" href="demo/">Open the interactive pedal preview →</a></p>
+      </section>
+
+      <section id="features">
+        <h2>Features</h2>
+        <div class="grid">
+          <div class="card"><h3>Real-time 3D preview</h3><p>Angled 3D stage with orbit, drag-to-move parts, axis gizmo, smart snapping, guides, grid and a Fast · Edit SVG layout mode.</p></div>
+          <div class="card"><h3>Hardware library</h3><p>Hammond 1590B / 125B / 1590A / 1590BB enclosures, knobs, toggles, LEDs, 3PDT footswitches, jacks, sliders and CAD component models.</p></div>
+          <div class="card"><h3>Typography &amp; artwork</h3><p>13 built-in fonts plus custom TTF/OTF/WOFF uploads, gradient fills, and PNG enclosure art with UV wrap down the side walls.</p></div>
+          <div class="card"><h3>Blender Cycles export</h3><p>Path-traced hero render, 2048×1500+ faceplate, labels overlay, 101-frame filmstrips, state sprites, pedal.json and ZIP bundle.</p></div>
+        </div>
+      </section>
+
+      <section>
+        <h2>Screenshots</h2>
+        <div class="shots">
+          <figure><img src="screenshots/app-3d-preview.png" alt="Pedal Forge 3D guitar pedal preview with layers panel and enclosure inspector" loading="lazy" /><figcaption>3D preview, layers and inspector</figcaption></figure>
+          <figure><img src="screenshots/app-fast-edit.png" alt="Pedal Forge Fast · Edit layout mode with label typography inspector" loading="lazy" /><figcaption>Fast · Edit layout mode</figcaption></figure>
+          <figure><img src="screenshots/export-preview.png" alt="Exported interactive preview.html pedal demo" loading="lazy" /><figcaption>Exported interactive preview.html</figcaption></figure>
+          <figure><img src="screenshots/template-picker.png" alt="Pedal Forge new project template picker" loading="lazy" /><figcaption>Start from a pedal template</figcaption></figure>
+        </div>
+      </section>
+
+      <section id="download">
+        <h2>Download &amp; install</h2>
+        <p>Get installers from <a href="https://github.com/ball0803/pedal-forge/releases/latest">GitHub Releases</a>. App and 3D preview work out of the box; Blender 4.5+ is only needed for Cycles exports.</p>
+        <div class="downloads">
+          <div class="card"><h3>Linux</h3><p><code>.AppImage</code> portable, <code>.deb</code> for Debian/Ubuntu, <code>.rpm</code> for Fedora/RHEL.</p><p><a href="https://github.com/ball0803/pedal-forge/releases/latest">Download Linux builds →</a></p></div>
+          <div class="card"><h3>Windows</h3><p><code>-setup.exe</code> installer or <code>.msi</code> package.</p><p><a href="https://github.com/ball0803/pedal-forge/releases/latest">Download Windows builds →</a></p></div>
+          <div class="card"><h3>macOS</h3><p><code>.dmg</code> for Intel and Apple Silicon Macs.</p><p><a href="https://github.com/ball0803/pedal-forge/releases/latest">Download macOS builds →</a></p></div>
+        </div>
+      </section>
+
+      <section id="faq">
+        <h2>FAQ</h2>
+        <details open><summary>Is Pedal Forge free and open source?</summary><p>Yes. Pedal Forge is free software under GPL-3.0. You can use, modify and ship commercial projects, but keep the credit/license notices and license derivative works under GPL-3.0.</p></details>
+        <details><summary>Do I need Blender to use Pedal Forge?</summary><p>Only for Cycles exports. The editor, 3D preview, saving and loading work without Blender. Install Blender 4.5+ and point to it in File → Preferences, or let Pedal Forge auto-detect it.</p></details>
+        <details><summary>What does an export contain?</summary><p>A faceplate PNG, optional labels/background overlays, 101-frame knob and slider filmstrips, toggle/LED/footswitch sprites, asset PNGs, hero render, pedal.json, an interactive preview.html, and a ZIP bundle.</p></details>
+        <details><summary>Does Pedal Forge generate audio or VST plugins?</summary><p>No. It is a guitar pedal designer and UI asset exporter: it creates the visual assets and layout for pedal interfaces and product visuals, not audio processing or plugin binaries.</p></details>
+      </section>
+    </main>
+
+    <footer>
+      <p>Pedal Forge v1.0.0 · Open source under GPL-3.0 · <a href="https://github.com/ball0803/pedal-forge">Source on GitHub</a> · <a href="https://github.com/ball0803/pedal-forge/releases/latest">Download</a> · <a href="demo/">Interactive demo</a></p>
+      <p>Built with Tauri 2, React 19, Rust and Blender Cycles.</p>
+    </footer>
+  </div>
+</body>
+</html>

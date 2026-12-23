@@ -39,7 +39,7 @@ Grab the installer for your OS from **[GitHub Releases](https://github.com/ball0
 
 ### [▶ Open the live interactive demo](https://ball0803.github.io/pedal-forge/demo/)
 
-This is a real exported `preview.html`, not a mockup. Drag the knobs, scroll to adjust, double-click to reset, click the toggle/LED/footswitch, and open the Inspector rail on the right. The demo source is in [`docs/demo/`](docs/demo/).
+This is a real exported `preview.html`, not a mockup. Drag the knobs, scroll to adjust, double-click to reset, click the toggle/LED/footswitch, and open the Inspector rail on the right. The demo source is in [`docs/demo/`](docs/demo/). Project page: https://ball0803.github.io/pedal-forge/
 
 [![Pedal Forge exported interactive preview.html showing the Triangle 3-Knob DRIVE pedal with VOLUME, TONE and GAIN knobs and an inspector rail](docs/screenshots/export-preview.png)](https://ball0803.github.io/pedal-forge/demo/)
 

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ball0803.github.io/pedal-forge/sitemap.xml
